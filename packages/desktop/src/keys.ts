@@ -1,39 +1,102 @@
-import { activeSession, closeTab, cycleTab, newShell, openSession, runTest, setSt, st } from "./state.ts";
+import type { CustomBinding } from "@saturn/protocol";
+import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, toast } from "./state.ts";
+import type { View } from "./state.ts";
 
-export interface Shortcut {
-  keys: string;
+export interface Action {
+  id: string;
+  group: string;
   label: string;
+  keys: string;
   run(): void;
 }
 
-export const shortcuts: Shortcut[] = [
-  { keys: "Ctrl+Shift+P", label: "Command palette", run: () => setSt({ palette: !st.palette, composer: false }) },
-  { keys: "Ctrl+Shift+N", label: "New agent session", run: () => setSt({ composer: !st.composer, palette: false, seed: null }) },
-  { keys: "Ctrl+`", label: "New shell here", run: () => void newShell() },
-  { keys: "Ctrl+Shift+W", label: "Close tab (session keeps running)", run: () => st.active && closeTab(st.active) },
-  { keys: "Ctrl+Tab", label: "Next tab", run: () => cycleTab(1) },
-  { keys: "Ctrl+Shift+Tab", label: "Previous tab", run: () => cycleTab(-1) },
-  { keys: "Ctrl+Shift+S", label: "Sessions: search all", run: () => setSt("view", st.view === "sessions" ? "terminal" : "sessions") },
-  { keys: "Ctrl+Shift+D", label: "Services for this checkout", run: () => setSt("view", st.view === "services" ? "terminal" : "services") },
-  { keys: "Ctrl+Shift+G", label: "Forge: reviews, PRs and issues", run: () => setSt("view", st.view === "forge" ? "terminal" : "forge") },
+export interface Bound {
+  id: string | null;
+  group: string;
+  label: string;
+  keys: string;
+  run(): void;
+}
+
+const view = (v: View) => (): void => {
+  setSt("view", st.view === v ? "terminal" : v);
+};
+
+export const VIEWS: { id: View; label: string }[] = [
+  { id: "terminal", label: "Workspace" },
+  { id: "sessions", label: "Sessions" },
+  { id: "forge", label: "Forge" },
+  { id: "services", label: "Services" },
+  { id: "usage", label: "Usage" },
+  { id: "wiki", label: "Wiki" },
+  { id: "settings", label: "Settings" },
+];
+
+export const ACTIONS: Action[] = [
+  { id: "palette", group: "General", label: "Command palette", keys: "Ctrl+Shift+P", run: () => setSt({ palette: !st.palette, composer: false, keysHelp: false }) },
+  { id: "composer", group: "General", label: "New agent session", keys: "Ctrl+Shift+N", run: () => setSt({ composer: !st.composer, palette: false, keysHelp: false, seed: null }) },
+  { id: "keys.help", group: "General", label: "Keyboard shortcuts", keys: "Ctrl+Shift+/", run: () => setSt({ keysHelp: !st.keysHelp, palette: false, composer: false }) },
+  { id: "view.settings", group: "General", label: "Settings", keys: "Ctrl+,", run: view("settings") },
+  { id: "shell.new", group: "Tabs", label: "New shell here", keys: "Ctrl+`", run: () => void newShell() },
+  { id: "tab.close", group: "Tabs", label: "Close tab (session keeps running)", keys: "Ctrl+Shift+W", run: () => st.active && closeTab(st.active) },
+  { id: "tab.next", group: "Tabs", label: "Next tab", keys: "Ctrl+Tab", run: () => cycleTab(1) },
+  { id: "tab.prev", group: "Tabs", label: "Previous tab", keys: "Ctrl+Shift+Tab", run: () => cycleTab(-1) },
+  { id: "view.sessions", group: "Views", label: "Sessions: search all", keys: "Ctrl+Shift+S", run: view("sessions") },
+  { id: "view.forge", group: "Views", label: "Forge: reviews, PRs and issues", keys: "Ctrl+Shift+G", run: view("forge") },
+  { id: "view.services", group: "Views", label: "Services for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
+  { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Shift+U", run: view("usage") },
+  { id: "view.wiki", group: "Views", label: "Wiki", keys: "", run: view("wiki") },
   {
-    keys: "Ctrl+Shift+E",
+    id: "settle",
+    group: "Session",
     label: "Settle this session",
+    keys: "Ctrl+Shift+E",
     run: () => {
       if (st.active && st.view === "terminal") setSt("settle", st.active);
     },
   },
-  { keys: "Ctrl+Shift+U", label: "Usage", run: () => setSt("view", st.view === "usage" ? "terminal" : "usage") },
   {
-    keys: "Ctrl+Shift+T",
+    id: "test.first",
+    group: "Session",
     label: "Run first test",
+    keys: "Ctrl+Shift+T",
     run: () => {
       const s = activeSession();
       const t = s && st.repoCfg[s.id]?.tests[0];
       if (s && t) void runTest(s.id, t.name);
     },
   },
+  { id: "terminal.copy", group: "Terminal", label: "Copy selection", keys: "Ctrl+Shift+C", run: () => {} },
+  { id: "terminal.paste", group: "Terminal", label: "Paste", keys: "Ctrl+Shift+V", run: () => {} },
 ];
+
+export const FIXED: { group: string; label: string; keys: string }[] = [
+  { group: "General", label: "Close a dialog, or go back to the workspace", keys: "Escape" },
+  { group: "Tabs", label: "Go to tab 1–9", keys: "Alt+1…9" },
+];
+
+export const CUSTOM_ACTIONS: { id: CustomBinding["action"]; label: string; hint: string }[] = [
+  { id: "command", label: "Run a repo command", hint: "Script name, e.g. dev or e2e/stack:up" },
+  { id: "test", label: "Run a test", hint: "Test name, e.g. test or e2e/test" },
+  { id: "shell", label: "Run a shell command", hint: "Runs in the current checkout, e.g. git pull --rebase" },
+  { id: "prompt", label: "Start an agent with a prompt", hint: "Opens the composer with this prompt" },
+  { id: "view", label: "Open a page", hint: VIEWS.map((v) => v.id).join(", ") },
+];
+
+const MODS = ["Ctrl", "Alt", "Shift", "Meta"];
+const CODES: Record<string, string> = {
+  Backquote: "`",
+  Slash: "/",
+  Backslash: "\\",
+  Comma: ",",
+  Period: ".",
+  Semicolon: ";",
+  Quote: "'",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Minus: "-",
+  Equal: "=",
+};
 
 export function combo(e: KeyboardEvent): string {
   const parts: string[] = [];
@@ -42,11 +105,98 @@ export function combo(e: KeyboardEvent): string {
   if (e.shiftKey) parts.push("Shift");
   if (e.metaKey) parts.push("Meta");
   let k = e.key;
-  if (e.code === "Backquote") k = "`";
+  if (CODES[e.code]) k = CODES[e.code];
   else if (e.code.startsWith("Key")) k = e.code.slice(3);
   else if (e.code.startsWith("Digit")) k = e.code.slice(5);
+  else if (k === " ") k = "Space";
   parts.push(k);
   return parts.join("+");
+}
+
+/** Needs Ctrl, Alt or Meta, or an F-key, so a binding never swallows plain typing in a terminal. Mirrors validKeys in the daemon. */
+export function validKeys(keys: string): boolean {
+  const parts = keys.split("+");
+  const key = parts.pop() ?? "";
+  if (!key || MODS.includes(key) || parts.some((p) => !MODS.includes(p))) return false;
+  return parts.some((p) => p !== "Shift") || /^F([1-9]|1[0-2])$/.test(key);
+}
+
+export function pretty(keys: string): string {
+  if (!keys) return "";
+  return keys
+    .split("+")
+    .map((k) => ({ Shift: "⇧", Meta: "Super", Escape: "Esc", Tab: "Tab", Enter: "↵" })[k] ?? k)
+    .join(" ");
+}
+
+export function keyOf(id: string): string {
+  const over = st.keys?.bindings[id];
+  return over !== undefined ? over : (ACTIONS.find((a) => a.id === id)?.keys ?? "");
+}
+
+export function title(label: string, id: string): string {
+  const k = keyOf(id);
+  return k ? `${label} (${k})` : label;
+}
+
+function runCustom(b: CustomBinding): void {
+  const s = activeSession();
+  const needSession = (): boolean => {
+    if (s) return true;
+    toast(`${b.label}: open a session in the right checkout first`, "error");
+    return false;
+  };
+  switch (b.action) {
+    case "command":
+      if (needSession()) void runCommand(s!.id, b.value);
+      return;
+    case "test":
+      if (needSession()) void runTest(s!.id, b.value);
+      return;
+    case "shell":
+      if (!needSession()) return;
+      void attempt(call("sessions.create", { projectId: s!.projectId, repo: s!.repo, branch: s!.branch ?? undefined, kind: "command", command: b.value, title: b.label })).then(
+        (x) => {
+          if (!x) return;
+          setSt("sessions", x.id, x);
+          openSession(x.id);
+        },
+      );
+      return;
+    case "prompt":
+      setSt({
+        composer: true,
+        palette: false,
+        keysHelp: false,
+        seed: { projectId: s?.projectId ?? st.focusProject ?? st.projects[0]?.id ?? "", branch: s?.branch ?? null, agent: null, model: null, prompt: b.value, attachments: [] },
+      });
+      return;
+    case "view":
+      if (VIEWS.some((v) => v.id === b.value)) setSt("view", b.value as View);
+      else toast(`${b.label}: no page called ${b.value}`, "error");
+  }
+}
+
+export function bindings(): Bound[] {
+  const out: Bound[] = ACTIONS.map((a) => ({ id: a.id, group: a.group, label: a.label, keys: keyOf(a.id), run: a.run }));
+  for (const c of st.keys?.custom ?? []) out.push({ id: null, group: "Custom", label: c.label, keys: c.keys, run: () => runCustom(c) });
+  return out;
+}
+
+export function conflict(keys: string, except: { id?: string; index?: number }): string | null {
+  if (!keys) return null;
+  const a = ACTIONS.find((x) => x.id !== except.id && keyOf(x.id) === keys);
+  if (a) return a.label;
+  const i = (st.keys?.custom ?? []).findIndex((c, n) => n !== except.index && c.keys === keys);
+  if (i >= 0) return st.keys!.custom[i].label;
+  if (/^Alt\+[1-9]$/.test(keys)) return "Go to tab";
+  return null;
+}
+
+export async function saveKeys(bindingsOver: Record<string, string>, custom: CustomBinding[]): Promise<boolean> {
+  const k = await attempt(call("keys.set", { bindings: bindingsOver, custom }));
+  if (k) setSt("keys", k);
+  return !!k;
 }
 
 function tabIndex(c: string): number | null {
@@ -55,14 +205,16 @@ function tabIndex(c: string): number | null {
 }
 
 export function isAppShortcut(e: KeyboardEvent): boolean {
+  if (st.capturing) return true;
   const c = combo(e);
-  return shortcuts.some((s) => s.keys === c) || tabIndex(c) !== null || c === "Ctrl+Shift+C" || c === "Ctrl+Shift+V";
+  return tabIndex(c) !== null || bindings().some((b) => b.keys === c);
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
+  if (st.capturing) return false;
   const c = combo(e);
-  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle)) {
-    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null });
+  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp)) {
+    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false });
     return true;
   }
   if (c === "Escape" && st.view !== "terminal") {
@@ -75,8 +227,8 @@ export function handleKey(e: KeyboardEvent): boolean {
     if (id) openSession(id);
     return true;
   }
-  const s = shortcuts.find((x) => x.keys === c);
-  if (!s) return false;
-  s.run();
+  const b = bindings().find((x) => x.keys === c && x.id !== "terminal.copy" && x.id !== "terminal.paste");
+  if (!b) return false;
+  b.run();
   return true;
 }

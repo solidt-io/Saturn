@@ -256,12 +256,14 @@ A provider without a login is left out. A window turns amber when you use it fas
 
 ## Keys
 
-The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the terminal (Ctrl+C, Ctrl+R, Ctrl+W in a shell or in nvim).
+**Ctrl+Shift+/** shows every shortcut, including your own, with a filter. The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the terminal (Ctrl+C, Ctrl+R, Ctrl+W in a shell or in nvim).
 
 | Keys | Action |
 | --- | --- |
 | Ctrl+Shift+P | Palette: sessions, commands, tests, actions |
 | Ctrl+Shift+N | New agent session |
+| Ctrl+Shift+/ | Keyboard shortcuts |
+| Ctrl+, | Settings |
 | Ctrl+` | New shell in the current project |
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Alt+1…9 | Jump to tab |
@@ -276,6 +278,20 @@ The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the 
 | Ctrl+Enter | Start, in the composer |
 | Esc | Close a dialog, or go back to the workspace |
 | F12 | Developer tools |
+
+**Settings** (Ctrl+,) lets you change or clear any of them and add your own: a key that runs a repo command or a test in the active checkout, a shell command, an agent prompt, or opens a page. A key needs Ctrl, Alt or Super (or is an F-key), so it never swallows normal typing, and a key that is already taken is refused. Everything is saved in `~/.config/saturn/keys.toml`, which you can edit by hand:
+
+```toml
+[bindings]
+"view.wiki" = "Ctrl+Shift+K"
+"tab.close" = ""                    # unbind
+
+[[custom]]
+keys = "Ctrl+Alt+G"
+label = "Pull"
+action = "shell"                     # command, test, shell, prompt or view
+value = "git pull --rebase"
+```
 
 ## Development
 

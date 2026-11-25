@@ -3,6 +3,7 @@ import type { Session } from "@saturn/protocol";
 import { activeSession, addProject, newShell, openSession, setSt, st } from "../state.ts";
 import { ago } from "../format.ts";
 import { forgeBadge } from "./ForgeView.tsx";
+import { keyOf, pretty, title } from "../keys.ts";
 
 function dot(s: Session): string {
   if (s.status === "exited") return s.exitCode === 0 || s.exitCode === null ? "dot-off" : "dot-bad";
@@ -52,34 +53,39 @@ export function Sidebar() {
 
   return (
     <nav class="sidebar" aria-label="Projects and sessions">
-      <button class="btn primary wide" onClick={() => setSt("composer", true)} title="Ctrl+Shift+N">
+      <button class="btn primary wide" onClick={() => setSt("composer", true)} title={title("New session", "composer")}>
         <span>New session</span>
-        <kbd>Ctrl ⇧ N</kbd>
+        <Show when={keyOf("composer")}>
+          <kbd>{pretty(keyOf("composer"))}</kbd>
+        </Show>
       </button>
       <div class="navlinks">
         <button classList={{ navlink: true, on: st.view === "terminal" }} onClick={() => setSt("view", "terminal")}>
           Workspace
         </button>
-        <button classList={{ navlink: true, on: st.view === "sessions" }} onClick={() => setSt("view", "sessions")} title="Ctrl+Shift+S">
+        <button classList={{ navlink: true, on: st.view === "sessions" }} onClick={() => setSt("view", "sessions")} title={title("Sessions", "view.sessions")}>
           Sessions
         </button>
-        <button classList={{ navlink: true, on: st.view === "forge" }} onClick={() => setSt("view", "forge")} title="Ctrl+Shift+G">
+        <button classList={{ navlink: true, on: st.view === "forge" }} onClick={() => setSt("view", "forge")} title={title("Forge", "view.forge")}>
           Forge
           <Show when={forgeBadge()}>
             <span class="count">{forgeBadge()}</span>
           </Show>
         </button>
-        <button classList={{ navlink: true, on: st.view === "services" }} onClick={() => setSt("view", "services")} title="Ctrl+Shift+D">
+        <button classList={{ navlink: true, on: st.view === "services" }} onClick={() => setSt("view", "services")} title={title("Services", "view.services")}>
           Services
           <Show when={svcErrors()}>
             <span class="count bad">{svcErrors()}</span>
           </Show>
         </button>
-        <button classList={{ navlink: true, on: st.view === "usage" }} onClick={() => setSt("view", "usage")}>
+        <button classList={{ navlink: true, on: st.view === "usage" }} onClick={() => setSt("view", "usage")} title={title("Usage", "view.usage")}>
           Usage
         </button>
-        <button classList={{ navlink: true, on: st.view === "wiki" }} onClick={() => setSt("view", "wiki")}>
+        <button classList={{ navlink: true, on: st.view === "wiki" }} onClick={() => setSt("view", "wiki")} title={title("Wiki", "view.wiki")}>
           Wiki
+        </button>
+        <button classList={{ navlink: true, on: st.view === "settings" }} onClick={() => setSt("view", "settings")} title={title("Settings", "view.settings")}>
+          Settings
         </button>
       </div>
 

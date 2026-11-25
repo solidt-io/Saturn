@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import { activeSession, addProject, newShell, openSession, runCommand, runTest, setSt, st } from "../state.ts";
-import { shortcuts } from "../keys.ts";
+import { bindings, pretty } from "../keys.ts";
 
 interface Item {
   group: string;
@@ -46,7 +46,7 @@ export function Palette() {
       out.push({ group: "Session", label: x.title, detail: [p?.name, x.branch].filter(Boolean).join(" · "), run: () => openSession(x.id) });
     }
     for (const p of st.projects) out.push({ group: "Shell", label: `New shell in ${p.name}`, run: () => void newShell(p.id) });
-    for (const k of shortcuts) out.push({ group: "Action", label: k.label, keys: k.keys, run: k.run });
+    for (const k of bindings()) if (!k.id?.startsWith("terminal.")) out.push({ group: k.id ? "Action" : "Shortcut", label: k.label, keys: pretty(k.keys), run: k.run });
     out.push({ group: "Action", label: "Add project", run: () => void addProject() });
     out.push({ group: "Action", label: "Wiki settings", run: () => setSt("view", "wiki") });
     return out;

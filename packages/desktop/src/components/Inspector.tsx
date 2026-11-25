@@ -15,6 +15,7 @@ import {
 } from "../state.ts";
 import { ago, agoText, duration, shortPath } from "../format.ts";
 import { mem, setPickService, stateDot } from "./ServicesView.tsx";
+import { title } from "../keys.ts";
 
 const CHIPS = 8;
 
@@ -43,7 +44,7 @@ function Services(p: { session: Session }) {
       <section>
         <div class="section-head">
           <h2>Services</h2>
-          <button class="linkish small" onClick={() => open(null)} title="Ctrl+Shift+D">
+          <button class="linkish small" onClick={() => open(null)} title={title("Open Services", "view.services")}>
             Open
           </button>
         </div>

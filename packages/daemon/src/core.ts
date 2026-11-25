@@ -32,6 +32,7 @@ import { branches, currentBranch, isRepo, remoteUrl, remoteUrls, tryGit, worktre
 import { expandHome } from "./paths.ts";
 import type { Paths } from "./paths.ts";
 import { PtyManager } from "./pty.ts";
+import { loadKeys, saveKeys } from "./keys.ts";
 import { loadRepoConfig, suggestRepoConfig } from "./repo-config.ts";
 import { runTest } from "./tests.ts";
 import { machine, plans } from "./usage.ts";
@@ -835,6 +836,12 @@ export class Core {
       },
 
       "usage.get": ({ refresh }) => this.usage(!!refresh),
+      "keys.get": () => loadKeys(this.paths.config),
+      "keys.set": ({ bindings, custom }) => {
+        const k = saveKeys(this.paths.config, bindings, custom);
+        this.emit("keys.changed", k);
+        return k;
+      },
 
       "wiki.status": () => this.wikiStatus(),
       "wiki.setup": ({ path, remote, syncAt, maintainerRun, maintainerAt }) => {

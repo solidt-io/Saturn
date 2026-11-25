@@ -1,3 +1,4 @@
+import { keyOf, pretty } from "../keys.ts";
 import { Show, createSignal } from "solid-js";
 import { addProject, setSt, st } from "../state.ts";
 import { WikiForm } from "./WikiView.tsx";
@@ -57,7 +58,8 @@ export function Welcome() {
           <div class="step-body">
             <h2>Start working</h2>
             <p class="muted">
-              <kbd>Ctrl ⇧ N</kbd> starts an agent, <kbd>Ctrl `</kbd> opens a shell, <kbd>Ctrl ⇧ P</kbd> finds everything else.
+              <kbd>{pretty(keyOf("composer"))}</kbd> starts an agent, <kbd>{pretty(keyOf("shell.new"))}</kbd> opens a shell, <kbd>{pretty(keyOf("palette"))}</kbd> finds
+              everything else and <kbd>{pretty(keyOf("keys.help"))}</kbd> lists every shortcut.
             </p>
             <button class="btn primary" onClick={() => setSt("composer", true)}>
               New session

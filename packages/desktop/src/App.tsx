@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import { activeSession, closeTab, currentProject, init, loadSessionInfo, newShell, openSession, setSt, st } from "./state.ts";
-import { handleKey } from "./keys.ts";
+import { handleKey, keyOf, pretty, title } from "./keys.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Terminal } from "./components/Terminal.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -14,6 +14,8 @@ import { SettleModal } from "./components/SettleModal.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
 import { ServicesView } from "./components/ServicesView.tsx";
+import { SettingsView } from "./components/SettingsView.tsx";
+import { KeysHelp } from "./components/KeysHelp.tsx";
 
 function Logo() {
   return (
@@ -43,9 +45,11 @@ function Header() {
       </div>
       <button class="palette-btn" onClick={() => setSt("palette", true)}>
         <span>Search sessions, commands, tests</span>
-        <kbd>Ctrl ⇧ P</kbd>
+        <Show when={keyOf("palette")}>
+          <kbd>{pretty(keyOf("palette"))}</kbd>
+        </Show>
       </button>
-      <button class="usage-link" onClick={() => setSt("view", "usage")} title="Usage (Ctrl+Shift+U)">
+      <button class="usage-link" onClick={() => setSt("view", "usage")} title={title("Usage", "view.usage")}>
         <UsageSummary />
       </button>
       <span classList={{ conn: true, [`conn-${st.conn}`]: true }} title={`saturnd: ${st.conn}`}>
@@ -77,10 +81,10 @@ function Tabs() {
           );
         }}
       </For>
-      <button class="tab-add" onClick={() => void newShell()} title="New shell (Ctrl+`)">
+      <button class="tab-add" onClick={() => void newShell()} title={title("New shell", "shell.new")}>
         &gt;_
       </button>
-      <button class="tab-add" onClick={() => setSt("composer", true)} title="New agent session (Ctrl+Shift+N)">
+      <button class="tab-add" onClick={() => setSt("composer", true)} title={title("New agent session", "composer")}>
         +
       </button>
     </div>
@@ -132,6 +136,9 @@ export function App() {
             <Match when={st.view === "services"}>
               <ServicesView />
             </Match>
+            <Match when={st.view === "settings"}>
+              <SettingsView />
+            </Match>
           </Switch>
           <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
             <Show when={st.tabs.length}>
@@ -154,6 +161,9 @@ export function App() {
       </Show>
       <Show when={st.palette}>
         <Palette />
+      </Show>
+      <Show when={st.keysHelp}>
+        <KeysHelp />
       </Show>
       <Show when={st.suggest}>
         <SuggestModal />

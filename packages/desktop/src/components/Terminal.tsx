@@ -5,7 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { call, onPty, st } from "../state.ts";
-import { combo, isAppShortcut } from "../keys.ts";
+import { combo, isAppShortcut, keyOf } from "../keys.ts";
 
 const theme = {
   background: "#0F1115",
@@ -81,12 +81,12 @@ export function Terminal(p: { id: string; visible: boolean }) {
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return !isAppShortcut(e);
       const c = combo(e);
-      if (c === "Ctrl+Shift+C") {
+      if (c === keyOf("terminal.copy")) {
         const sel = term.getSelection();
         if (sel) void window.saturnHost?.clipboardWrite(sel);
         return false;
       }
-      if (c === "Ctrl+Shift+V") {
+      if (c === keyOf("terminal.paste")) {
         void window.saturnHost?.clipboardRead().then((t) => t && term.paste(t));
         return false;
       }

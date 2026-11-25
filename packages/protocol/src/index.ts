@@ -258,6 +258,23 @@ export interface ServicesState {
   error: string | null;
 }
 
+export type CustomAction = "command" | "test" | "shell" | "prompt" | "view";
+
+export interface CustomBinding {
+  keys: string;
+  label: string;
+  action: CustomAction;
+  value: string;
+}
+
+export interface KeyConfig {
+  path: string;
+  /** Overrides of built-in actions by id; "" unbinds one. */
+  bindings: Record<string, string>;
+  custom: CustomBinding[];
+  error: string | null;
+}
+
 export interface Hello {
   protocol: number;
   version: string;
@@ -334,6 +351,8 @@ export interface Methods {
   "services.action": { params: { sessionId: string; action: ServiceAction; service?: string }; result: ServicesState };
   "services.logs": { params: { sessionId: string; service: string; since?: string | null; tail?: number }; result: { lines: string[] } };
   "services.shell": { params: { sessionId: string; service: string }; result: Session };
+  "keys.get": { params: Record<string, never>; result: KeyConfig };
+  "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[] }; result: KeyConfig };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
@@ -357,6 +376,7 @@ export interface Events {
   "wiki.changed": WikiStatus;
   "forge.changed": ForgeState;
   "services.changed": ServicesState;
+  "keys.changed": KeyConfig;
 }
 
 export type EventName = keyof Events;

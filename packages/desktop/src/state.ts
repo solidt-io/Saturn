@@ -5,6 +5,7 @@ import type {
   Attachment,
   ForgeState,
   Hello,
+  KeyConfig,
   Method,
   Params,
   Project,
@@ -32,7 +33,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge" | "services";
+export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings";
 
 export interface ComposerSeed {
   projectId: string;
@@ -64,6 +65,9 @@ export interface State {
   seed: ComposerSeed | null;
   settle: string | null;
   palette: boolean;
+  keys: KeyConfig | null;
+  keysHelp: boolean;
+  capturing: boolean;
   suggest: { projectId: string; repo: string; path: string; content: string } | null;
   toast: { text: string; kind: "info" | "error" } | null;
 }
@@ -89,6 +93,9 @@ export const [st, setSt] = createStore<State>({
   seed: null,
   settle: null,
   palette: false,
+  keys: null,
+  keysHelp: false,
+  capturing: false,
   suggest: null,
   toast: null,
 });
@@ -154,6 +161,7 @@ async function loadAll(): Promise<void> {
     call("wiki.status", {}),
   ]);
   void call("forge.get", {}).then((f) => setSt("forge", reconcile(f)), () => {});
+  void call("keys.get", {}).then((k) => setSt("keys", k), () => {});
   const map: Record<string, Session> = {};
   for (const s of sessions) map[s.id] = s;
   setSt({ hello, projects, agents, wiki, error: null });
@@ -207,6 +215,7 @@ export async function init(): Promise<void> {
   client.on("wiki.changed", (w) => setSt("wiki", w));
   client.on("forge.changed", (f) => setSt("forge", reconcile(f)));
   client.on("services.changed", (sv) => setSt("services", sv.cwd, reconcile(sv)));
+  client.on("keys.changed", (k) => setSt("keys", k));
   client.on("session.settled", (e) => {
     if (e.error) toast(`Summary failed: ${e.error}`, "error");
     else if (e.summarized) toast("Settle summary written");
