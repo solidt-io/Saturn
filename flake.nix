@@ -10,7 +10,8 @@
       linux = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (s: f nixpkgs.legacyPackages.${s});
       webviewLibs = pkgs: pkgs.symlinkJoin {
         name = "saturn-webview-libs";
-        paths = [ pkgs.webkitgtk_4_1 pkgs.libsoup_3 pkgs.libayatana-appindicator ];
+        # Everything libNativeWrapper.so links against directly (readelf -d), not just WebKitGTK.
+        paths = with pkgs; [ webkitgtk_4_1 libsoup_3 libayatana-appindicator gtk3 glib.out cairo gdk-pixbuf stdenv.cc.cc.lib ];
       };
     in {
       # scripts/install.sh links this, so the libraries the installed app loads outlive a garbage collection.

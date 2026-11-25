@@ -38,9 +38,11 @@ cat >"$bin/saturn" <<EOF
 #!/bin/sh
 exec "$dest/app/bin/bun" "$repo/packages/daemon/src/cli.ts" "\$@"
 EOF
+# WebKitGTK's DMA-BUF renderer can't allocate buffers on NVIDIA's driver, and the window stays blank.
 cat >"$bin/saturn-desktop" <<EOF
 #!/bin/sh
 $libs
+[ -e /proc/driver/nvidia/version ] && export WEBKIT_DISABLE_DMABUF_RENDERER=\${WEBKIT_DISABLE_DMABUF_RENDERER:-1}
 exec "$dest/app/bin/launcher" "\$@"
 EOF
 chmod +x "$bin/saturn" "$bin/saturn-desktop"
