@@ -54,6 +54,9 @@ function merge(cfg: RepoConfig, raw: Table, source: CommandDef["source"]): void 
   }
   const services = table(raw.services);
   if (typeof services.compose === "string") cfg.services.compose = services.compose;
+  for (const [name, v] of Object.entries(table(services.ports))) {
+    if (typeof v === "number" && Number.isInteger(v) && v > 0 && v < 65536 && /^[A-Za-z_]\w*$/.test(name)) cfg.services.ports[name] = v;
+  }
 }
 
 export function loadRepoConfig(path: string): RepoConfig {
@@ -63,7 +66,7 @@ export function loadRepoConfig(path: string): RepoConfig {
     setup: [],
     commands: [],
     tests: [],
-    services: { compose: null },
+    services: { compose: null, ports: {} },
     errors: [],
   };
   const main = readToml(join(path, "saturn.toml"), cfg.errors);
@@ -173,6 +176,6 @@ export function suggestRepoConfig(path: string): string {
     lines.push("");
   }
   const compose = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].find((f) => existsSync(join(path, f)));
-  if (compose) lines.push("[services]", `compose = ${tomlString(compose)}`, "");
+  if (compose) lines.push("[services]", `compose = ${tomlString(compose)}`, "# ports = { API_PORT = 3000 }  # shifted by 100 per worktree; use ${API_PORT:-3000} in the compose file", "");
   return lines.join("\n");
 }

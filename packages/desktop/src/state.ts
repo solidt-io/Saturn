@@ -10,6 +10,7 @@ import type {
   Project,
   RepoConfig,
   Result,
+  ServicesState,
   Session,
   TestRun,
   Usage,
@@ -31,7 +32,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge";
+export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge" | "services";
 
 export interface ComposerSeed {
   projectId: string;
@@ -57,6 +58,7 @@ export interface State {
   usage: Usage | null;
   wiki: WikiStatus | null;
   forge: ForgeState | null;
+  services: Record<string, ServicesState>;
   agents: AgentDef[];
   composer: boolean;
   seed: ComposerSeed | null;
@@ -81,6 +83,7 @@ export const [st, setSt] = createStore<State>({
   usage: null,
   wiki: null,
   forge: null,
+  services: {},
   agents: [],
   composer: false,
   seed: null,
@@ -203,6 +206,7 @@ export async function init(): Promise<void> {
   client.on("usage.changed", (u) => setSt("usage", u));
   client.on("wiki.changed", (w) => setSt("wiki", w));
   client.on("forge.changed", (f) => setSt("forge", reconcile(f)));
+  client.on("services.changed", (sv) => setSt("services", sv.cwd, reconcile(sv)));
   client.on("session.settled", (e) => {
     if (e.error) toast(`Summary failed: ${e.error}`, "error");
     else if (e.summarized) toast("Settle summary written");
@@ -211,6 +215,12 @@ export async function init(): Promise<void> {
   setInterval(() => {
     if (st.conn === "open") void refreshUsage(false);
   }, 60_000);
+}
+
+export async function loadServices(sessionId: string): Promise<ServicesState | null> {
+  const sv = await call("services.get", { sessionId }).catch(() => null);
+  if (sv) setSt("services", sv.cwd, reconcile(sv));
+  return sv;
 }
 
 export function activeSession(): Session | null {

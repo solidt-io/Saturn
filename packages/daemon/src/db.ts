@@ -268,6 +268,11 @@ export class Store {
     return r ? s(r.value) : null;
   }
 
+  entries(prefix: string): [string, string][] {
+    const list = this.db.prepare("select key, value from kv where substr(key, 1, ?) = ?").all(prefix.length, prefix) as Row[];
+    return list.map((r) => [s(r.key), s(r.value)]);
+  }
+
   del(key: string): void {
     this.db.prepare("delete from kv where key = ?").run(key);
   }

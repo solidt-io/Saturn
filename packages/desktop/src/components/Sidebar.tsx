@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { Session } from "@saturn/protocol";
-import { addProject, newShell, openSession, setSt, st } from "../state.ts";
+import { activeSession, addProject, newShell, openSession, setSt, st } from "../state.ts";
 import { ago } from "../format.ts";
 import { forgeBadge } from "./ForgeView.tsx";
 
@@ -27,6 +27,11 @@ function SessionRow(p: { s: Session }) {
       </span>
     </button>
   );
+}
+
+function svcErrors(): number {
+  const s = activeSession();
+  return (s && st.services[s.cwd]?.services.reduce((n, x) => n + x.errors, 0)) || 0;
 }
 
 export function Sidebar() {
@@ -62,6 +67,12 @@ export function Sidebar() {
           Forge
           <Show when={forgeBadge()}>
             <span class="count">{forgeBadge()}</span>
+          </Show>
+        </button>
+        <button classList={{ navlink: true, on: st.view === "services" }} onClick={() => setSt("view", "services")} title="Ctrl+Shift+D">
+          Services
+          <Show when={svcErrors()}>
+            <span class="count bad">{svcErrors()}</span>
           </Show>
         </button>
         <button classList={{ navlink: true, on: st.view === "usage" }} onClick={() => setSt("view", "usage")}>

@@ -14,6 +14,7 @@ export const shortcuts: Shortcut[] = [
   { keys: "Ctrl+Tab", label: "Next tab", run: () => cycleTab(1) },
   { keys: "Ctrl+Shift+Tab", label: "Previous tab", run: () => cycleTab(-1) },
   { keys: "Ctrl+Shift+S", label: "Sessions: search all", run: () => setSt("view", st.view === "sessions" ? "terminal" : "sessions") },
+  { keys: "Ctrl+Shift+D", label: "Services for this checkout", run: () => setSt("view", st.view === "services" ? "terminal" : "services") },
   { keys: "Ctrl+Shift+G", label: "Forge: reviews, PRs and issues", run: () => setSt("view", st.view === "forge" ? "terminal" : "forge") },
   {
     keys: "Ctrl+Shift+E",
@@ -62,6 +63,10 @@ export function handleKey(e: KeyboardEvent): boolean {
   const c = combo(e);
   if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle)) {
     setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null });
+    return true;
+  }
+  if (c === "Escape" && st.view !== "terminal") {
+    setSt("view", "terminal");
     return true;
   }
   const idx = tabIndex(c);

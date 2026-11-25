@@ -1,9 +1,10 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { Session, TestRun } from "@saturn/protocol";
 import {
   attempt,
   call,
   closeTab,
+  loadServices,
   loadSessionInfo,
   openInEditor,
   runCommand,
@@ -13,6 +14,58 @@ import {
   toast,
 } from "../state.ts";
 import { ago, agoText, duration, shortPath } from "../format.ts";
+import { mem, setPickService, stateDot } from "./ServicesView.tsx";
+
+function Services(p: { session: Session }) {
+  const sv = () => st.services[p.session.cwd];
+  let timer: ReturnType<typeof setInterval> | undefined;
+  createEffect(
+    on(
+      () => p.session.id,
+      (id) => {
+        clearInterval(timer);
+        void loadServices(id);
+        timer = setInterval(() => {
+          if (st.view === "terminal") void loadServices(id);
+        }, 15_000);
+      },
+    ),
+  );
+  onCleanup(() => clearInterval(timer));
+  const open = (name: string | null) => {
+    setPickService(name);
+    setSt("view", "services");
+  };
+  return (
+    <Show when={sv()?.compose}>
+      <section>
+        <div class="section-head">
+          <h2>Services</h2>
+          <button class="linkish small" onClick={() => open(null)} title="Ctrl+Shift+D">
+            Open
+          </button>
+        </div>
+        <div class="commands">
+          <For each={sv()!.services}>
+            {(s) => (
+              <button class="command" onClick={() => open(s.name)}>
+                <span>
+                  <span class={`dot ${stateDot(s)}`} aria-hidden="true" /> {s.name}
+                </span>
+                <Show when={s.errors} fallback={<span class="muted mono">{s.state === "running" ? [s.ports[0], mem(s.mem)].filter(Boolean).join(" · ") : s.state}</span>}>
+                  <span class="svc-errors">{s.errors} errors</span>
+                </Show>
+              </button>
+            )}
+          </For>
+        </div>
+        <Show when={sv()!.error}>
+          <div class="error-text">{sv()!.error}</div>
+        </Show>
+      </section>
+    </Show>
+  );
+}
 
 function RunItem(p: { run: TestRun; session: Session }) {
   const [open, setOpen] = createSignal(p.run.status === "failed");
@@ -190,6 +243,8 @@ export function Inspector(p: { session: Session }) {
           <For each={runs()}>{(r) => <RunItem run={r} session={p.session} />}</For>
         </div>
       </section>
+
+      <Services session={p.session} />
 
       <section>
         <div class="section-head">

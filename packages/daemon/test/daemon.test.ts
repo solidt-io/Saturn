@@ -18,6 +18,15 @@ let daemon: Daemon;
 let client: SaturnClient;
 let project: Project;
 
+const hasDocker = (() => {
+  try {
+    execFileSync("docker", ["compose", "version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+
 function sh(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
 }
@@ -231,5 +240,24 @@ describe("saturnd", () => {
     await expect(client.call("forge.open", { forge: "home", repo: "o/demo", number: 99, mode: "shell" })).rejects.toThrow("not in the Forge cache");
     await new Promise((r) => setTimeout(r, 300));
     server.close();
+  });
+  it.skipIf(!hasDocker)("gives each checkout its own compose project and ports", async () => {
+    const main = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
+    const wt = await client.call("sessions.create", { projectId: project.id, branch: "svc-branch", kind: "shell" });
+    for (const dir of [main.cwd, wt.cwd]) {
+      writeFileSync(join(dir, "compose.yaml"), 'services:\n  web:\n    image: saturn-it-never-pulled\n    ports:\n      - "${WEB_PORT:-8080}:80"\n');
+      writeFileSync(join(dir, "saturn.local.toml"), "[services]\nports = { WEB_PORT = 18080 }\n");
+    }
+    const a = await client.call("services.get", { sessionId: main.id });
+    const b = await client.call("services.get", { sessionId: wt.id });
+    expect(a).toMatchObject({ compose: join(repo, "compose.yaml"), project: "saturn-demo-main", slot: 0, env: { WEB_PORT: "18080" }, error: null });
+    expect(a.services).toEqual([{ name: "web", state: "missing", status: "not created", health: null, image: null, ports: [], cpu: null, mem: null, errors: 0 }]);
+    expect(b).toMatchObject({ project: "saturn-demo-svc-branch", slot: 1, env: { SATURN_SLOT: "1", WEB_PORT: "18180" } });
+
+    const echo = await client.call("sessions.create", { projectId: project.id, branch: "svc-branch", kind: "command", command: "echo port=$WEB_PORT" });
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await client.call("pty.attach", { id: echo.id, cols: 80, rows: 10 })).scrollback).toContain("port=18180");
+    for (const s of [main, wt, echo]) await client.call("sessions.kill", { id: s.id });
+    for (const dir of [main.cwd, wt.cwd]) rmSync(join(dir, "compose.yaml"));
   });
 });

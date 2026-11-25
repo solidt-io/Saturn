@@ -202,6 +202,30 @@ token_file = "~/.config/saturn/forgejo-token"   # or token_env = "FORGEJO_TOKEN"
 
 The list refreshes when you open Forge if it is older than three minutes, or with Refresh.
 
+## Services
+
+**Services** (Ctrl+Shift+D, or the Services box in the session panel) runs the docker compose file of the checkout you are in. Saturn uses `compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml` in the repo root, or the file you name in saturn.toml.
+
+Every checkout gets its own compose project, `saturn-<project>-<branch>`, so main and a worktree can run side by side. To keep their ports apart, list the port variables and use them in the compose file. Saturn adds 100 per worktree (slot 0 is the main checkout, then 1, 2 and so on) and sets the same variables in every terminal of that checkout, so `pnpm dev` in a worktree gets the shifted ports too:
+
+```toml
+# saturn.toml
+[services]
+compose = "compose.yaml"
+ports = { API_PORT = 3000, DB_PORT = 5432 }
+```
+
+```yaml
+# compose.yaml
+services:
+  api:
+    ports: ["${API_PORT:-3000}:3000"]
+```
+
+The page shows each service with state, ports, CPU, memory and the errors it logged in the last ten minutes, with Up all, Down all (volumes are kept), Rebuild, and Restart, Stop, Start and Shell per service. Shell opens a terminal tab inside the container.
+
+Logs follow live. JSON lines (pino, structlog, zap and the like) are shown as level, message and fields, and plain lines get their level from words like ERROR or `level=warn`. Stack traces from Node, Bun, Python and PHP fold into the line above. Open an entry to see the full JSON and the frames from your own code. A frame opens in your editor, with container paths like `/app/src/x.ts` mapped to the file in the checkout. **Send to agent** opens the composer on the same branch with the error and its stack in the prompt.
+
 ## Usage
 
 The Usage page and `saturn status` show plan limits for Claude (from `~/.claude/.credentials.json`) and Codex (from `~/.codex/auth.json`), plus CPU, RAM, load and running agents on the machine. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these files and never refreshes the logins. If one has expired, start that CLI once.
@@ -222,10 +246,11 @@ The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the 
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |
 | Ctrl+Shift+G | Forge: reviews, pull requests, issues |
+| Ctrl+Shift+D | Services for the current checkout |
 | Ctrl+Shift+U | Usage |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in the terminal |
 | Ctrl+Enter | Start, in the composer |
-| Esc | Close a dialog |
+| Esc | Close a dialog, or go back to the workspace |
 | F12 | Developer tools |
 
 ## Development
@@ -241,7 +266,7 @@ pnpm --filter @saturn/desktop dev            # Electron pointed at it (second te
 
 ## Not built yet
 
-The Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
+Browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
 
 ## License
 

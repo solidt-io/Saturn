@@ -76,7 +76,7 @@ export interface RepoConfig {
   setup: string[];
   commands: CommandDef[];
   tests: TestDef[];
-  services: { compose: string | null };
+  services: { compose: string | null; ports: Record<string, number> };
   errors: string[];
 }
 
@@ -204,6 +204,34 @@ export interface ForgeOpened {
   note: string | null;
 }
 
+export type ServiceState = "running" | "restarting" | "paused" | "exited" | "created" | "dead" | "missing";
+
+export interface ServiceInfo {
+  name: string;
+  state: ServiceState;
+  status: string;
+  health: string | null;
+  image: string | null;
+  ports: string[];
+  cpu: number | null;
+  mem: number | null;
+  errors: number;
+}
+
+export type ServiceAction = "up" | "down" | "stop" | "start" | "restart" | "build";
+
+export interface ServicesState {
+  sessionId: string;
+  cwd: string;
+  compose: string | null;
+  project: string;
+  slot: number;
+  env: Record<string, string>;
+  services: ServiceInfo[];
+  busy: string | null;
+  error: string | null;
+}
+
 export interface Hello {
   protocol: number;
   version: string;
@@ -276,6 +304,10 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "services.get": { params: { sessionId: string }; result: ServicesState };
+  "services.action": { params: { sessionId: string; action: ServiceAction; service?: string }; result: ServicesState };
+  "services.logs": { params: { sessionId: string; service: string; since?: string | null; tail?: number }; result: { lines: string[] } };
+  "services.shell": { params: { sessionId: string; service: string }; result: Session };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
@@ -298,6 +330,7 @@ export interface Events {
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
   "forge.changed": ForgeState;
+  "services.changed": ServicesState;
 }
 
 export type EventName = keyof Events;
@@ -324,3 +357,4 @@ export type ServerMessage = RpcResponse | RpcEvent;
 export function isEvent(m: ServerMessage): m is RpcEvent {
   return "event" in m;
 }
+export * from "./logs.ts";

@@ -15,6 +15,8 @@ import type {
   RepoConfig,
   Result,
   Session,
+  ServiceAction,
+  ServicesState,
   SessionKind,
   SettleResult,
   TestRun,
@@ -37,6 +39,8 @@ import { PENDING, fillSummary, searchBody, gitFacts, runSummarizer, settleDir, s
 import type { SettleFacts } from "./settle.ts";
 import { ForgejoApi, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRepos, repoKey, run } from "./forge.ts";
 import { slug } from "./settle.ts";
+import { actionArgs, compose, composeArgs, composeFile, composeProject, errorCounts, mergeServices, parsePs, parseStats, portEnv } from "./services.ts";
+import type { ComposeTarget } from "./services.ts";
 
 export const VERSION = "0.1.0";
 const WIKI_PROJECT = "wiki";
@@ -54,6 +58,17 @@ function titleFrom(text: string, max = 60): string {
   return line.length > max ? line.slice(0, max - 1).trimEnd() + "…" : line;
 }
 
+export function locate(file: string, cwd: string): string {
+  const abs = isAbsolute(file) ? file : resolve(cwd, file);
+  if (existsSync(abs) || !existsSync(cwd)) return abs;
+  const parts = file.split("/").filter(Boolean);
+  for (let i = isAbsolute(file) ? 0 : 1; i < parts.length; i++) {
+    const candidate = join(cwd, ...parts.slice(i));
+    if (existsSync(candidate)) return candidate;
+  }
+  return abs;
+}
+
 export class Core {
   readonly store: Store;
   readonly pty: PtyManager;
@@ -64,6 +79,8 @@ export class Core {
   private timer: ReturnType<typeof setInterval>;
   private closed = false;
   private forge: ForgeState = { accounts: [], repos: [], items: [], fetchedAt: null, loading: false };
+  private svcBusy = new Map<string, string>();
+  private svcError = new Map<string, string>();
   readonly handlers: Handlers;
 
   constructor(paths: Paths, emit: Emit) {
@@ -175,6 +192,7 @@ export class Core {
     model?: string | null;
     prompt?: string | null;
     cwd?: string;
+    env?: Record<string, string>;
   }): Session {
     const loc = input.cwd
       ? { repo: this.repoPath(input.project, input.repo).name, cwd: input.cwd, branch: isRepo(input.cwd) ? currentBranch(input.cwd) : null, fresh: false }
@@ -206,13 +224,16 @@ export class Core {
     };
     this.store.saveSession(s);
     this.store.index(s);
-    this.spawn(s);
+    this.spawn(s, input.env);
     this.emit("session.changed", s);
     return s;
   }
 
-  private spawn(s: Session): void {
-    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: { SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId } });
+  private spawn(s: Session, env: Record<string, string> = {}): void {
+    const ports = existsSync(s.cwd) ? loadRepoConfig(s.cwd).services.ports : {};
+    const p = this.store.project(s.projectId);
+    const slotEnv = Object.keys(ports).length && p ? portEnv(ports, this.slotFor(s.cwd, p.repos.find((r) => r.name === s.repo)?.path)) : {};
+    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: { ...slotEnv, ...env, SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId } });
   }
 
   private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = []): string[] {
@@ -413,6 +434,103 @@ export class Core {
       }
     }
     throw new Error(`${repo} is not a project yet. Clone it from Forge first, or add your checkout as a project.`);
+  }
+
+  private slotFor(cwd: string, main: string | undefined): number {
+    if (!main || resolve(cwd) === resolve(main)) return 0;
+    const saved = this.store.get(`slot:${cwd}`);
+    if (saved) return Number(saved);
+    const used = new Set<number>();
+    for (const [key, value] of this.store.entries("slot:")) {
+      if (existsSync(key.slice(5))) used.add(Number(value));
+      else this.store.del(key);
+    }
+    let n = 1;
+    while (used.has(n)) n++;
+    this.store.set(`slot:${cwd}`, String(n));
+    return n;
+  }
+
+  private composeTarget(sid: string): { target: ComposeTarget | null; slot: number; project: string; cwd: string; env: Record<string, string> } {
+    const s = this.session(sid);
+    if (!existsSync(s.cwd)) throw new Error(`${s.cwd} no longer exists`);
+    const p = this.project(s.projectId);
+    const cfg = loadRepoConfig(s.cwd);
+    const slot = this.slotFor(s.cwd, p.repos.find((r) => r.name === s.repo)?.path);
+    const branch = isRepo(s.cwd) ? currentBranch(s.cwd) : null;
+    const project = composeProject(p.repos.length > 1 ? `${p.name}-${s.repo}` : p.name, branch, slot);
+    const env = portEnv(cfg.services.ports, slot);
+    const file = composeFile(s.cwd, cfg);
+    return { target: file ? { cwd: s.cwd, file, project, env } : null, slot, project, cwd: s.cwd, env };
+  }
+
+  private async servicesGet(sid: string): Promise<ServicesState> {
+    const t = this.composeTarget(sid);
+    const state: ServicesState = {
+      sessionId: sid,
+      cwd: t.cwd,
+      compose: t.target?.file ?? null,
+      project: t.project,
+      slot: t.slot,
+      env: t.env,
+      services: [],
+      busy: this.svcBusy.get(t.cwd) ?? null,
+      error: this.svcError.get(t.cwd) ?? null,
+    };
+    if (!t.target) return state;
+    if (!existsSync(t.target.file)) return { ...state, error: `${t.target.file} does not exist` };
+    try {
+      const [names, ps, logs] = await Promise.all([
+        compose(t.target, ["config", "--services"]),
+        compose(t.target, ["ps", "-a", "--format", "json"]),
+        compose(t.target, ["logs", "--since", "10m", "--timestamps", "--no-color", "--tail", "2000"]).catch(() => ""),
+      ]);
+      const rows = parsePs(ps);
+      const running = rows.filter((r) => r.info.state === "running").map((r) => r.container);
+      const stats = running.length ? await run("docker", ["stats", "--no-stream", "--format", "json", ...running]).catch(() => "") : "";
+      state.services = mergeServices(names.split("\n").filter(Boolean), rows, parseStats(stats), errorCounts(logs));
+    } catch (e) {
+      state.error = (e as Error).message;
+    }
+    return state;
+  }
+
+  private async servicesAction(sid: string, action: ServiceAction, service?: string): Promise<ServicesState> {
+    const t = this.composeTarget(sid);
+    if (!t.target) throw new Error("no compose file in this checkout. Add one or set [services] compose in saturn.toml");
+    const busy = this.svcBusy.get(t.cwd);
+    if (busy) throw new Error(`still busy: ${busy}`);
+    const label = `${action === "build" ? "rebuild" : action}${service ? ` ${service}` : ""}`;
+    this.svcBusy.set(t.cwd, label);
+    this.svcError.delete(t.cwd);
+    const target = t.target;
+    void compose(target, actionArgs(action, service), action === "up" || action === "build" ? 900_000 : 120_000)
+      .catch((e: Error) => void this.svcError.set(t.cwd, `${label}: ${e.message}`))
+      .then(() => {
+        this.svcBusy.delete(t.cwd);
+        return this.closed ? null : this.servicesGet(sid);
+      })
+      .then((state) => state && this.emit("services.changed", state))
+      .catch(() => {});
+    const state = await this.servicesGet(sid);
+    this.emit("services.changed", state);
+    return state;
+  }
+
+  private async servicesLogs(sid: string, service: string, since: string | null, tail: number): Promise<{ lines: string[] }> {
+    const t = this.composeTarget(sid).target;
+    if (!t) throw new Error("no compose file in this checkout");
+    const window = since ? ["--since", since, "--tail", "5000"] : ["--tail", String(Math.min(Math.max(tail, 1), 5000))];
+    const out = await compose(t, ["logs", "--timestamps", "--no-color", "--no-log-prefix", ...window, service]);
+    return { lines: out.split("\n").filter(Boolean) };
+  }
+
+  private servicesShell(sid: string, service: string): Session {
+    const s = this.session(sid);
+    const t = this.composeTarget(sid).target;
+    if (!t) throw new Error("no compose file in this checkout");
+    const inner = ["docker", ...composeArgs(t, ["exec", service, "sh", "-c", "command -v bash >/dev/null && exec bash || exec sh"])];
+    return this.start({ project: this.project(s.projectId), repo: s.repo, kind: "shell", inner, title: `${service} shell`, cwd: s.cwd, env: t.env });
   }
 
   private async forgeOpen(forge: string, repo: string, number: number, mode: "shell" | "diff" | "review"): Promise<ForgeOpened> {
@@ -619,7 +737,7 @@ export class Core {
 
       "editor.open": ({ sessionId, file, line }) => {
         const s = this.session(sessionId);
-        const abs = isAbsolute(file) ? file : resolve(s.cwd, file);
+        const abs = locate(file.replace(/^file:\/\//, ""), s.cwd);
         const inner = fillTemplate(this.config().editor, { file: abs, line: String(line ?? 1) });
         return this.start({
           project: this.project(s.projectId),
@@ -717,6 +835,11 @@ export class Core {
         return this.wikiStatus();
       },
       "wiki.maintain": () => this.maintain(),
+
+      "services.get": ({ sessionId }) => this.servicesGet(sessionId),
+      "services.action": ({ sessionId, action, service }) => this.servicesAction(sessionId, action, service),
+      "services.logs": ({ sessionId, service, since, tail }) => this.servicesLogs(sessionId, service, since ?? null, tail ?? 500),
+      "services.shell": ({ sessionId, service }) => this.servicesShell(sessionId, service),
 
       "forge.get": ({ refresh }) => this.forgeGet(!!refresh),
       "forge.open": ({ forge, repo, number, mode }) => this.forgeOpen(forge, repo, number, mode),
