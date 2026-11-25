@@ -175,6 +175,33 @@ Saturn fills in "What was done", "Decisions" and "Open threads" when it finishes
 
 **Sessions** (Ctrl+Shift+S, or `saturn search <words>`) searches every session, live, archived or settled, by title, prompt and settle summary. A settled session has **Continue**, which opens the composer on the same project, branch and agent with the summary attached.
 
+## Forge
+
+**Forge** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Repos are sorted by how much needs you, and a repo you have cloned is linked to its Saturn project by its remote URL.
+
+- **Review with agent** checks the branch out in a hidden worktree, opens a shell there and opens the composer with a review prompt and the diff against the base branch attached. The prompt tells the agent not to push or comment.
+- **Open in Saturn** and **Diff** do the same with a plain shell or your editor on the diff. Pull requests from forks land on a local `pr/<number>` branch. If the local branch already exists, Saturn fast-forwards it to the pull request head, and leaves it alone when it has its own commits or uncommitted changes.
+- **Approve** submits an approving review under your account, after a confirmation.
+- **Start session** on an issue opens the composer on a new `issue-<number>-<title>` branch with the issue in the prompt.
+- **Clone and add as project** clones a repo into `~/dev` and adds it.
+
+GitHub goes through the `gh` CLI, so `gh auth login` is all it needs. A Forgejo or Gitea instance needs a token with read access to repositories, issues and the user, plus write on pull requests if you want Approve:
+
+```toml
+[forge]
+clone_dir = "~/src"         # default ~/dev
+
+[forge.github]
+enabled = false             # GitHub is on by default; set this to hide it
+
+[forge.home]
+kind = "forgejo"
+url = "https://git.example.com"
+token_file = "~/.config/saturn/forgejo-token"   # or token_env = "FORGEJO_TOKEN"
+```
+
+The list refreshes when you open Forge if it is older than three minutes, or with Refresh.
+
 ## Usage
 
 The Usage page and `saturn status` show plan limits for Claude (from `~/.claude/.credentials.json`) and Codex (from `~/.codex/auth.json`), plus CPU, RAM, load and running agents on the machine. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these files and never refreshes the logins. If one has expired, start that CLI once.
@@ -194,6 +221,7 @@ The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the 
 | Ctrl+Shift+T | Run the first test of the current session |
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |
+| Ctrl+Shift+G | Forge: reviews, pull requests, issues |
 | Ctrl+Shift+U | Usage |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in the terminal |
 | Ctrl+Enter | Start, in the composer |
@@ -213,7 +241,7 @@ pnpm --filter @saturn/desktop dev            # Electron pointed at it (second te
 
 ## Not built yet
 
-The Forge/Repos view (PRs, CI, issues), the Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
+The Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
 
 ## License
 

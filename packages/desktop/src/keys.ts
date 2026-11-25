@@ -14,6 +14,7 @@ export const shortcuts: Shortcut[] = [
   { keys: "Ctrl+Tab", label: "Next tab", run: () => cycleTab(1) },
   { keys: "Ctrl+Shift+Tab", label: "Previous tab", run: () => cycleTab(-1) },
   { keys: "Ctrl+Shift+S", label: "Sessions: search all", run: () => setSt("view", st.view === "sessions" ? "terminal" : "sessions") },
+  { keys: "Ctrl+Shift+G", label: "Forge: reviews, PRs and issues", run: () => setSt("view", st.view === "forge" ? "terminal" : "forge") },
   {
     keys: "Ctrl+Shift+E",
     label: "Settle this session",

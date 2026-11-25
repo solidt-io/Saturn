@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, agoText, duration, shortPath, marked, until } from "../src/format.ts";
+import { ago, agoText, duration, shortPath, marked, slugify, until } from "../src/format.ts";
 
 describe("format", () => {
   const now = 1_800_000_000_000;
@@ -11,6 +11,12 @@ describe("format", () => {
     expect(ago(now - 3 * 3600_000, now)).toBe("3h");
     expect(until(now + 90 * 60_000, now)).toBe("1h 30m");
     expect(until(now + 26 * 3600_000, now)).toBe("1d 2h");
+  });
+
+  it("slugifies issue titles for branch names", () => {
+    expect(slugify("Crash on Ærø: café løb!")).toBe("crash-on-r-cafe-l-b");
+    expect(slugify("Fix the very long title that goes on and on", 20)).toBe("fix-the-very-long-ti");
+    expect(slugify("Fix a  b-", 6)).toBe("fix-a");
   });
 
   it("formats durations", () => {

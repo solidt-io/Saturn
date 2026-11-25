@@ -3,7 +3,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_PORT } from "@saturn/protocol";
-import type { AgentDef } from "@saturn/protocol";
+import type { AgentDef, ForgeKind } from "@saturn/protocol";
 import { expandHome } from "./paths.ts";
 
 export interface WikiConfig {
@@ -11,6 +11,15 @@ export interface WikiConfig {
   remote: string | null;
   syncAt: string | null;
   maintainer: { run: string | null; at: string | null; prompt: string };
+}
+
+export interface ForgeAccountConfig {
+  id: string;
+  kind: ForgeKind;
+  host: string;
+  url: string;
+  tokenFile: string | null;
+  tokenEnv: string | null;
 }
 
 export interface Config {
@@ -22,6 +31,7 @@ export interface Config {
   agents: AgentDef[];
   wiki: WikiConfig;
   settle: { run: string | null };
+  forge: { cloneDir: string; accounts: ForgeAccountConfig[] };
 }
 
 export const DEFAULT_AGENTS: AgentDef[] = [
@@ -64,6 +74,7 @@ export function parseConfig(raw: Table): Config {
   const sync = table(wiki.sync);
   const maint = table(wiki.maintainer);
   const settle = table(raw.settle);
+  const forge = table(raw.forge);
 
   const agents = DEFAULT_AGENTS.map((a) => ({ ...a, models: [...a.models] }));
   for (const [name, v] of Object.entries(table(raw.agents))) {
@@ -96,7 +107,42 @@ export function parseConfig(raw: Table): Config {
       },
     },
     settle: { run: str(settle.run) },
+    forge: { cloneDir: expandHome(str(forge.clone_dir) ?? "~/dev"), accounts: forgeAccounts(forge) },
   };
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
+
+function forgeAccounts(forge: Table): ForgeAccountConfig[] {
+  const out: ForgeAccountConfig[] = [];
+  const gh = table(forge.github);
+  if (gh.enabled !== false) {
+    const host = str(gh.host) ?? "github.com";
+    out.push({ id: "github", kind: "github", host, url: `https://${host}`, tokenFile: null, tokenEnv: null });
+  }
+  for (const [id, v] of Object.entries(forge)) {
+    if (id === "github" || !v || typeof v !== "object" || Array.isArray(v)) continue;
+    const t = table(v);
+    if (t.enabled === false) continue;
+    const kind = t.kind === "github" ? "github" : "forgejo";
+    const url = (str(t.url) ?? (kind === "github" ? `https://${str(t.host) ?? "github.com"}` : "")).replace(/\/+$/, "");
+    if (!url) continue;
+    out.push({
+      id,
+      kind,
+      host: str(t.host) ?? hostOf(url),
+      url,
+      tokenFile: str(t.token_file) ? expandHome(str(t.token_file)!) : null,
+      tokenEnv: str(t.token_env),
+    });
+  }
+  return out;
 }
 
 export function readRaw(dir: string): Table {

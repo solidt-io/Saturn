@@ -77,4 +77,9 @@ export function remoteUrl(path: string, remote = "origin"): string | null {
   return tryGit(path, ["remote", "get-url", remote]);
 }
 
+export function remoteUrls(path: string, remote = "origin"): string[] {
+  const list = [remoteUrl(path, remote), tryGit(path, ["config", "--get", `remote.${remote}.url`])];
+  return [...new Set(list.filter((x): x is string => !!x))];
+}
+
 export { git, tryGit };

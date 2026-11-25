@@ -12,6 +12,7 @@ import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
+import { ForgeView } from "./components/ForgeView.tsx";
 
 function Logo() {
   return (
@@ -123,6 +124,9 @@ export function App() {
             </Match>
             <Match when={st.view === "sessions"}>
               <SessionsView />
+            </Match>
+            <Match when={st.view === "forge"}>
+              <ForgeView />
             </Match>
           </Switch>
           <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>

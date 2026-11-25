@@ -2,6 +2,7 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 import type { Session } from "@saturn/protocol";
 import { addProject, newShell, openSession, setSt, st } from "../state.ts";
 import { ago } from "../format.ts";
+import { forgeBadge } from "./ForgeView.tsx";
 
 function dot(s: Session): string {
   if (s.status === "exited") return s.exitCode === 0 || s.exitCode === null ? "dot-off" : "dot-bad";
@@ -56,6 +57,12 @@ export function Sidebar() {
         </button>
         <button classList={{ navlink: true, on: st.view === "sessions" }} onClick={() => setSt("view", "sessions")} title="Ctrl+Shift+S">
           Sessions
+        </button>
+        <button classList={{ navlink: true, on: st.view === "forge" }} onClick={() => setSt("view", "forge")} title="Ctrl+Shift+G">
+          Forge
+          <Show when={forgeBadge()}>
+            <span class="count">{forgeBadge()}</span>
+          </Show>
         </button>
         <button classList={{ navlink: true, on: st.view === "usage" }} onClick={() => setSt("view", "usage")}>
           Usage

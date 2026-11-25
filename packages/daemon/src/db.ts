@@ -268,6 +268,10 @@ export class Store {
     return r ? s(r.value) : null;
   }
 
+  del(key: string): void {
+    this.db.prepare("delete from kv where key = ?").run(key);
+  }
+
   set(key: string, value: string): void {
     this.db.prepare("insert into kv (key, value) values (?, ?) on conflict(key) do update set value = excluded.value").run(key, value);
   }

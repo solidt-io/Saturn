@@ -3,6 +3,7 @@ import { SaturnClient } from "@saturn/protocol/client";
 import type {
   AgentDef,
   Attachment,
+  ForgeState,
   Hello,
   Method,
   Params,
@@ -30,7 +31,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "usage" | "wiki" | "sessions";
+export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge";
 
 export interface ComposerSeed {
   projectId: string;
@@ -55,6 +56,7 @@ export interface State {
   repoCfg: Record<string, RepoConfig>;
   usage: Usage | null;
   wiki: WikiStatus | null;
+  forge: ForgeState | null;
   agents: AgentDef[];
   composer: boolean;
   seed: ComposerSeed | null;
@@ -78,6 +80,7 @@ export const [st, setSt] = createStore<State>({
   repoCfg: {},
   usage: null,
   wiki: null,
+  forge: null,
   agents: [],
   composer: false,
   seed: null,
@@ -147,6 +150,7 @@ async function loadAll(): Promise<void> {
     call("agents.list", {}),
     call("wiki.status", {}),
   ]);
+  void call("forge.get", {}).then((f) => setSt("forge", reconcile(f)), () => {});
   const map: Record<string, Session> = {};
   for (const s of sessions) map[s.id] = s;
   setSt({ hello, projects, agents, wiki, error: null });
@@ -198,6 +202,7 @@ export async function init(): Promise<void> {
   );
   client.on("usage.changed", (u) => setSt("usage", u));
   client.on("wiki.changed", (w) => setSt("wiki", w));
+  client.on("forge.changed", (f) => setSt("forge", reconcile(f)));
   client.on("session.settled", (e) => {
     if (e.error) toast(`Summary failed: ${e.error}`, "error");
     else if (e.summarized) toast("Settle summary written");

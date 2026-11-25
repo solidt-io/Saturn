@@ -146,6 +146,64 @@ export interface WikiStatus {
   maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
+export type CiState = "success" | "failure" | "pending" | null;
+export type ForgeKind = "github" | "forgejo";
+
+export interface ForgeAccount {
+  id: string;
+  kind: ForgeKind;
+  host: string;
+  user: string | null;
+  error: string | null;
+}
+
+export interface ForgeItem {
+  kind: "review" | "pr" | "issue";
+  forge: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  author: string | null;
+  updatedAt: number;
+  draft: boolean;
+  branch: string | null;
+  base: string | null;
+  fork: boolean;
+  additions: number | null;
+  deletions: number | null;
+  ci: CiState;
+  review: "approved" | "changes" | "required" | null;
+  labels: string[];
+}
+
+export interface ForgeRepo {
+  forge: string;
+  name: string;
+  url: string;
+  cloneUrl: string;
+  ci: CiState;
+  pushedAt: number;
+  projectId: string | null;
+  attention: number;
+}
+
+export interface ForgeState {
+  accounts: ForgeAccount[];
+  repos: ForgeRepo[];
+  items: ForgeItem[];
+  fetchedAt: number | null;
+  loading: boolean;
+}
+
+export interface ForgeOpened {
+  session: Session;
+  projectId: string;
+  branch: string;
+  diffFile: string | null;
+  note: string | null;
+}
+
 export interface Hello {
   protocol: number;
   version: string;
@@ -218,6 +276,10 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "forge.get": { params: { refresh?: boolean }; result: ForgeState };
+  "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
+  "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
+  "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };
 }
 
 export type Method = keyof Methods;
@@ -235,6 +297,7 @@ export interface Events {
   "test.changed": TestRun;
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
+  "forge.changed": ForgeState;
 }
 
 export type EventName = keyof Events;

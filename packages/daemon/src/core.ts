@@ -7,6 +7,8 @@ import type {
   Attachment,
   EventName,
   Events,
+  ForgeOpened,
+  ForgeState,
   Method,
   Params,
   Project,
@@ -23,7 +25,7 @@ import { display, fillTemplate, quote } from "./argv.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
 import type { Config } from "./config.ts";
 import { Store } from "./db.ts";
-import { branches, currentBranch, isRepo, remoteUrl, worktreeFor } from "./git.ts";
+import { branches, currentBranch, isRepo, remoteUrl, remoteUrls, tryGit, worktreeFor } from "./git.ts";
 import { expandHome } from "./paths.ts";
 import type { Paths } from "./paths.ts";
 import { PtyManager } from "./pty.ts";
@@ -33,6 +35,8 @@ import { machine, plans } from "./usage.ts";
 import { dueAt, initWiki, syncWiki } from "./wiki.ts";
 import { PENDING, fillSummary, searchBody, gitFacts, runSummarizer, settleDir, settleFile, settleMarkdown, stripAnsi, summaryPrompt } from "./settle.ts";
 import type { SettleFacts } from "./settle.ts";
+import { ForgejoApi, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRepos, repoKey, run } from "./forge.ts";
+import { slug } from "./settle.ts";
 
 export const VERSION = "0.1.0";
 const WIKI_PROJECT = "wiki";
@@ -59,6 +63,7 @@ export class Core {
   private usageAt = 0;
   private timer: ReturnType<typeof setInterval>;
   private closed = false;
+  private forge: ForgeState = { accounts: [], repos: [], items: [], fetchedAt: null, loading: false };
   readonly handlers: Handlers;
 
   constructor(paths: Paths, emit: Emit) {
@@ -77,6 +82,10 @@ export class Core {
     for (const s of this.store.allSessions()) {
       if (s.status !== "exited") this.store.saveSession({ ...s, status: "exited", exitCode: null });
     }
+    try {
+      const saved = this.store.get("forge.state");
+      if (saved) this.forge = { ...(JSON.parse(saved) as ForgeState), loading: false };
+    } catch {}
     this.timer = setInterval(() => this.schedule(), 30_000);
     this.timer.unref();
     this.handlers = this.makeHandlers();
@@ -139,6 +148,7 @@ export class Core {
     const current = isRepo(r.path) ? currentBranch(r.path) : null;
     if (!branch || branch === current || !isRepo(r.path)) return { repo: r.name, cwd: r.path, branch: current, fresh: false };
     const wt = worktreeFor(r.path, branch, join(this.paths.data, "worktrees", p.id));
+    if (wt.created) this.store.set(`setup:${wt.path}`, "1");
     return { repo: r.name, cwd: wt.path, branch, fresh: wt.created };
   }
 
@@ -169,7 +179,9 @@ export class Core {
     const loc = input.cwd
       ? { repo: this.repoPath(input.project, input.repo).name, cwd: input.cwd, branch: isRepo(input.cwd) ? currentBranch(input.cwd) : null, fresh: false }
       : this.resolveCwd(input.project, input.repo, input.branch);
-    const setup = loc.fresh ? loadRepoConfig(loc.cwd).setup : [];
+    const pending = !!this.store.get(`setup:${loc.cwd}`) && input.kind !== "editor";
+    if (pending) this.store.del(`setup:${loc.cwd}`);
+    const setup = pending ? loadRepoConfig(loc.cwd).setup : [];
     const now = Date.now();
     const s: Session = {
       id: id(),
@@ -341,6 +353,142 @@ export class Core {
     return { session: next, path, summarizer };
   }
 
+  private hostOf(forge: string): string {
+    return (this.config().forge.accounts.find((a) => a.id === forge)?.host ?? "github.com").replace(/:\d+$/, "");
+  }
+
+  private localRepos(): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const p of this.store.projects()) {
+      for (const r of p.repos) {
+        if (!existsSync(r.path)) continue;
+        for (const url of remoteUrls(r.path)) {
+          const k = repoKey(url);
+          if (k && !m.has(k)) m.set(k, p.id);
+        }
+      }
+    }
+    return m;
+  }
+
+  private forgeGet(refresh: boolean): ForgeState {
+    const stale = !this.forge.fetchedAt || Date.now() - this.forge.fetchedAt > 180_000;
+    if ((refresh || stale) && !this.forge.loading) void this.refreshForge();
+    return this.forge;
+  }
+
+  private async refreshForge(): Promise<void> {
+    this.forge = { ...this.forge, loading: true };
+    this.emit("forge.changed", this.forge);
+    const accounts = this.config().forge.accounts;
+    const results = await Promise.all(accounts.map((a) => (a.kind === "github" ? fetchGithub(a) : fetchForgejo(a))));
+    if (this.closed) return;
+    const items = results.flatMap((r) => r.items);
+    const repos = mergeRepos(
+      results.flatMap((r) => r.repos),
+      items,
+      this.localRepos(),
+      (id) => this.hostOf(id),
+    );
+    this.forge = { accounts: results.map((r) => r.account), repos, items, fetchedAt: Date.now(), loading: false };
+    this.store.set("forge.state", JSON.stringify(this.forge));
+    this.emit("forge.changed", this.forge);
+  }
+
+  private relinkForge(): void {
+    const local = this.localRepos();
+    this.forge = {
+      ...this.forge,
+      repos: this.forge.repos.map((r) => ({ ...r, projectId: local.get(`${this.hostOf(r.forge)}/${r.name}`.toLowerCase()) ?? null })),
+    };
+    this.store.set("forge.state", JSON.stringify(this.forge));
+    this.emit("forge.changed", this.forge);
+  }
+
+  private localRepo(forge: string, repo: string): { project: Project; name: string; path: string } {
+    const key = `${this.hostOf(forge)}/${repo}`.toLowerCase();
+    for (const p of this.store.projects()) {
+      for (const r of p.repos) {
+        if (existsSync(r.path) && remoteUrls(r.path).some((u) => repoKey(u) === key)) return { project: p, name: r.name, path: r.path };
+      }
+    }
+    throw new Error(`${repo} is not a project yet. Clone it from Forge first, or add your checkout as a project.`);
+  }
+
+  private async forgeOpen(forge: string, repo: string, number: number, mode: "shell" | "diff" | "review"): Promise<ForgeOpened> {
+    const it = this.forge.items.find((x) => x.forge === forge && x.repo === repo && x.number === number && x.kind !== "issue");
+    if (!it?.branch) throw new Error(`#${number} is not in the Forge cache. Refresh Forge and try again.`);
+    const local = this.localRepo(forge, repo);
+    const fetch = (...args: string[]) => run("git", ["-C", local.path, "fetch", "-q", "origin", ...args]);
+    const branch = it.fork ? `pr/${number}` : it.branch;
+    await fetch(it.fork ? `refs/pull/${number}/head` : it.branch);
+    const head = tryGit(local.path, ["rev-parse", "FETCH_HEAD"]);
+    if (it.fork && head && !tryGit(local.path, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])) {
+      await run("git", ["-C", local.path, "branch", branch, head]);
+    }
+    if (it.base) await fetch(it.base).catch(() => {});
+    const loc = this.resolveCwd(local.project, local.name, branch);
+    const note = head ? await fastForward(loc.cwd, head, branch) : null;
+    let diffFile: string | null = null;
+    if (mode !== "shell") {
+      const base = it.base ? `origin/${it.base}` : "HEAD~1";
+      const diff = await run("git", ["-C", loc.cwd, "diff", `${base}...HEAD`]);
+      diffFile = join(this.paths.data, "diffs", `${forge}-${slug(repo)}-${number}.diff`);
+      mkdirSync(dirname(diffFile), { recursive: true });
+      writeFileSync(diffFile, diff);
+    }
+    const title = `#${number} ${it.title}`;
+    const session =
+      mode === "diff"
+        ? this.start({
+            project: local.project,
+            repo: local.name,
+            kind: "editor",
+            inner: fillTemplate(this.config().editor, { file: diffFile!, line: "1" }),
+            title: `diff ${title}`.slice(0, 60),
+            cwd: loc.cwd,
+          })
+        : this.start({ project: local.project, repo: local.name, kind: "shell", inner: null, title: title.slice(0, 60), cwd: loc.cwd });
+    return { session, projectId: local.project.id, branch, diffFile, note };
+  }
+
+  private async forgeApprove(forge: string, repo: string, number: number): Promise<null> {
+    const acc = this.config().forge.accounts.find((a) => a.id === forge);
+    if (!acc) throw new Error(`unknown forge ${forge}`);
+    if (acc.kind === "github") {
+      await run("gh", ["pr", "review", String(number), "--approve", "-R", acc.host === "github.com" ? repo : `${acc.host}/${repo}`]);
+    } else {
+      await new ForgejoApi(acc.url, forgeToken(acc)).call(`/repos/${repo}/pulls/${number}/reviews`, { method: "POST", body: { event: "APPROVED", body: "" } });
+    }
+    void this.refreshForge();
+    return null;
+  }
+
+  private async forgeClone(forge: string, repo: string, dir?: string): Promise<Project> {
+    const acc = this.config().forge.accounts.find((a) => a.id === forge);
+    if (!acc) throw new Error(`unknown forge ${forge}`);
+    const target = expandHome(dir?.trim() || join(this.config().forge.cloneDir, basename(repo)));
+    const key = `${this.hostOf(forge)}/${repo}`.toLowerCase();
+    if (existsSync(target)) {
+      if (!isRepo(target) || !remoteUrls(target).some((u) => repoKey(u) === key)) throw new Error(`${target} already exists and is not a clone of ${repo}`);
+    } else {
+      mkdirSync(dirname(target), { recursive: true });
+      if (acc.kind === "github") await run("gh", ["repo", "clone", acc.host === "github.com" ? repo : `${acc.host}/${repo}`, target]);
+      else {
+        const r = this.forge.repos.find((x) => x.forge === forge && x.name === repo);
+        await run("git", ["clone", r?.cloneUrl || `${acc.url}/${repo}.git`, target]);
+      }
+    }
+    const existing = this.store.projects().find((p) => p.repos.some((r) => r.path === target));
+    const p: Project = existing ?? { id: id(), name: basename(repo), repos: [{ name: basename(target), path: target }], wiki: null, createdAt: Date.now() };
+    if (!existing) {
+      this.store.saveProject(p);
+      this.emit("project.changed", p);
+    }
+    this.relinkForge();
+    return p;
+  }
+
   private schedule(): void {
     const w = this.config().wiki;
     if (!w.path || !existsSync(w.path)) return;
@@ -369,6 +517,7 @@ export class Core {
         const p: Project = { id: id(), name: name?.trim() || repos[0].name, repos, wiki: null, createdAt: Date.now() };
         this.store.saveProject(p);
         this.emit("project.changed", p);
+        if (this.forge.fetchedAt) this.relinkForge();
         return p;
       },
       "projects.update": ({ id: pid, name, wiki, paths }) => {
@@ -568,6 +717,11 @@ export class Core {
         return this.wikiStatus();
       },
       "wiki.maintain": () => this.maintain(),
+
+      "forge.get": ({ refresh }) => this.forgeGet(!!refresh),
+      "forge.open": ({ forge, repo, number, mode }) => this.forgeOpen(forge, repo, number, mode),
+      "forge.approve": ({ forge, repo, number }) => this.forgeApprove(forge, repo, number),
+      "forge.clone": ({ forge, repo, dir }) => this.forgeClone(forge, repo, dir),
     };
   }
 }

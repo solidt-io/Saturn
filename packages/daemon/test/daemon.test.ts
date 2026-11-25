@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
-import type { Project, TestRun } from "@saturn/protocol";
+import type { ForgeState, Project, TestRun } from "@saturn/protocol";
 import { paths } from "../src/paths.ts";
 import { startDaemon } from "../src/server.ts";
 import type { Daemon } from "../src/server.ts";
@@ -160,5 +162,74 @@ describe("saturnd", () => {
     expect(hits.map((h) => h.session.id)).toEqual([s.id]);
     const byBody = await client.call("sessions.search", { query: "closing finished" });
     expect(byBody.map((h) => h.session.id)).toContain(s.id);
+  });
+
+  it("lists pull requests from a Forgejo instance and opens one for review", async () => {
+    const reviews: string[] = [];
+    const server = createServer((req, res) => {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const routes: Record<string, unknown> = {
+        "/api/v1/user": { login: "me" },
+        "/api/v1/user/repos?limit=50": [{ full_name: "o/demo", html_url: `${base}/o/demo`, clone_url: `${base}/o/demo.git`, updated_at: "2026-11-24T00:00:00Z", default_branch: "main" }],
+        "/api/v1/repos/issues/search?type=pulls&state=open&review_requested=true&limit=50": [
+          { number: 7, title: "Speed up cache", html_url: `${base}/o/demo/pulls/7`, user: { login: "ann" }, updated_at: "2026-11-24T00:00:00Z", labels: [], repository: { full_name: "o/demo" }, pull_request: {} },
+        ],
+        "/api/v1/repos/issues/search?type=pulls&state=open&created=true&limit=50": [],
+        "/api/v1/repos/issues/search?type=issues&state=open&assigned=true&limit=50": [
+          { number: 3, title: "Docs typo", html_url: `${base}/o/demo/issues/3`, user: { login: "bo" }, updated_at: "2026-11-23T00:00:00Z", labels: [], repository: { full_name: "o/demo" } },
+        ],
+        "/api/v1/repos/o/demo/commits/main/status": { state: "success", total_count: 1 },
+        "/api/v1/repos/o/demo/pulls/7": { head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
+        "/api/v1/repos/o/demo/commits/abc/status": { state: "pending", total_count: 1 },
+      };
+      if (req.method === "POST") {
+        let body = "";
+        req.on("data", (d) => (body += d));
+        req.on("end", () => {
+          reviews.push(`${req.url} ${req.headers.authorization} ${body}`);
+          res.writeHead(200, { "content-type": "application/json" }).end("{}");
+        });
+        return;
+      }
+      const r = routes[req.url ?? ""];
+      res.writeHead(r ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(r ?? { message: "not found" }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    process.env.SATURN_IT_FORGE = "secret";
+    appendFileSync(join(paths().config, "config.toml"), `\n[forge.github]\nenabled = false\n\n[forge.home]\nkind = "forgejo"\nurl = "${url}"\ntoken_env = "SATURN_IT_FORGE"\n`);
+
+    const bare = join(root, "origin.git");
+    execFileSync("git", ["clone", "-q", "--bare", repo, bare]);
+    const other = join(root, "other");
+    execFileSync("git", ["clone", "-q", bare, other]);
+    sh(other, "checkout", "-q", "-b", "feat/cache");
+    writeFileSync(join(other, "src/a.js"), "export const x = 1;\nexport const cache = new Map();\n");
+    sh(other, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "cache");
+    sh(other, "push", "-q", "origin", "feat/cache");
+    sh(repo, "remote", "add", "origin", `${url}/o/demo.git`);
+    sh(repo, "config", `url.${bare}.insteadOf`, `${url}/o/demo.git`);
+
+    const done = new Promise<ForgeState>((resolve) => {
+      client.on("forge.changed", (st) => {
+        if (!st.loading) resolve(st);
+      });
+    });
+    expect((await client.call("forge.get", { refresh: true })).loading).toBe(true);
+    const st = await done;
+    expect(st.accounts).toEqual([{ id: "home", kind: "forgejo", host: new URL(url).host, user: "me", error: null }]);
+    expect(st.repos[0]).toMatchObject({ name: "o/demo", projectId: project.id, attention: 4, ci: "success" });
+    expect(st.items.map((i) => `${i.kind}#${i.number}`)).toEqual(["review#7", "issue#3"]);
+
+    const opened = await client.call("forge.open", { forge: "home", repo: "o/demo", number: 7, mode: "review" });
+    expect(opened).toMatchObject({ projectId: project.id, branch: "feat/cache" });
+    expect(opened.session.cwd.startsWith(join(root, "home", "data", "worktrees"))).toBe(true);
+    expect(readFileSync(opened.diffFile!, "utf8")).toContain("+export const cache = new Map();");
+
+    await client.call("forge.approve", { forge: "home", repo: "o/demo", number: 7 });
+    expect(reviews).toEqual([`/api/v1/repos/o/demo/pulls/7/reviews token secret {"event":"APPROVED","body":""}`]);
+    await expect(client.call("forge.open", { forge: "home", repo: "o/demo", number: 99, mode: "shell" })).rejects.toThrow("not in the Forge cache");
+    await new Promise((r) => setTimeout(r, 300));
+    server.close();
   });
 });
