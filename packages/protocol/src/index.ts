@@ -68,6 +68,7 @@ export interface AgentDef {
   name: string;
   run: string;
   models: string[];
+  installed?: boolean;
 }
 
 export interface RepoConfig {
@@ -113,7 +114,9 @@ export interface UsageWindow {
 }
 
 export interface PlanUsage {
-  provider: "claude" | "codex";
+  provider: string;
+  label: string;
+  source: string;
   windows: UsageWindow[];
   error: string | null;
   fetchedAt: number;

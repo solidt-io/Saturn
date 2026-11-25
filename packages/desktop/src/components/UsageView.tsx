@@ -3,11 +3,15 @@ import type { UsageWindow } from "@saturn/protocol";
 import { refreshUsage, st } from "../state.ts";
 import { gb, until } from "../format.ts";
 
-const NAMES: Record<string, string> = { claude: "Claude", codex: "Codex" };
+const SPANS: [string, number][] = [
+  ["5h", 5 * 3600_000],
+  ["week", 7 * 86400_000],
+  ["month", 30 * 86400_000],
+];
 
 export function level(w: UsageWindow, now = Date.now()): { tone: "ok" | "warn" | "high"; note: string } {
   if (w.used >= 85) return { tone: "high", note: "Near the limit" };
-  const span = w.label.startsWith("5h") ? 5 * 3600_000 : w.label.startsWith("week") ? 7 * 86400_000 : null;
+  const span = SPANS.find(([prefix]) => w.label.startsWith(prefix))?.[1] ?? null;
   if (span && w.resetsAt) {
     const elapsed = 1 - Math.max(0, w.resetsAt - now) / span;
     if (elapsed > 0.05 && w.used / 100 > elapsed + 0.15) return { tone: "warn", note: "Ahead of pace for this window" };
@@ -60,12 +64,14 @@ export function UsageView() {
 
       <h2 class="label">Plan limits</h2>
       <div class="cards">
-        <For each={st.usage?.plans ?? []} fallback={<div class="hint">Loading…</div>}>
+        <For each={st.usage?.plans ?? []} fallback={<div class="hint">{st.usage ? "No signed-in agent plans found." : "Loading…"}</div>}>
           {(p) => (
             <div class="card">
               <div class="card-head">
-                <b>{NAMES[p.provider] ?? p.provider}</b>
-                <span class="muted small">{p.provider === "claude" ? "~/.claude/.credentials.json" : "~/.codex/auth.json"}</span>
+                <b>{p.label}</b>
+                <span class="muted small src" title={p.source}>
+                  {p.source}
+                </span>
               </div>
               <Show when={!p.error} fallback={<div class="error-text">{p.error}</div>}>
                 <For each={p.windows}>{(w) => <Meter w={w} />}</For>
@@ -104,16 +110,20 @@ export function UsageView() {
 }
 
 export function UsageSummary() {
-  const five = (provider: string) => st.usage?.plans.find((p) => p.provider === provider)?.windows.find((w) => w.label === "5h");
+  // The header has room for one number per plan: its fullest window.
+  const top = createMemo(() =>
+    (st.usage?.plans ?? []).flatMap((p) => {
+      const w = p.windows.reduce<UsageWindow | null>((a, b) => (a && a.used >= b.used ? a : b), null);
+      return w ? [{ label: p.label, w }] : [];
+    }),
+  );
   return (
     <span class="usage-summary">
-      <For each={["claude", "codex"]}>
-        {(p) => (
-          <Show when={five(p)}>
-            <span>
-              {NAMES[p]} <b class={`tone-${level(five(p)!).tone}`}>{Math.round(five(p)!.used)}%</b>
-            </span>
-          </Show>
+      <For each={top()}>
+        {(t) => (
+          <span title={`${t.label} ${t.w.label}: ${Math.round(t.w.used)}% used`}>
+            {t.label} <b class={`tone-${level(t.w).tone}`}>{Math.round(t.w.used)}%</b>
+          </span>
         )}
       </For>
       <Show when={st.usage?.machine}>

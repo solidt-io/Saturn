@@ -24,6 +24,7 @@ import type {
   WikiStatus,
 } from "@saturn/protocol";
 import { display, fillTemplate, quote } from "./argv.ts";
+import { withInstalled } from "./agents.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
 import type { Config } from "./config.ts";
 import { Store } from "./db.ts";
@@ -724,7 +725,7 @@ export class Core {
         return loadRepoConfig(r.path);
       },
 
-      "agents.list": () => this.config().agents,
+      "agents.list": () => withInstalled(this.config().agents),
       "compose.preview": ({ agent, model, prompt, attachments }) => {
         const argv = this.agentArgv(agent, model, prompt || "…", attachments);
         return { argv, display: display(argv) };

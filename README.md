@@ -120,7 +120,7 @@ command = "nvim +{line} {file}"     # failures and `saturn open` use this, in a 
 
 [agents.claude]
 run = "claude --model {model} {prompt}"
-models = ["opus", "sonnet", "haiku"]
+models = ["opus", "sonnet", "fable", "haiku"]
 
 [agents.aider]
 run = "aider --model {model} --message {prompt}"
@@ -129,7 +129,7 @@ models = ["sonnet"]
 disabled_agents = ["gemini"]
 ```
 
-The built-in agents are claude, codex, pi, gemini and opencode. The New session composer (Ctrl+Shift+N) shows the exact command before it runs.
+The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. The New session composer (Ctrl+Shift+N) shows the exact command before it runs, lists the agents saturnd finds on its PATH first, and marks the rest as not installed.
 
 ## Wiki
 
@@ -228,7 +228,19 @@ Logs follow live. JSON lines (pino, structlog, zap and the like) are shown as le
 
 ## Usage
 
-The Usage page and `saturn status` show plan limits for Claude (from `~/.claude/.credentials.json`) and Codex (from `~/.codex/auth.json`), plus CPU, RAM, load and running agents on the machine. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these files and never refreshes the logins. If one has expired, start that CLI once.
+The Usage page and `saturn status` show plan limits for every provider you are logged in to, plus CPU, RAM, load and running agents on the machine:
+
+| Provider | Login read from | Limits |
+| --- | --- | --- |
+| Claude | `~/.claude/.credentials.json` | 5 hours, week, and the per-model weekly limits |
+| Codex | `~/.codex/auth.json` | 5 hours, week |
+| Antigravity | the `agy` keyring entry, or T3 Code's Antigravity login | per model group |
+| Mistral Vibe | `MISTRAL_API_KEY`, `~/.vibe/.env` or the `ai.mistral.vibe` keyring entry | month |
+| Grok | `GROK_AUTH` or `~/.grok/auth.json` | credits |
+| Cursor | `CURSOR_AUTH_TOKEN` or `CURSOR_API_KEY` | month |
+| OpenCode Go | `~/.local/share/opencode/auth.json` or `OPENCODE_API_KEY` | per window |
+
+A provider without a login is left out. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these logins and never refreshes them. If one has expired, start that CLI once. Keyring entries are read with `secret-tool`.
 
 ## Keys
 

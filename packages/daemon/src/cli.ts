@@ -86,14 +86,16 @@ function gb(b: number): string {
 }
 
 function printUsage(u: Usage): void {
+  const name = Math.max(7, ...u.plans.map((p) => p.label.length));
+  const span = Math.max(12, ...u.plans.flatMap((p) => p.windows.map((w) => w.label.length)));
   for (const p of u.plans) {
     if (p.error) {
-      console.log(`${p.provider.padEnd(7)} ${p.error}`);
+      console.log(`${p.label.padEnd(name)} ${p.error}`);
       continue;
     }
     for (const w of p.windows) {
       const reset = w.resetsAt ? `  resets in ${until(w.resetsAt)}` : "";
-      console.log(`${p.provider.padEnd(7)} ${w.label.padEnd(12)} ${bar(w.used)} ${String(Math.round(w.used)).padStart(3)}%${reset}`);
+      console.log(`${p.label.padEnd(name)} ${w.label.padEnd(span)} ${bar(w.used)} ${String(Math.round(w.used)).padStart(3)}%${reset}`);
     }
   }
   const m = u.machine;

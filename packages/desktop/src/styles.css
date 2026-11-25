@@ -173,6 +173,8 @@ kbd {
 .usage-link {
   border-radius: 6px;
   padding: 4px 6px;
+  min-width: 0;
+  overflow: hidden;
 }
 .usage-link:hover {
   background: var(--panel-3);
@@ -956,6 +958,12 @@ textarea.code {
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+}
+.card-head .src {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .meter-row {
   display: flex;

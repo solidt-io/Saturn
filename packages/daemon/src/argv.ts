@@ -45,6 +45,9 @@ export function fillTemplate(template: string, vars: Record<string, string | nul
       out.push(v);
       continue;
     }
+    // An empty VAR= would override the agent's own default with "", so drop the assignment instead.
+    const assign = /^\w+=\{(\w+)\}$/.exec(w);
+    if (assign && !vars[assign[1]]) continue;
     out.push(w.replace(/\{(\w+)\}/g, (_, k: string) => vars[k] ?? ""));
   }
   return out;

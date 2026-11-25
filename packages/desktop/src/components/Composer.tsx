@@ -21,7 +21,9 @@ export function Composer() {
   const [branch, setBranch] = createSignal(seed ? (seed.branch ?? "") : (cur?.branch ?? ""));
   const [extra, setExtra] = createSignal<Attachment[]>(seed?.attachments ?? []);
   const [branches, setBranches] = createSignal<string[]>([]);
-  const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? st.agents[0]?.name ?? "claude");
+  // Uninstalled agents stay pickable: the binary may live on a PATH the daemon does not see.
+  const agents = createMemo(() => [...st.agents].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
+  const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
   const [preview, setPreview] = createSignal("");
@@ -147,10 +149,19 @@ export function Composer() {
         <div class="field">
           <span>Agent</span>
           <div class="pills" role="radiogroup" aria-label="Agent">
-            <For each={st.agents}>
+            <For each={agents()}>
               {(a) => (
-                <button role="radio" aria-checked={agent() === a.name} classList={{ pill: true, on: agent() === a.name }} onClick={() => setAgent(a.name)}>
+                <button
+                  role="radio"
+                  aria-checked={agent() === a.name}
+                  classList={{ pill: true, on: agent() === a.name, muted: a.installed === false }}
+                  title={a.installed === false ? `${a.name} was not found on the daemon's PATH` : undefined}
+                  onClick={() => setAgent(a.name)}
+                >
                   {a.name}
+                  <Show when={a.installed === false}>
+                    <span class="small"> · not installed</span>
+                  </Show>
                 </button>
               )}
             </For>

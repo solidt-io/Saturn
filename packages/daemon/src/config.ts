@@ -35,9 +35,21 @@ export interface Config {
 }
 
 export const DEFAULT_AGENTS: AgentDef[] = [
-  { name: "claude", run: "claude --model {model} {prompt}", models: ["opus", "sonnet", "haiku"] },
-  { name: "codex", run: "codex -m {model} {prompt}", models: ["gpt-5.5", "gpt-5.5-mini"] },
+  { name: "claude", run: "claude --model {model} {prompt}", models: ["opus", "sonnet", "fable", "haiku"] },
+  { name: "codex", run: "codex -m {model} {prompt}", models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"] },
   { name: "pi", run: "pi --model {model} {prompt}", models: [] },
+  {
+    name: "antigravity",
+    run: "agy --model {model} -i {prompt}",
+    models: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "claude-opus-5-5", "claude-sonnet-5-5"],
+  },
+  // vibe's --model only applies to headless runs; the interactive TUI reads active_model, which VIBE_ACTIVE_MODEL overrides.
+  {
+    name: "vibe",
+    run: "env VIBE_ACTIVE_MODEL={model} vibe {prompt}",
+    models: ["mistral-large-4-0-3", "mistral-medium-3.5", "glm-5-3", "zai-glm-5-3-flash"],
+  },
+  { name: "cursor", run: "cursor-agent --model {model} {prompt}", models: [] },
   { name: "gemini", run: "gemini -m {model} -i {prompt}", models: ["gemini-3-pro", "gemini-3-flash"] },
   { name: "opencode", run: "opencode --model {model} --prompt {prompt}", models: [] },
 ];
