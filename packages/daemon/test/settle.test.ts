@@ -30,6 +30,10 @@ function session(over: Partial<Session> = {}): Session {
     prompt: "Add a token bucket rate limiter to /api",
     settledAt: null,
     summaryPath: null,
+    view: "terminal",
+    driver: "claude",
+    ref: null,
+    access: "ask",
     ...over,
   };
 }

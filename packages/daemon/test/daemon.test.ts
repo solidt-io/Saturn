@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
-import type { ForgeState, Project, TestRun } from "@saturn/protocol";
+import type { ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
 import { paths } from "../src/paths.ts";
 import { startDaemon } from "../src/server.ts";
 import type { Daemon } from "../src/server.ts";
@@ -33,9 +33,14 @@ function sh(cwd: string, ...args: string[]): void {
 
 beforeAll(async () => {
   process.env.SATURN_HOME = join(root, "home");
+  process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
   const p = paths();
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(p.config, "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[settle]\nrun = "head -c 33"\n`);
+  const fake = join(import.meta.dirname, "fake-claude.mjs");
+  writeFileSync(
+    join(p.config, "config.toml"),
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[settle]\nrun = "head -c 33"\n`,
+  );
 
   mkdirSync(join(repo, "src"), { recursive: true });
   writeFileSync(join(repo, "src/a.js"), "export const x = 1;\n");
@@ -95,6 +100,59 @@ describe("saturnd", () => {
     await new Promise((r) => setTimeout(r, 400));
     const { scrollback } = await client.call("pty.attach", { id: s.id, cols: 80, rows: 24 });
     expect(scrollback).toContain(`agent: fix "it"; now`);
+  });
+
+  it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
+    let chat: ChatState | null = null;
+    let deltas = "";
+    const idle = (sid: () => string | undefined) =>
+      new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid() && !e.busy && resolve()));
+    let sid: string | undefined;
+    client.on("chat.delta", (e) => {
+      if (e.sessionId === sid) deltas += e.text;
+    });
+    const first = idle(() => sid);
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    sid = s.id;
+    expect(s).toMatchObject({ view: "chat", driver: "claude", status: "running" });
+    await first;
+    chat = await client.call("chat.get", { id: s.id });
+    expect(chat.items.map((i) => [i.kind, "text" in i ? i.text : ""])).toEqual([
+      ["user", "hello"],
+      ["assistant", "echo: hello"],
+    ]);
+    expect(deltas).toBe("echo: hello");
+
+    const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
+    const second = idle(() => sid);
+    await client.call("chat.send", { id: s.id, text: "use a tool" });
+    await client.call("chat.approve", { id: s.id, approval: await asked, decision: "allow" });
+    await second;
+    chat = await client.call("chat.get", { id: s.id });
+    expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: "ran it" });
+
+    const ref = (await client.call("sessions.list", {})).find((x) => x.id === s.id)!.ref!;
+    expect(ref).toMatch(/^[0-9a-f-]{36}$/);
+    const term = await client.call("sessions.view", { id: s.id, view: "terminal" });
+    expect(term.command.join(" ")).toContain(`--resume ${ref}`);
+    let out = "";
+    for (let i = 0; i < 40 && !out.includes("resumed=true"); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      out = (await client.call("pty.attach", { id: s.id, cols: 80, rows: 24 })).scrollback;
+    }
+    expect(out).toContain(`fake cli on ${ref} resumed=true`);
+    await expect(client.call("chat.send", { id: s.id, text: "x" })).rejects.toThrow(/terminal/);
+
+    await client.call("sessions.view", { id: s.id, view: "chat" });
+    chat = await client.call("chat.get", { id: s.id });
+    expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("gives terminal sessions of chat agents a known session id", async () => {
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hi", view: "terminal", access: "full" });
+    expect(s.ref).toMatch(/^[0-9a-f-]{36}$/);
+    expect(s.command.join(" ")).toContain(`--session-id ${s.ref} --dangerously-skip-permissions --model m hi`);
+    await client.call("sessions.kill", { id: s.id });
   });
 
   it("runs tests and reports file:line", async () => {

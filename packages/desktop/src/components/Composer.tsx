@@ -1,11 +1,11 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import type { Attachment } from "@saturn/protocol";
+import type { Access, Attachment, SessionView } from "@saturn/protocol";
 import { activeSession, attempt, call, currentProject, openSession, setSt, st } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 
 const LAST_KEY = "saturn.composer";
 
-function remembered(): { agent: string; model: string } | null {
+function remembered(): { agent: string; model: string; view?: SessionView; access?: Access } | null {
   try {
     return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
   } catch {
@@ -26,6 +26,8 @@ export function Composer() {
   const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
+  const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
+  const [access, setAccess] = createSignal<Access>(last?.access ?? "ask");
   const [preview, setPreview] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [attachFails, setAttachFails] = createSignal(false);
@@ -33,6 +35,7 @@ export function Composer() {
 
   const agentDef = createMemo(() => st.agents.find((a) => a.name === agent()));
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
+  const asChat = () => view() === "chat" && !!agentDef()?.chat;
 
   const lastFailed = createMemo(() => {
     if (!cur || cur.projectId !== projectId()) return null;
@@ -75,9 +78,10 @@ export function Composer() {
     const m = model();
     const pr = prompt();
     const att = attachments();
+    const acc = access();
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      const r = await call("compose.preview", { agent: a, model: m, prompt: pr, attachments: att }).catch((e: Error) => ({ display: e.message }));
+      const r = await call("compose.preview", { agent: a, model: m, prompt: pr, attachments: att, access: acc }).catch((e: Error) => ({ display: e.message }));
       setPreview(r.display.length > 400 ? r.display.slice(0, 400) + "…" : r.display);
     }, 120);
   });
@@ -101,12 +105,14 @@ export function Composer() {
         model: model(),
         prompt: prompt(),
         attachments: attachments(),
+        view: asChat() ? "chat" : "terminal",
+        access: agentDef()?.chat ? access() : undefined,
       }),
     );
     setBusy(false);
     if (!s) return;
     try {
-      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model() }));
+      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model(), view: view(), access: access() }));
     } catch {}
     setSt("sessions", s.id, s);
     setSt("composer", false);
@@ -118,7 +124,7 @@ export function Composer() {
       <div class="modal composer" role="dialog" aria-modal="true" aria-labelledby="composer-h">
         <div class="modal-head">
           <h2 id="composer-h">New session</h2>
-          <span class="muted small">Starts the agent's own CLI in a terminal</span>
+          <span class="muted small">{asChat() ? "A chat with the agent; its CLI is one switch away" : "Starts the agent's own CLI in a terminal"}</span>
         </div>
 
         <div class="field-row">
@@ -189,6 +195,45 @@ export function Composer() {
           </div>
         </div>
 
+        <Show when={agentDef()?.chat}>
+          <div class="field-row">
+            <div class="field">
+              <span>Show as</span>
+              <div class="seg" role="radiogroup" aria-label="Show as">
+                <button role="radio" aria-checked={view() === "chat"} classList={{ on: view() === "chat" }} onClick={() => setView("chat")}>
+                  Chat
+                </button>
+                <button role="radio" aria-checked={view() === "terminal"} classList={{ on: view() === "terminal" }} onClick={() => setView("terminal")}>
+                  Terminal
+                </button>
+              </div>
+            </div>
+            <div class="field">
+              <span>Access</span>
+              <div class="seg" role="radiogroup" aria-label="Access">
+                <button
+                  role="radio"
+                  aria-checked={access() === "ask"}
+                  classList={{ on: access() === "ask" }}
+                  onClick={() => setAccess("ask")}
+                  title="Works in the checkout and asks before anything else"
+                >
+                  Ask first
+                </button>
+                <button
+                  role="radio"
+                  aria-checked={access() === "full"}
+                  classList={{ on: access() === "full" }}
+                  onClick={() => setAccess("full")}
+                  title="Runs commands and edits files without asking"
+                >
+                  Full access
+                </button>
+              </div>
+            </div>
+          </div>
+        </Show>
+
         <label class="field">
           <span>Prompt</span>
           <textarea
@@ -223,9 +268,11 @@ export function Composer() {
           </div>
         </Show>
 
-        <div class="preview">
-          <span class="muted">runs</span> <code>{preview()}</code>
-        </div>
+        <Show when={!asChat()}>
+          <div class="preview">
+            <span class="muted">runs</span> <code>{preview()}</code>
+          </div>
+        </Show>
 
         <div class="modal-actions">
           <button class="btn" onClick={() => setSt("composer", false)}>

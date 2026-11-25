@@ -3,6 +3,7 @@ import { activeSession, closeTab, currentProject, init, loadSessionInfo, newShel
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
 import { Sidebar } from "./components/Sidebar.tsx";
 import { Terminal } from "./components/Terminal.tsx";
+import { Chat } from "./components/Chat.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Palette } from "./components/Palette.tsx";
@@ -145,7 +146,16 @@ export function App() {
               <Tabs />
             </Show>
             <div class="terms">
-              <For each={st.tabs}>{(id) => <Terminal id={id} visible={st.view === "terminal" && st.active === id} />}</For>
+              <For each={st.tabs}>
+                {(id) => {
+                  const visible = () => st.view === "terminal" && st.active === id;
+                  return (
+                    <Show when={st.sessions[id]?.view === "chat"} fallback={<Terminal id={id} visible={visible()} />}>
+                      <Chat id={id} visible={visible()} />
+                    </Show>
+                  );
+                }}
+              </For>
               <Show when={!st.tabs.length && st.conn === "open"}>
                 <Welcome />
               </Show>

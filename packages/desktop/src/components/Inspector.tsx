@@ -11,6 +11,7 @@ import {
   runTest,
   setSt,
   st,
+  switchView,
   toast,
 } from "../state.ts";
 import { ago, agoText, duration, shortPath } from "../format.ts";
@@ -185,6 +186,23 @@ export function Inspector(p: { session: Session }) {
           <dt>started</dt>
           <dd>{agoText(p.session.createdAt)}</dd>
         </dl>
+        <Show when={p.session.driver}>
+          <div class="seg" role="radiogroup" aria-label="Show as">
+            <For each={["chat", "terminal"] as const}>
+              {(v) => (
+                <button
+                  role="radio"
+                  aria-checked={p.session.view === v}
+                  classList={{ on: p.session.view === v }}
+                  onClick={() => void switchView(p.session.id, v)}
+                  title={title(v === "chat" ? "Show as chat" : "Show the agent's own CLI", "session.view")}
+                >
+                  {v === "chat" ? "Chat" : "Terminal"}
+                </button>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="row-actions">
           <Show
             when={p.session.status === "exited"}

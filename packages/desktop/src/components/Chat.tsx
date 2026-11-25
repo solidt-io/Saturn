@@ -1,0 +1,220 @@
+import { For, Match, Show, Switch, createEffect, createSignal, on, onMount } from "solid-js";
+import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
+import { attempt, call, loadChat, st, switchView } from "../state.ts";
+import { keyOf, pretty } from "../keys.ts";
+import { Markdown } from "./Markdown.tsx";
+
+type Tool = Extract<ChatItem, { kind: "tool" }>;
+
+const txt = (it: ChatItem): string => ("text" in it ? it.text : "");
+const tone = (it: ChatItem): string => (it.kind === "notice" ? it.tone : "");
+
+function ToolRow(p: { item: Tool }) {
+  const [open, setOpen] = createSignal(false);
+  const icon = () => (p.item.status === "running" ? "…" : p.item.status === "error" ? "✗" : "✓");
+  return (
+    <div class={`chat-tool tool-${p.item.status}`}>
+      <button class="chat-tool-head" onClick={() => setOpen(!open())} aria-expanded={open()}>
+        <span class="chat-tool-icon" aria-hidden="true">
+          {icon()}
+        </span>
+        <span class="chat-tool-name">{p.item.name}</span>
+        <span class="chat-tool-sum mono">{p.item.summary}</span>
+      </button>
+      <Show when={open()}>
+        <Show when={p.item.detail && p.item.detail !== p.item.summary}>
+          <pre class="chat-pre">{p.item.detail}</pre>
+        </Show>
+        <Show when={p.item.output}>
+          <pre class="chat-pre chat-out">{p.item.output}</pre>
+        </Show>
+      </Show>
+    </div>
+  );
+}
+
+function Reasoning(p: { text: string; live: boolean }) {
+  const [open, setOpen] = createSignal(false);
+  return (
+    <div class="chat-reason">
+      <button class="chat-reason-head" onClick={() => setOpen(!open())} aria-expanded={open()}>
+        {p.live ? "Thinking…" : "Thought"} <span class="muted">{open() ? "▾" : "▸"}</span>
+      </button>
+      <Show when={open()}>
+        <div class="chat-reason-body">{p.text}</div>
+      </Show>
+    </div>
+  );
+}
+
+function Approval(p: { id: string; a: ChatApproval }) {
+  const [open, setOpen] = createSignal(false);
+  const decide = (decision: ApprovalDecision) => void attempt(call("chat.approve", { id: p.id, approval: p.a.id, decision }));
+  return (
+    <div class="chat-approval" role="alertdialog" aria-label={p.a.title}>
+      <div class="chat-approval-title">{p.a.title}</div>
+      <Show when={p.a.detail}>
+        <button class="linkish" onClick={() => setOpen(!open())}>
+          {open() ? "Hide details" : "Show details"}
+        </button>
+        <Show when={open()}>
+          <pre class="chat-pre">{p.a.detail}</pre>
+        </Show>
+      </Show>
+      <div class="row-actions">
+        <button class="btn primary" onClick={() => decide("allow")}>
+          Allow
+        </button>
+        <button class="btn" onClick={() => decide("always")} title="Allow this kind of action for the rest of the session">
+          Always
+        </button>
+        <button class="btn" onClick={() => decide("deny")}>
+          Deny
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function Chat(p: { id: string; visible: boolean }) {
+  let list!: HTMLDivElement;
+  let ta!: HTMLTextAreaElement;
+  const [text, setText] = createSignal("");
+  const [sending, setSending] = createSignal(false);
+  let stick = true;
+
+  const chat = () => st.chats[p.id];
+  const session = () => st.sessions[p.id];
+
+  createEffect(() => {
+    if (st.conn === "open" && p.visible && !chat()) void loadChat(p.id);
+  });
+
+  const toBottom = () => requestAnimationFrame(() => list && (list.scrollTop = list.scrollHeight));
+  createEffect(() => {
+    const items = chat()?.items;
+    const last = items?.[items.length - 1];
+    void [items?.length, last && "text" in last ? last.text.length : last?.kind === "tool" ? last.output?.length : 0, chat()?.approvals.length, chat()?.busy];
+    if (stick) toBottom();
+  });
+  createEffect(
+    on(
+      () => p.visible,
+      (v) => {
+        if (!v) return;
+        stick = true;
+        toBottom();
+        if (!st.palette && !st.composer) requestAnimationFrame(() => ta?.focus());
+      },
+    ),
+  );
+  onMount(() => list.addEventListener("scroll", () => (stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40)));
+
+  const resize = () => {
+    ta.style.height = "auto";
+    ta.style.height = Math.min(ta.scrollHeight, 240) + "px";
+  };
+
+  const send = async () => {
+    const t = text().trim();
+    if (!t || sending() || chat()?.busy) return;
+    setSending(true);
+    const ok = await attempt(call("chat.send", { id: p.id, text: t }));
+    setSending(false);
+    if (ok === undefined) return;
+    setText("");
+    resize();
+    stick = true;
+  };
+
+  const lastId = () => {
+    const items = chat()?.items ?? [];
+    return items.length ? items[items.length - 1].id : null;
+  };
+
+  return (
+    <div class="chat" classList={{ hidden: !p.visible }}>
+      <div class="chat-list" ref={list}>
+        <div class="chat-inner">
+          <Show when={chat()?.ready} fallback={<div class="chat-empty muted">Loading the conversation…</div>}>
+            <Show when={!chat()!.items.length && !chat()!.busy}>
+              <div class="chat-empty muted">
+                No messages yet. {session()?.agent} answers here; {pretty(keyOf("session.view")) || "the view toggle"} opens its own CLI on the same session.
+              </div>
+            </Show>
+            <For each={chat()!.items}>
+              {(it) => (
+                <Switch>
+                  <Match when={it.kind === "user"}>
+                    <div class="chat-user">{txt(it)}</div>
+                  </Match>
+                  <Match when={it.kind === "assistant"}>
+                    <div class="chat-assistant">
+                      <Markdown text={txt(it)} />
+                    </div>
+                  </Match>
+                  <Match when={it.kind === "reasoning" && (txt(it) || (chat()!.busy && lastId() === it.id))}>
+                    <Reasoning text={txt(it)} live={chat()!.busy && lastId() === it.id} />
+                  </Match>
+                  <Match when={it.kind === "tool"}>
+                    <ToolRow item={it as Tool} />
+                  </Match>
+                  <Match when={it.kind === "notice"}>
+                    <div class={`chat-notice notice-${tone(it)}`}>{txt(it)}</div>
+                  </Match>
+                </Switch>
+              )}
+            </For>
+            <For each={chat()!.approvals}>{(a) => <Approval id={p.id} a={a} />}</For>
+            <Show when={chat()!.busy && !chat()!.approvals.length}>
+              <div class="chat-working muted">
+                <span class="dot dot-busy" aria-hidden="true" /> Working…
+              </div>
+            </Show>
+          </Show>
+        </div>
+      </div>
+      <div class="chat-input">
+        <div class="chat-box">
+          <textarea
+            ref={ta}
+            rows={1}
+            value={text()}
+            placeholder={chat()?.busy ? "The agent is working. Write your next message…" : `Message ${session()?.agent ?? "the agent"}`}
+            onInput={(e) => {
+              setText(e.currentTarget.value);
+              resize();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <Show
+            when={chat()?.busy}
+            fallback={
+              <button class="btn primary" disabled={!text().trim() || sending()} onClick={() => void send()}>
+                Send
+              </button>
+            }
+          >
+            <button class="btn" onClick={() => void attempt(call("chat.interrupt", { id: p.id }))}>
+              Stop
+            </button>
+          </Show>
+        </div>
+        <div class="chat-meta small muted">
+          <span>
+            {[session()?.agent, session()?.model].filter(Boolean).join(" · ")}
+            {session()?.access === "full" ? " · full access" : " · asks before acting"}
+          </span>
+          <button class="linkish" onClick={() => void switchView(p.id, "terminal")}>
+            Open in terminal{keyOf("session.view") ? ` (${pretty(keyOf("session.view"))})` : ""}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

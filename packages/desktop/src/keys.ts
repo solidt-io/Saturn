@@ -1,5 +1,5 @@
 import type { CustomBinding } from "@saturn/protocol";
-import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, toast } from "./state.ts";
+import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, switchView, toast } from "./state.ts";
 import type { View } from "./state.ts";
 
 export interface Action {
@@ -53,6 +53,15 @@ export const ACTIONS: Action[] = [
     keys: "Ctrl+Shift+E",
     run: () => {
       if (st.active && st.view === "terminal") setSt("settle", st.active);
+    },
+  },
+  {
+    id: "session.view",
+    group: "Session",
+    label: "Switch between chat and terminal",
+    keys: "Ctrl+Shift+M",
+    run: () => {
+      if (st.active && st.view === "terminal") void switchView(st.active);
     },
   },
   {

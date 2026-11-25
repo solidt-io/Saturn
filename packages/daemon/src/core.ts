@@ -1,9 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { PROTOCOL_VERSION } from "@saturn/protocol";
 import type {
+  Access,
   Attachment,
   EventName,
   Events,
@@ -18,13 +20,15 @@ import type {
   ServiceAction,
   ServicesState,
   SessionKind,
+  SessionView,
   SettleResult,
   TestRun,
   Usage,
   WikiStatus,
 } from "@saturn/protocol";
 import { display, fillTemplate, quote } from "./argv.ts";
-import { withInstalled } from "./agents.ts";
+import { agentBinary, withInstalled } from "./agents.ts";
+import { ChatHub, resumeArgv } from "./chat/hub.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
 import type { Config } from "./config.ts";
 import { Store } from "./db.ts";
@@ -74,6 +78,7 @@ export function locate(file: string, cwd: string): string {
 export class Core {
   readonly store: Store;
   readonly pty: PtyManager;
+  readonly chat: ChatHub;
   private paths: Paths;
   private emit: Emit;
   private usageCache: Usage | null = null;
@@ -98,8 +103,20 @@ export class Core {
         if (s && s.kind === "shell" && !s.titleLocked) this.patch(sid, { title: titleFrom(line) });
       },
     });
+    this.chat = new ChatHub({
+      reset: (state) => this.emit("chat.reset", state),
+      item: (sessionId, item) => this.emit("chat.item", { sessionId, item }),
+      delta: (sessionId, itemId, text) => this.emit("chat.delta", { sessionId, itemId, text }),
+      status: (sessionId, busy, approvals) => {
+        this.emit("chat.status", { sessionId, busy, approvals });
+        this.patch(sessionId, { status: busy ? "running" : "idle", lastActivity: Date.now() });
+      },
+      ref: (sid, ref) => this.patch(sid, { ref }),
+      opts: (s) => ({ bin: this.chatBinary(s), cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s) }),
+    });
     for (const s of this.store.allSessions()) {
-      if (s.status !== "exited") this.store.saveSession({ ...s, status: "exited", exitCode: null });
+      const status = s.view === "chat" ? "idle" : "exited";
+      if (s.status !== status && s.status !== "exited") this.store.saveSession({ ...s, status, exitCode: null });
     }
     try {
       const saved = this.store.get("forge.state");
@@ -117,6 +134,7 @@ export class Core {
   shutdown(): void {
     this.closed = true;
     clearInterval(this.timer);
+    this.chat.shutdown();
     this.pty.shutdown();
     this.store.close();
   }
@@ -144,7 +162,7 @@ export class Core {
     const s = this.store.session(sid);
     if (!s) return null;
     const next = { ...s, ...patch };
-    if (s.status === "exited" && patch.status && patch.status !== "exited" && !this.pty.has(sid)) return s;
+    if (s.status === "exited" && patch.status && patch.status !== "exited" && next.view === "terminal" && !this.pty.has(sid)) return s;
     this.store.saveSession(next);
     if (patch.title !== undefined && patch.title !== s.title) this.store.index(next);
     this.emit("session.changed", next);
@@ -153,6 +171,7 @@ export class Core {
 
   private onExit(sid: string, code: number | null): void {
     if (this.closed) return;
+    if (this.store.session(sid)?.view === "chat") return void this.emit("pty.exit", { id: sid, code });
     this.patch(sid, { status: "exited", exitCode: code, lastActivity: Date.now() });
     this.emit("pty.exit", { id: sid, code });
     if (this.store.get("wiki.maint.lastSession") === sid) {
@@ -195,11 +214,15 @@ export class Core {
     prompt?: string | null;
     cwd?: string;
     env?: Record<string, string>;
+    view?: SessionView;
+    ref?: string | null;
+    access?: Access;
   }): Session {
     const loc = input.cwd
       ? { repo: this.repoPath(input.project, input.repo).name, cwd: input.cwd, branch: isRepo(input.cwd) ? currentBranch(input.cwd) : null, fresh: false }
       : this.resolveCwd(input.project, input.repo, input.branch);
-    const pending = !!this.store.get(`setup:${loc.cwd}`) && input.kind !== "editor";
+    const view = input.view ?? "terminal";
+    const pending = !!this.store.get(`setup:${loc.cwd}`) && input.kind !== "editor" && view === "terminal";
     if (pending) this.store.del(`setup:${loc.cwd}`);
     const setup = pending ? loadRepoConfig(loc.cwd).setup : [];
     const now = Date.now();
@@ -223,10 +246,14 @@ export class Core {
       prompt: input.prompt ?? null,
       settledAt: null,
       summaryPath: null,
+      view,
+      driver: input.agent ? (this.config().agents.find((a) => a.name === input.agent)?.chat ?? null) : null,
+      ref: input.ref ?? null,
+      access: input.access ?? "ask",
     };
     this.store.saveSession(s);
     this.store.index(s);
-    this.spawn(s, input.env);
+    if (view === "terminal") this.spawn(s, input.env);
     this.emit("session.changed", s);
     return s;
   }
@@ -237,18 +264,83 @@ export class Core {
     return Object.keys(ports).length && p ? portEnv(ports, this.slotFor(s.cwd, p.repos.find((r) => r.name === s.repo)?.path)) : {};
   }
 
-  private spawn(s: Session, env: Record<string, string> = {}): void {
-    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: { ...this.slotEnv(s), ...env, SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId } });
+  private sessionEnv(s: Session, env: Record<string, string> = {}): Record<string, string> {
+    return { ...this.slotEnv(s), ...env, SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId };
   }
 
-  private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = []): string[] {
+  private spawn(s: Session, env: Record<string, string> = {}): void {
+    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: this.sessionEnv(s, env) });
+  }
+
+  private chatBinary(s: Session): string {
+    const def = this.config().agents.find((a) => a.name === s.agent);
+    return (def && agentBinary(def.run)) || s.driver || "";
+  }
+
+  private fullPrompt(prompt: string, attachments: Attachment[] = []): string {
+    const full = prompt.trim();
+    return attachments.length ? full + "\n\nContext:\n" + attachments.map((a) => `- ${a.kind}: ${a.value}`).join("\n") : full;
+  }
+
+  /** For agents Saturn can chat with, the CLI also gets a known session id and the access level, so the session can switch view later. */
+  private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = [], ref: string | null = null, access: Access = "ask"): string[] {
     const def = this.config().agents.find((a) => a.name === agent);
     if (!def) throw new Error(`unknown agent ${agent}`);
-    let full = prompt.trim();
-    if (attachments.length) {
-      full += "\n\nContext:\n" + attachments.map((a) => `- ${a.kind}: ${a.value}`).join("\n");
+    const argv = fillTemplate(def.run, { model, prompt: this.fullPrompt(prompt, attachments) });
+    const extra =
+      def.chat === "claude"
+        ? [...(ref ? ["--session-id", ref] : []), ...(access === "full" ? ["--dangerously-skip-permissions"] : [])]
+        : def.chat === "codex" && access === "full"
+          ? ["--dangerously-bypass-approvals-and-sandbox"]
+          : [];
+    const i = argv.indexOf(agentBinary(def.run) ?? "");
+    return i < 0 || !extra.length ? argv : [...argv.slice(0, i + 1), ...extra, ...argv.slice(i + 1)];
+  }
+
+  /** A chat has no shell to run a fresh worktree's setup in, so it runs here before the first message. */
+  private chatSetup(s: Session): Promise<void> {
+    if (!this.store.get(`setup:${s.cwd}`)) return Promise.resolve();
+    this.store.del(`setup:${s.cwd}`);
+    const steps = loadRepoConfig(s.cwd).setup;
+    if (!steps.length) return Promise.resolve();
+    this.chat.notice(s, `Running setup: ${steps.join(" && ")}`, "info");
+    return new Promise((done) => {
+      const child = spawn(this.config().shell, ["-lc", steps.join(" && ")], { cwd: s.cwd, env: { ...process.env, ...this.sessionEnv(s) }, stdio: "ignore" });
+      child.on("error", (e) => {
+        this.chat.notice(s, `Setup failed: ${e.message}`);
+        done();
+      });
+      child.on("exit", (code) => {
+        if (code) this.chat.notice(s, `Setup failed with code ${code}`);
+        done();
+      });
+    });
+  }
+
+  /** Both views resume the same agent session, and the agents refuse two writers, so one must be gone before the other starts. */
+  private async ptyGone(sid: string): Promise<void> {
+    for (let i = 0; i < 50 && this.pty.has(sid); i++) await new Promise((r) => setTimeout(r, 100));
+    if (this.pty.has(sid)) throw new Error("the terminal is still closing; try again in a moment");
+  }
+
+  private async switchView(sid: string, view: SessionView): Promise<Session> {
+    const s = this.session(sid);
+    if (s.view === view) return s;
+    if (!s.driver) throw new Error("this agent has no chat view");
+    if (!s.ref) throw new Error("Saturn does not know this agent's session id, so it cannot switch view");
+    if (view === "chat") {
+      this.pty.kill(sid);
+      await this.ptyGone(sid);
+      this.chat.forget(sid);
+      return this.patch(sid, { view: "chat", status: "idle", exitCode: null })!;
     }
-    return fillTemplate(def.run, { model, prompt: full });
+    if (this.chat.busy(sid)) throw new Error("the agent is still working; stop it or wait before switching to the terminal");
+    await this.chat.stop(sid);
+    await this.ptyGone(sid);
+    if (!existsSync(s.cwd)) throw new Error(`${s.cwd} no longer exists`);
+    const next = this.patch(sid, { view: "terminal", command: this.wrap("agent", resumeArgv(s, this.chatBinary(s)), []), status: "running", exitCode: null, lastActivity: Date.now() })!;
+    this.spawn(next);
+    return next;
   }
 
   usage(refresh = false): Promise<Usage> | Usage {
@@ -346,13 +438,14 @@ export class Core {
       settledAt: at,
       runs: this.store.runs(sid),
       git: gitFacts(s.cwd, s.createdAt),
-      transcript: stripAnsi(this.pty.scrollback(sid)),
+      transcript: s.view === "chat" ? this.chat.text(s) : stripAnsi(this.pty.scrollback(sid)),
       summary,
     };
     mkdirSync(dirname(path), { recursive: true });
     const md = settleMarkdown(facts);
     writeFileSync(path, md);
     this.pty.kill(sid);
+    this.chat.forget(sid);
     const next = this.patch(sid, { archived: true, settledAt: at, summaryPath: path })!;
     this.store.index(next, searchBody(md));
 
@@ -678,6 +771,7 @@ export class Core {
       "projects.remove": ({ id: pid }) => {
         for (const s of this.store.allSessions().filter((x) => x.projectId === pid)) {
           this.pty.kill(s.id);
+          this.chat.forget(s.id);
           this.store.saveSession({ ...s, archived: true });
         }
         this.store.removeProject(pid);
@@ -701,20 +795,26 @@ export class Core {
         return this.patch(sid, { title: t || this.session(sid).title, titleLocked: !!t })!;
       },
       "sessions.archive": ({ id: sid, archived }) => {
-        if (archived) this.pty.kill(sid);
+        if (archived) {
+          this.pty.kill(sid);
+          this.chat.forget(sid);
+        }
         return this.patch(sid, { archived })!;
       },
       "sessions.kill": ({ id: sid }) => {
         this.pty.kill(sid);
+        void this.chat.stop(sid);
         return null;
       },
       "sessions.restart": ({ id: sid }) => {
         const s = this.session(sid);
+        if (s.view === "chat") return this.patch(sid, { archived: false })!;
         if (this.pty.has(sid)) throw new Error("session is still running");
         if (!existsSync(s.cwd)) throw new Error(`${s.cwd} no longer exists`);
         this.spawn(s);
         return this.patch(sid, { status: "running", exitCode: null, lastActivity: Date.now(), archived: false })!;
       },
+      "sessions.view": ({ id: sid, view }) => this.switchView(sid, view),
       "sessions.search": ({ query, projectId, limit }) => this.store.search(query, projectId ?? null, Math.min(Math.max(limit ?? 100, 1), 500)),
       "sessions.settle": ({ id: sid, notes, dryRun }) => this.settle(sid, notes ?? "", !!dryRun),
 
@@ -724,6 +824,24 @@ export class Core {
         return { scrollback: this.pty.scrollback(sid) };
       },
       "pty.detach": () => null,
+
+      "chat.get": ({ id: sid }) => this.chat.state(this.session(sid)),
+      "chat.send": ({ id: sid, text }) => {
+        if (!text.trim()) throw new Error("write a message first");
+        const s = this.session(sid);
+        if (s.view !== "chat") throw new Error("this session is shown as a terminal");
+        if (s.archived) this.patch(sid, { archived: false });
+        this.chat.send(s, text.trim());
+        return null;
+      },
+      "chat.approve": ({ id: sid, approval, decision }) => {
+        this.chat.approve(sid, approval, decision);
+        return null;
+      },
+      "chat.interrupt": ({ id: sid }) => {
+        this.chat.interrupt(sid);
+        return null;
+      },
       "pty.input": ({ id: sid, data }) => {
         this.pty.write(sid, data);
         return null;
@@ -754,14 +872,29 @@ export class Core {
       },
 
       "agents.list": () => withInstalled(this.config().agents),
-      "compose.preview": ({ agent, model, prompt, attachments }) => {
-        const argv = this.agentArgv(agent, model, prompt || "…", attachments);
+      "compose.preview": ({ agent, model, prompt, attachments, access }) => {
+        const chat = this.config().agents.find((a) => a.name === agent)?.chat;
+        const argv = this.agentArgv(agent, model, prompt || "…", attachments, chat === "claude" ? "<id>" : null, access);
         return { argv, display: display(argv) };
       },
-      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments }) => {
+      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments, view, access = "ask" }) => {
         if (!prompt.trim()) throw new Error("write a prompt first");
-        const inner = this.agentArgv(agent, model, prompt, attachments);
-        return this.start({ project: this.project(projectId), repo, branch, kind: "agent", inner, title: titleFrom(prompt), agent, model, prompt: prompt.trim() });
+        const def = this.config().agents.find((a) => a.name === agent);
+        if (!def) throw new Error(`unknown agent ${agent}`);
+        const project = this.project(projectId);
+        const base = { project, repo, branch, kind: "agent" as const, title: titleFrom(prompt), agent, model, prompt: prompt.trim(), access };
+        if ((view ?? (def.chat ? "chat" : "terminal")) === "chat") {
+          if (!def.chat) throw new Error(`${agent} has no chat view yet; start it in a terminal`);
+          const s = this.start({ ...base, inner: null, raw: [], view: "chat" });
+          const text = this.fullPrompt(prompt, attachments);
+          void this.chatSetup(s).then(() => {
+            const cur = this.store.session(s.id);
+            if (cur && !this.closed) this.chat.send(cur, text);
+          });
+          return s;
+        }
+        const ref = def.chat === "claude" ? randomUUID() : null;
+        return this.start({ ...base, inner: this.agentArgv(agent, model, prompt, attachments, ref, access), ref });
       },
 
       "editor.open": ({ sessionId, file, line }) => {

@@ -52,6 +52,10 @@ const COLUMNS: [string, string][] = [
   ["prompt", "text"],
   ["settled_at", "integer"],
   ["summary_path", "text"],
+  ["view", "text not null default 'terminal'"],
+  ["driver", "text"],
+  ["ref", "text"],
+  ["access", "text not null default 'ask'"],
 ];
 
 export function ftsQuery(text: string): string | null {
@@ -90,6 +94,10 @@ function toSession(r: Row): Session {
     prompt: ns(r.prompt),
     settledAt: r.settled_at === null || r.settled_at === undefined ? null : n(r.settled_at),
     summaryPath: ns(r.summary_path),
+    view: r.view === "chat" ? "chat" : "terminal",
+    driver: r.driver === "claude" || r.driver === "codex" ? r.driver : null,
+    ref: ns(r.ref),
+    access: r.access === "full" ? "full" : "ask",
   };
 }
 
@@ -170,12 +178,13 @@ export class Store {
     this.db
       .prepare(
         `insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
            status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
            last_activity = excluded.last_activity, command = excluded.command,
-           settled_at = excluded.settled_at, summary_path = excluded.summary_path`,
+           settled_at = excluded.settled_at, summary_path = excluded.summary_path,
+           view = excluded.view, ref = excluded.ref, access = excluded.access`,
       )
       .run(
         x.id,
@@ -197,6 +206,10 @@ export class Store {
         x.prompt,
         x.settledAt,
         x.summaryPath,
+        x.view,
+        x.driver,
+        x.ref,
+        x.access,
       );
   }
 

@@ -35,8 +35,8 @@ export interface Config {
 }
 
 export const DEFAULT_AGENTS: AgentDef[] = [
-  { name: "claude", run: "claude --model {model} {prompt}", models: ["opus", "sonnet", "fable", "haiku"] },
-  { name: "codex", run: "codex -m {model} {prompt}", models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"] },
+  { name: "claude", run: "claude --model {model} {prompt}", models: ["opus", "sonnet", "fable", "haiku"], chat: "claude" },
+  { name: "codex", run: "codex -m {model} {prompt}", models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"], chat: "codex" },
   { name: "pi", run: "pi --model {model} {prompt}", models: [] },
   {
     name: "antigravity",
@@ -95,8 +95,9 @@ export function parseConfig(raw: Table): Config {
     const run = str(t.run) ?? def?.run;
     if (!run) continue;
     const models = Array.isArray(t.models) ? strings(t.models) : (def?.models ?? []);
-    if (def) Object.assign(def, { run, models });
-    else agents.push({ name, run, models });
+    const chat = t.chat === "claude" || t.chat === "codex" ? t.chat : t.chat === false ? undefined : def?.chat;
+    if (def) Object.assign(def, { run, models, chat });
+    else agents.push({ name, run, models, ...(chat ? { chat } : {}) });
   }
   const disabled = new Set(strings(raw.disabled_agents));
 

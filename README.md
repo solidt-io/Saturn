@@ -1,6 +1,6 @@
 # Saturn
 
-A terminal-first, keyboard-driven workspace for coding agents. Sessions are real terminals running the agent's own CLI (Claude Code, Codex, pi, Gemini, opencode or anything else), grouped by project and branch. Tests and commands are read from the files the repo already has (package.json, justfile, Makefile, composer.json and so on), and test failures link straight to `file:line` in your editor.
+A terminal-first, keyboard-driven workspace for coding agents. Sessions are real terminals running the agent's own CLI (Claude Code, Codex, pi, Gemini, opencode or anything else), grouped by project and branch. Claude Code and Codex sessions can also be shown as a chat, and switch to their CLI and back on the same conversation. Tests and commands are read from the files the repo already has (package.json, justfile, Makefile, composer.json and so on), and test failures link straight to `file:line` in your editor.
 
 Saturn has two parts:
 
@@ -141,6 +141,25 @@ disabled_agents = ["gemini"]
 
 The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. The New session composer (Ctrl+Shift+N) shows the exact command before it runs, lists the agents saturnd finds on its PATH first, and marks the rest as not installed.
 
+### Chat or terminal
+
+Claude Code and Codex sessions start as a chat by default: messages, streamed answers, collapsed tool calls and thinking, and an Allow / Always / Deny card when the agent asks before acting. **Ctrl+Shift+M**, the toggle in the session panel or "Open in terminal" under the input switches the same session to the agent's own CLI (`claude --resume <id>`, `codex resume <id>`), and back. The chat is rebuilt from the agent's own history each time, so whatever you did in the CLI shows up in the chat. The composer has the choice of view and of access: **Ask first** or **Full access** (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`).
+
+The chat speaks the agents' structured protocols, not their screens. Claude runs as `claude -p --input-format stream-json --output-format stream-json` and the history is read from `~/.claude/projects/*/<id>.jsonl` (or `$CLAUDE_CONFIG_DIR`). Codex runs its threads in a shared app-server daemon that the CLI also uses, so Saturn connects to that (`codex app-server daemon start` prints its socket) rather than starting its own, which could not resume a thread the CLI had written to. An agent process is stopped after 15 idle minutes and started again on the next message.
+
+A custom agent that is a wrapper around one of them can chat too, and a built-in one can be kept terminal-only:
+
+```toml
+[agents.mycodex]
+run = "mycodex --model {model} {prompt}"
+chat = "codex"            # or "claude"
+
+[agents.claude]
+chat = false
+```
+
+A Codex session started in the terminal has no thread id Saturn knows of, so it stays a terminal.
+
 ## Wiki
 
 The wiki is a plain markdown folder in a git repo that you and your agents share. You can set it up during onboarding, under **Wiki**, or with `saturn wiki setup`.
@@ -268,6 +287,7 @@ A provider without a login is left out. A window turns amber when you use it fas
 | Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
 | Alt+1…9 | Jump to tab |
 | Ctrl+Shift+W | Close tab (the session keeps running) |
+| Ctrl+Shift+M | Switch a session between chat and terminal |
 | Ctrl+Shift+T | Run the first test of the current session |
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |

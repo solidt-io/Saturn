@@ -5,6 +5,12 @@ export const MARK_CLOSE = "\u0002";
 
 export type SessionKind = "shell" | "agent" | "editor" | "command";
 export type SessionStatus = "running" | "idle" | "exited";
+/** How a session is shown: the agent's own CLI in a terminal, or a chat driven over the agent's structured protocol. */
+export type SessionView = "terminal" | "chat";
+/** Agents Saturn can drive as a chat. */
+export type ChatDriver = "claude" | "codex";
+/** "ask" asks before commands and edits outside the workspace sandbox; "full" never asks. */
+export type Access = "ask" | "full";
 
 export interface Project {
   id: string;
@@ -39,6 +45,35 @@ export interface Session {
   prompt: string | null;
   settledAt: number | null;
   summaryPath: string | null;
+  view: SessionView;
+  driver: ChatDriver | null;
+  /** The agent's own session or thread id, used to resume it in either view. */
+  ref: string | null;
+  access: Access;
+}
+
+export type ChatItem =
+  | { kind: "user"; id: string; text: string }
+  | { kind: "assistant"; id: string; text: string }
+  | { kind: "reasoning"; id: string; text: string }
+  | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error" }
+  | { kind: "notice"; id: string; text: string; tone: "info" | "error" };
+
+export interface ChatApproval {
+  id: string;
+  title: string;
+  detail: string;
+}
+
+export type ApprovalDecision = "allow" | "always" | "deny";
+
+export interface ChatState {
+  sessionId: string;
+  items: ChatItem[];
+  busy: boolean;
+  approvals: ChatApproval[];
+  /** False while the history is still being loaded from the agent. */
+  ready: boolean;
 }
 
 export interface SessionHit {
@@ -92,6 +127,8 @@ export interface AgentDef {
   run: string;
   models: string[];
   installed?: boolean;
+  /** Set when Saturn can also run this agent as a chat. */
+  chat?: ChatDriver;
 }
 
 export interface RepoConfig {
@@ -312,6 +349,11 @@ export interface Methods {
   "sessions.archive": { params: { id: string; archived: boolean }; result: Session };
   "sessions.kill": { params: { id: string }; result: null };
   "sessions.restart": { params: { id: string }; result: Session };
+  "sessions.view": { params: { id: string; view: SessionView }; result: Session };
+  "chat.get": { params: { id: string }; result: ChatState };
+  "chat.send": { params: { id: string; text: string }; result: null };
+  "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
+  "chat.interrupt": { params: { id: string }; result: null };
   "sessions.search": { params: { query: string; projectId?: string; limit?: number }; result: SessionHit[] };
   "sessions.settle": { params: { id: string; notes?: string; dryRun?: boolean }; result: SettleResult };
   "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };
@@ -322,7 +364,7 @@ export interface Methods {
   "config.write": { params: { projectId: string; repo?: string; content: string }; result: RepoConfig };
   "config.suggest": { params: { projectId: string; repo?: string }; result: { path: string; content: string } };
   "agents.list": { params: Record<string, never>; result: AgentDef[] };
-  "compose.preview": { params: { agent: string; model: string; prompt: string; attachments?: Attachment[] }; result: { argv: string[]; display: string } };
+  "compose.preview": { params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access }; result: { argv: string[]; display: string } };
   "compose.start": {
     params: {
       projectId: string;
@@ -332,6 +374,8 @@ export interface Methods {
       model: string;
       prompt: string;
       attachments?: Attachment[];
+      view?: SessionView;
+      access?: Access;
     };
     result: Session;
   };
@@ -371,6 +415,11 @@ export interface Events {
   "project.removed": { id: string };
   "pty.data": { id: string; data: string };
   "pty.exit": { id: string; code: number | null };
+  "chat.reset": ChatState;
+  "chat.item": { sessionId: string; item: ChatItem };
+  /** Appends streamed text to an item: the text of a message or reasoning, or the output of a tool. */
+  "chat.delta": { sessionId: string; itemId: string; text: string };
+  "chat.status": { sessionId: string; busy: boolean; approvals: ChatApproval[] };
   "test.changed": TestRun;
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;

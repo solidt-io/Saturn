@@ -3,6 +3,8 @@ import { SaturnClient } from "@saturn/protocol/client";
 import type {
   AgentDef,
   Attachment,
+  ChatItem,
+  ChatState,
   ForgeState,
   Hello,
   KeyConfig,
@@ -13,6 +15,7 @@ import type {
   Result,
   ServicesState,
   Session,
+  SessionView,
   TestRun,
   Usage,
   WikiStatus,
@@ -50,6 +53,7 @@ export interface State {
   hello: Hello | null;
   projects: Project[];
   sessions: Record<string, Session>;
+  chats: Record<string, ChatState>;
   tabs: string[];
   active: string | null;
   focusProject: string | null;
@@ -78,6 +82,7 @@ export const [st, setSt] = createStore<State>({
   hello: null,
   projects: [],
   sessions: {},
+  chats: {},
   tabs: [],
   active: null,
   focusProject: null,
@@ -164,7 +169,7 @@ async function loadAll(): Promise<void> {
   void call("keys.get", {}).then((k) => setSt("keys", k), () => {});
   const map: Record<string, Session> = {};
   for (const s of sessions) map[s.id] = s;
-  setSt({ hello, projects, agents, wiki, error: null });
+  setSt({ hello, projects, agents, wiki, error: null, chats: {} });
   setSt("sessions", reconcile(map));
   if (!st.tabs.length) restoreTabs();
   setSt("tabs", (t) => t.filter((id) => st.sessions[id]));
@@ -204,6 +209,38 @@ export async function init(): Promise<void> {
     }
     setSt("sessions", s.id, reconcile(s));
   });
+  client.on("chat.reset", (c) => setSt("chats", c.sessionId, reconcile(c)));
+  client.on("chat.item", ({ sessionId, item }) => {
+    if (!st.chats[sessionId]) return;
+    setSt(
+      "chats",
+      sessionId,
+      "items",
+      produce((list: ChatItem[]) => {
+        const i = indexOf(list, item.id);
+        if (i < 0) list.push(item);
+        else list[i] = item;
+      }),
+    );
+  });
+  client.on("chat.delta", ({ sessionId, itemId, text }) => {
+    const items = st.chats[sessionId]?.items;
+    const i = items ? indexOf(items, itemId) : -1;
+    if (i < 0) return;
+    setSt(
+      "chats",
+      sessionId,
+      "items",
+      i,
+      produce((it: ChatItem) => {
+        if (it.kind === "tool") it.output = (it.output ?? "") + text;
+        else it.text += text;
+      }),
+    );
+  });
+  client.on("chat.status", ({ sessionId, busy, approvals }) => {
+    if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals });
+  });
   client.on("project.changed", (p) =>
     setSt("projects", (list) => (list.some((x) => x.id === p.id) ? list.map((x) => (x.id === p.id ? p : x)) : [...list, p])),
   );
@@ -224,6 +261,34 @@ export async function init(): Promise<void> {
   setInterval(() => {
     if (st.conn === "open") void refreshUsage(false);
   }, 60_000);
+}
+
+/** Streamed items are nearly always at the end. */
+function indexOf(list: ChatItem[], id: string): number {
+  for (let i = list.length - 1; i >= 0; i--) if (list[i].id === id) return i;
+  return -1;
+}
+
+export async function loadChat(id: string): Promise<void> {
+  const c = await call("chat.get", { id }).catch((e: Error) => {
+    toast(e.message, "error");
+    return null;
+  });
+  if (c) setSt("chats", id, reconcile(c));
+}
+
+export async function switchView(id: string, view?: SessionView): Promise<void> {
+  const s = st.sessions[id];
+  if (!s || !s.driver) {
+    toast("Only Claude and Codex sessions can switch between chat and terminal", "error");
+    return;
+  }
+  const next = view ?? (s.view === "chat" ? "terminal" : "chat");
+  if (next === s.view) return;
+  const r = await attempt(call("sessions.view", { id, view: next }));
+  if (!r) return;
+  if (next === "chat") setSt(produce((d) => delete d.chats[id]));
+  setSt("sessions", id, reconcile(r));
 }
 
 export async function loadServices(sessionId: string): Promise<ServicesState | null> {
