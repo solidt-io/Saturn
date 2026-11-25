@@ -31,7 +31,8 @@ mv "$dest/app.new" "$dest/app"
 libs=
 if grep -qs '^ID=nixos$' /etc/os-release; then
   nix build "$repo#webview-libs" --out-link "$dest/webview-libs"
-  libs="export LD_LIBRARY_PATH=\"$dest/webview-libs/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\""
+  libs="export LD_LIBRARY_PATH=\"$dest/webview-libs/lib\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}\"
+export XDG_DATA_DIRS=\"$dest/webview-libs/schemas:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}\""
 fi
 
 cat >"$bin/saturn" <<EOF

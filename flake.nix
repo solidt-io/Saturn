@@ -12,11 +12,19 @@
         name = "saturn-webview-libs";
         # Everything libNativeWrapper.so links against directly (readelf -d), not just WebKitGTK.
         paths = with pkgs; [ webkitgtk_4_1 libsoup_3 libayatana-appindicator gtk3 glib.out cairo gdk-pixbuf stdenv.cc.cc.lib ];
+        # GLib aborts the process when GTK's file chooser finds no GSettings schemas, and NixOS has none in a
+        # standard place; nixpkgs' own apps get them from wrapGAppsHook. XDG_DATA_DIRS gets $out/schemas.
+        nativeBuildInputs = [ pkgs.glib ];
+        postBuild = ''
+          dir=$out/schemas/glib-2.0/schemas
+          mkdir -p $dir
+          cp ${pkgs.glib.getSchemaPath pkgs.gtk3}/*.xml ${pkgs.glib.getSchemaPath pkgs.gsettings-desktop-schemas}/*.xml $dir/
+          glib-compile-schemas $dir
+        '';
       };
     in {
       # scripts/install.sh links this, so the libraries the installed app loads outlive a garbage collection.
       packages = linux (pkgs: { webview-libs = webviewLibs pkgs; });
-
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
@@ -26,6 +34,7 @@
           # keep the playwright version in packages/desktop/package.json equal to pkgs.playwright-driver.version.
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export LD_LIBRARY_PATH=${webviewLibs pkgs}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            export XDG_DATA_DIRS=${webviewLibs pkgs}/schemas:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
             export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}
             export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1
           '';
