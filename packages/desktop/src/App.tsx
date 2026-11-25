@@ -163,14 +163,14 @@ export function App() {
               </Show>
             </div>
           </div>
+          <Show when={st.composer}>
+            <Composer />
+          </Show>
         </main>
         <Show when={st.view === "terminal" && activeSession()}>
           <Inspector session={activeSession()!} />
         </Show>
       </div>
-      <Show when={st.composer}>
-        <Composer />
-      </Show>
       <Show when={st.palette}>
         <Palette />
       </Show>

@@ -158,11 +158,12 @@ describe("Saturn desktop", () => {
 
   it("starts an agent chat from the composer and talks to it", async () => {
     await page.getByRole("button", { name: /^New session/ }).first().click();
-    const dialog = page.getByRole("dialog", { name: "New session" });
-    await dialog.getByRole("radio", { name: /^fake/ }).click();
-    await dialog.getByRole("radio", { name: "Chat" }).click();
-    await dialog.getByPlaceholder("What should the agent do?").fill("first message");
-    await dialog.getByRole("button", { name: /^Start/ }).click();
+    const composer = page.getByRole("region", { name: "New session" });
+    await composer.getByRole("button", { name: "Agent and model" }).click();
+    await composer.getByRole("menuitemradio", { name: /^fake/ }).click();
+    await composer.getByRole("radio", { name: "Chat" }).click();
+    await composer.getByRole("textbox", { name: "Prompt" }).fill("first message");
+    await composer.getByRole("button", { name: "Start session" }).click();
     await page.locator(".chat-assistant", { hasText: "echo: first message" }).waitFor();
     const input = page.locator(".chat:not(.hidden) .chat-input textarea");
     await input.fill("second message");

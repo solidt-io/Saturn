@@ -222,6 +222,8 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 export function handleKey(e: KeyboardEvent): boolean {
   if (st.capturing) return false;
   const c = combo(e);
+  // An open menu inside a dialog closes itself first.
+  if (c === "Escape" && document.querySelector("[data-popover=open]")) return false;
   if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding)) {
     setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false });
     return true;

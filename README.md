@@ -141,7 +141,7 @@ models = ["sonnet"]
 disabled_agents = ["gemini"]
 ```
 
-The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. The New session composer (Ctrl+Shift+N) shows the exact command before it runs, lists the agents saturnd finds on its PATH first, and marks the rest as not installed.
+The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. **New session** (Ctrl+Shift+N) opens in the main pane as one prompt card, laid out like T3 Code's: the agent and model picker, Chat or Terminal, access and images sit in its toolbar, and the project and branch sit under it. The current branch works in the checkout, another branch in a worktree, and a new name creates the branch in a new worktree. Enter starts the session and Shift+Enter adds a line. The picker lists the agents saturnd finds on its PATH first and marks the rest as not installed, and a terminal session shows its exact command before it runs.
 
 ### Chat or terminal
 
