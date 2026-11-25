@@ -2,11 +2,15 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { createInterface } from "node:readline";
+import { PassThrough } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
-import type { ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
+import { delegatedTask } from "@saturn/protocol";
+import type { ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
+import { serveMcp } from "../src/mcp.ts";
 import { paths } from "../src/paths.ts";
 import { startDaemon } from "../src/server.ts";
 import type { Daemon } from "../src/server.ts";
@@ -146,6 +150,51 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("lets a chat hand tasks to other agents over MCP", async () => {
+    const parent = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "lead", view: "chat" });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const served = serveMcp(client, parent.id, input, output);
+    const replies = createInterface({ input: output })[Symbol.asyncIterator]();
+    let n = 0;
+    const rpc = async (method: string, params: object = {}): Promise<Record<string, any>> => {
+      input.write(JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) + "\n");
+      return JSON.parse((await replies.next()).value as string);
+    };
+    const call = async (name: string, args: object): Promise<string> => (await rpc("tools/call", { name, arguments: args })).result.content[0].text;
+
+    expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result.protocolVersion).toBe("2025-03-26");
+    const tools = (await rpc("tools/list")).result.tools;
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(["delegate", "wait", "status", "send", "stop"]);
+    expect(tools[0].inputSchema.properties.agent.enum).toContain("fake");
+    expect(await call("status", {})).toBe("No tasks yet.");
+
+    const started = await call("delegate", { agent: "fake", prompt: "do the thing", title: "Thing" });
+    const id = delegatedTask({ kind: "tool", id: "t", name: "mcp__saturn__delegate", summary: "", detail: "", output: started, status: "done" } satisfies ChatItem)!;
+    expect(id).toBeTruthy();
+    expect(await call("wait", { task: id, timeout_seconds: 20 })).toContain('"Thing"): done\n\necho: do the thing');
+    const child = (await client.call("sessions.list", {})).find((s) => s.id === id)!;
+    expect(child).toMatchObject({ parentId: parent.id, cwd: parent.cwd, view: "chat", agent: "fake" });
+
+    await call("send", { task: id, message: "again" });
+    expect(await call("wait", { task: id, timeout_seconds: 20 })).toContain("echo: again");
+    expect((await client.call("tasks.list", { parent: parent.id })).map((t) => t.status)).toEqual(["done"]);
+
+    const grand = await client.call("tasks.start", { parent: id, agent: "fake", prompt: "deeper" });
+    await expect(client.call("tasks.start", { parent: grand.id, agent: "fake", prompt: "too deep" })).rejects.toThrow(/two levels/);
+    expect((await rpc("tools/call", { name: "delegate", arguments: { agent: "echo", prompt: "x" } })).result).toMatchObject({ isError: true });
+
+    expect(await call("stop", { task: id })).toContain("stopped");
+    await call("send", { task: id, message: "back" });
+    expect(await call("wait", { task: id, timeout_seconds: 20 })).toContain("echo: back");
+
+    await client.call("sessions.archive", { id: parent.id, archived: true });
+    expect(await call("status", { task: id })).toContain("stopped");
+    expect((await client.call("tasks.get", { id: grand.id })).status).toBe("stopped");
+    input.end();
+    await served;
   });
 
   it("finds an agent started inside a shell and opens its conversation as a chat", async () => {

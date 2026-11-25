@@ -6,7 +6,7 @@ import { claudeHome } from "./detect.ts";
 import { ItemBuffer } from "./log.ts";
 import type { Items } from "./log.ts";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
-import type { Driver, DriverHooks, DriverOpts, Json } from "./driver.ts";
+import type { Driver, DriverHooks, DriverOpts, Json, McpServer } from "./driver.ts";
 
 function projectsDir(): string {
   return join(claudeHome(), "projects");
@@ -178,6 +178,12 @@ export function claudeHistory(file: string, cwd: string): ChatItem[] {
   return buf.items().filter((it) => it.kind !== "reasoning" || it.text);
 }
 
+export function claudeMcpArgs(mcp: McpServer | null | undefined): string[] {
+  if (!mcp) return [];
+  const config = { mcpServers: { [mcp.name]: { type: "stdio", command: mcp.command, args: mcp.args, env: mcp.env } } };
+  return ["--mcp-config", JSON.stringify(config), `--allowedTools=mcp__${mcp.name}`];
+}
+
 export function claudeResumeArgv(bin: string, ref: string, model: string | null, full: boolean): string[] {
   return [bin, "--resume", ref, ...(model ? ["--model", model] : []), ...(full ? ["--dangerously-skip-permissions"] : [])];
 }
@@ -215,8 +221,11 @@ export class ClaudeDriver implements Driver {
       ...(transcript ? ["--resume", ref] : ["--session-id", ref]),
       ...(o.model ? ["--model", o.model] : []),
       ...(o.access === "full" ? ["--dangerously-skip-permissions"] : []),
+      ...claudeMcpArgs(o.mcp),
     ];
-    this.proc = jsonProcess(o, args, (m) => this.onMessage(m), (code, stderr) => this.onExit(code, stderr));
+    // A task can take long; without this Claude gives up on an MCP call that waits for one.
+    const env = o.mcp ? { MCP_TOOL_TIMEOUT: String(3600_000), ...o.env } : o.env;
+    this.proc = jsonProcess({ ...o, env }, args, (m) => this.onMessage(m), (code, stderr) => this.onExit(code, stderr));
     this.ready = Promise.resolve();
   }
 
@@ -257,7 +266,8 @@ export class ClaudeDriver implements Driver {
   private onExit(code: number | null, stderr: string): void {
     this.running = false;
     this.finish();
-    this.hooks.log.setBusy(false);
+    // A stopped driver may already have a successor writing to the same log.
+    if (!this.stopping) this.hooks.log.setBusy(false);
     this.hooks.exit(this.stopping || code === 0 ? null : `claude stopped${code === null ? "" : ` with code ${code}`}${stderr ? `: ${lastLine(stderr)}` : ""}`);
   }
 

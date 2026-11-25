@@ -93,6 +93,7 @@ export function startDaemon(p: Paths, host: string, port: number): Promise<Daemo
     http.listen(port, host, () => {
       const addr = http.address();
       const actual = typeof addr === "object" && addr ? addr.port : port;
+      core.listening(host, actual);
       resolve({
         core,
         http,

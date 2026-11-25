@@ -160,6 +160,12 @@ chat = false
 
 Saturn also notices Claude Code or Codex running in any terminal, including one you typed into a plain shell, and which conversation it is on. Claude Code registers each running CLI in `~/.claude/sessions/<pid>.json`; Codex keeps no such registry, so Saturn takes the thread whose rollout in `~/.codex/sessions` was last written to from the CLI's folder since it started. The chat toggle appears once the agent has a conversation, and settling such a session uses the agent's own history instead of the screen.
 
+### Delegating to other agents
+
+A chat can hand work to other agents without you opening more windows. Every Claude Code and Codex chat gets Saturn's MCP server (`saturn mcp`) with five tools: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does.
+
+Each task is a chat session of its own, hidden from the sidebar and shown as a card in the chat that started it, with the agent, its status, the latest answer and Stop / Open. When a task's agent asks before acting, the Allow / Deny card shows up in that card, and `wait` tells the calling agent that it waits for you. A task works in the same folder as its caller, or in a worktree of its own when the caller gives a `branch`, and gets the caller's access setting. Tasks can start tasks two levels down, and archiving or settling a session archives its tasks with it. Only `SATURN_URL` and `SATURN_HOME` are passed to the MCP server; it reads the token from the state folder like the CLI does.
+
 ## Wiki
 
 The wiki is a plain markdown folder in a git repo that you and your agents share. You can set it up during onboarding, under **Wiki**, or with `saturn wiki setup`.

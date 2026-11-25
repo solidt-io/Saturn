@@ -1960,3 +1960,51 @@ b.tone-high,
 .md th {
   background: var(--panel-2);
 }
+
+/* delegated tasks */
+.chat-task {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.chat-task.task-waiting {
+  border-color: var(--accent-lo);
+}
+.chat-task-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.chat-task-agent {
+  color: var(--muted);
+  flex: none;
+}
+.chat-task-title {
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-task-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 10px;
+  flex: none;
+}
+.chat-task-body {
+  max-height: 16em;
+  overflow: auto;
+  font-size: 13px;
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.chat-task-body.notice-error {
+  color: var(--red);
+}

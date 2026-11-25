@@ -32,7 +32,7 @@ if (!args.includes("--input-format")) {
   const log = (m) => appendFileSync(file, JSON.stringify(m) + "\n");
   let n = 0;
   const reply = (text) => {
-    const mid = `msg${n++}`;
+    const mid = `msg${process.pid}-${n++}`;
     out({ type: "stream_event", event: { type: "message_start", message: { id: mid } } });
     out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(0, 3) } } });

@@ -1,6 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createSignal, on, onMount } from "solid-js";
+import { delegatedTask } from "@saturn/protocol";
 import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
-import { attempt, call, loadChat, st, switchView } from "../state.ts";
+import { attempt, call, loadChat, openSession, st, switchView } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
 
@@ -73,6 +74,50 @@ function Approval(p: { id: string; a: ChatApproval }) {
         </button>
       </div>
     </div>
+  );
+}
+
+/** A task this chat's agent delegated: its agent works in a session of its own, shown here instead of as a tab. */
+function TaskCard(p: { id: string }) {
+  const session = () => st.sessions[p.id];
+  const chat = () => st.chats[p.id];
+  createEffect(() => {
+    if (st.conn === "open" && session() && !chat()) void loadChat(p.id);
+  });
+  const answer = () => {
+    const items = chat()?.items ?? [];
+    for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "assistant" || (items[i].kind === "notice" && tone(items[i]) === "error")) return items[i];
+    return null;
+  };
+  const state = () => (!chat() ? "" : chat()!.approvals.length ? "waiting" : chat()!.busy ? "running" : answer()?.kind === "notice" ? "failed" : "done");
+  const label: Record<string, string> = { waiting: "Waiting for you", running: "Working…", failed: "Failed", done: "Done", "": "" };
+  return (
+    <Show when={session()} fallback={<div class="chat-task muted small">Task {p.id} was archived</div>}>
+      <div class={`chat-task task-${state()}`} aria-label={`Task: ${session()!.title}`}>
+        <div class="chat-task-head">
+          <span class={`dot ${{ running: "dot-busy", waiting: "dot-busy", failed: "dot-bad", done: "dot-ok", "": "" }[state()]}`} aria-hidden="true" />
+          <span class="chat-task-agent">{[session()!.agent, session()!.model].filter(Boolean).join(" · ")}</span>
+          <span class="chat-task-title">{session()!.title}</span>
+          <span class="small muted">{label[state()]}</span>
+          <span class="chat-task-actions">
+            <Show when={state() === "running" || state() === "waiting"}>
+              <button class="linkish" onClick={() => void attempt(call("tasks.stop", { id: p.id }))}>
+                Stop
+              </button>
+            </Show>
+            <button class="linkish" onClick={() => openSession(p.id)}>
+              Open
+            </button>
+          </span>
+        </div>
+        <Show when={answer()}>
+          <div class={`chat-task-body ${answer()!.kind === "notice" ? "notice-error" : ""}`}>
+            <Markdown text={txt(answer()!)} />
+          </div>
+        </Show>
+        <For each={chat()?.approvals ?? []}>{(a) => <Approval id={p.id} a={a} />}</For>
+      </div>
+    </Show>
   );
 }
 
@@ -156,6 +201,7 @@ export function Chat(p: { id: string; visible: boolean }) {
                   <Match when={it.kind === "reasoning" && (txt(it) || (chat()!.busy && lastId() === it.id))}>
                     <Reasoning text={txt(it)} live={chat()!.busy && lastId() === it.id} />
                   </Match>
+                  <Match when={delegatedTask(it)}>{(task) => <TaskCard id={task()} />}</Match>
                   <Match when={it.kind === "tool"}>
                     <ToolRow item={it as Tool} />
                   </Match>

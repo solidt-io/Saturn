@@ -43,6 +43,7 @@ export function Sidebar() {
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
+      if (s.parentId && !st.tabs.includes(s.id)) continue;
       const list = m.get(s.projectId) ?? [];
       list.push(s);
       m.set(s.projectId, list);

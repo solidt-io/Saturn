@@ -34,6 +34,7 @@ function session(over: Partial<Session> = {}): Session {
     driver: "claude",
     ref: null,
     access: "ask",
+    parentId: null,
     ...over,
   };
 }

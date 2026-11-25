@@ -56,6 +56,7 @@ const COLUMNS: [string, string][] = [
   ["driver", "text"],
   ["ref", "text"],
   ["access", "text not null default 'ask'"],
+  ["parent_id", "text"],
 ];
 
 export function ftsQuery(text: string): string | null {
@@ -98,6 +99,7 @@ function toSession(r: Row): Session {
     driver: r.driver === "claude" || r.driver === "codex" ? r.driver : null,
     ref: ns(r.ref),
     access: r.access === "full" ? "full" : "ask",
+    parentId: ns(r.parent_id),
   };
 }
 
@@ -178,8 +180,8 @@ export class Store {
     this.db
       .prepare(
         `insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
            status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
            last_activity = excluded.last_activity, command = excluded.command,
@@ -211,6 +213,7 @@ export class Store {
         x.driver,
         x.ref,
         x.access,
+        x.parentId,
       );
   }
 

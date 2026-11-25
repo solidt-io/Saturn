@@ -5,6 +5,13 @@ import { inheritedEnv } from "../env.ts";
 import type { Access, ApprovalDecision } from "@saturn/protocol";
 import type { ChatLog } from "./log.ts";
 
+export interface McpServer {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+}
+
 export interface DriverOpts {
   bin: string;
   cwd: string;
@@ -13,6 +20,8 @@ export interface DriverOpts {
   ref: string | null;
   access: Access;
   env: Record<string, string>;
+  /** An MCP server the agent gets for this session only, with its tools allowed without asking. */
+  mcp?: McpServer | null;
 }
 
 export interface DriverHooks {

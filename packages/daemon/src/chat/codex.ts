@@ -4,7 +4,7 @@ import { relative } from "node:path";
 import { WebSocket } from "ws";
 import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
-import type { Driver, DriverHooks, DriverOpts, Json } from "./driver.ts";
+import type { Driver, DriverHooks, DriverOpts, Json, McpServer } from "./driver.ts";
 
 const VERSION = "0.1.0";
 
@@ -119,6 +119,13 @@ export function codexHistory(file: string): ChatItem[] {
   return out;
 }
 
+/** Codex takes config overrides per thread, which is how a thread gets an MCP server the shared daemon does not have. */
+export function codexMcpConfig(mcp: McpServer | null | undefined): Record<string, unknown> {
+  if (!mcp) return {};
+  const k = `mcp_servers.${mcp.name}`;
+  return { [`${k}.command`]: mcp.command, [`${k}.args`]: mcp.args, [`${k}.env`]: mcp.env, [`${k}.tool_timeout_sec`]: 3600, [`${k}.default_tools_approval_mode`]: "approve" };
+}
+
 export function codexResumeArgv(bin: string, ref: string, model: string | null, full: boolean): string[] {
   return [bin, "resume", ref, ...(model ? ["-m", model] : []), ...(full ? ["--dangerously-bypass-approvals-and-sandbox"] : [])];
 }
@@ -212,7 +219,7 @@ export class CodexDriver implements Driver {
     this.post({ method: "initialized" });
     const policy = o.access === "full" ? { approvalPolicy: "never", sandbox: "danger-full-access" } : { approvalPolicy: "on-request", sandbox: "workspace-write" };
     const env = Object.fromEntries(Object.entries(o.env).map(([k, v]) => [`shell_environment_policy.set.${k}`, v]));
-    const base = { cwd: o.cwd, ...policy, ...(o.model ? { model: o.model } : {}), config: env };
+    const base = { cwd: o.cwd, ...policy, ...(o.model ? { model: o.model } : {}), config: { ...env, ...codexMcpConfig(o.mcp) } };
     if (o.ref) {
       const r = await this.call("thread/resume", { threadId: o.ref, ...base });
       const thread = obj(r.thread);
@@ -318,7 +325,8 @@ export class CodexDriver implements Driver {
     this.finish();
     for (const p of this.pending.values()) p.reject(new Error("codex stopped"));
     this.pending.clear();
-    this.hooks.log.setBusy(false);
+    // A stopped driver may already have a successor writing to the same log.
+    if (!this.stopping) this.hooks.log.setBusy(false);
     this.hooks.exit(this.stopping || code === 0 ? null : `codex stopped${code === null ? "" : ` with code ${code}`}${stderr ? `: ${lastLine(stderr)}` : ""}`);
   }
 

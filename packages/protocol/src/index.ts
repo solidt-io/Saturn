@@ -50,6 +50,8 @@ export interface Session {
   /** The agent's own session or thread id, used to resume it in either view. */
   ref: string | null;
   access: Access;
+  /** Set when another session's agent started this one as a task; it is shown as a card in that chat instead of a tab. */
+  parentId: string | null;
 }
 
 export type ChatItem =
@@ -74,6 +76,30 @@ export interface ChatState {
   approvals: ChatApproval[];
   /** False while the history is still being loaded from the agent. */
   ready: boolean;
+}
+
+/** The delegate tool answers with this phrase; the chat finds the task's card by it, also in history loaded from the agent. */
+export const TASK_STARTED = /Started task ([\w-]+)/;
+
+/** The task a chat item started, if it is a call to Saturn's delegate tool (`mcp__saturn__delegate` in Claude, `saturn.delegate` in Codex). */
+export function delegatedTask(item: ChatItem): string | null {
+  if (item.kind !== "tool" || !/^(mcp__saturn__|saturn\.)delegate$/.test(item.name)) return null;
+  return TASK_STARTED.exec(item.output ?? "")?.[1] ?? null;
+}
+
+export type TaskStatus = "running" | "waiting" | "done" | "failed" | "stopped";
+
+/** A session delegated by an agent, as that agent sees it. */
+export interface Task {
+  id: string;
+  agent: string;
+  model: string | null;
+  title: string;
+  status: TaskStatus;
+  /** The agent's last answer, or what went wrong. */
+  result: string | null;
+  /** What the task waits for the user to approve. */
+  waitingFor: string[];
 }
 
 export interface SessionHit {
@@ -354,6 +380,12 @@ export interface Methods {
   "chat.send": { params: { id: string; text: string }; result: null };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };
+  "tasks.start": { params: { parent: string; agent: string; prompt: string; model?: string; title?: string; branch?: string }; result: Task };
+  /** With `wait`, answers once the task is no longer running, or after that many seconds. */
+  "tasks.get": { params: { id: string; wait?: number }; result: Task };
+  "tasks.list": { params: { parent: string }; result: Task[] };
+  "tasks.send": { params: { id: string; text: string }; result: Task };
+  "tasks.stop": { params: { id: string }; result: Task };
   "sessions.search": { params: { query: string; projectId?: string; limit?: number }; result: SessionHit[] };
   "sessions.settle": { params: { id: string; notes?: string; dryRun?: boolean }; result: SettleResult };
   "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };

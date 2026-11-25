@@ -22,6 +22,8 @@ import type {
   SessionKind,
   SessionView,
   SettleResult,
+  Task,
+  TaskStatus,
   TestRun,
   Usage,
   WikiStatus,
@@ -29,6 +31,7 @@ import type {
 import { display, fillTemplate, quote } from "./argv.ts";
 import { agentBinary, withInstalled } from "./agents.ts";
 import { detectAgent, procs } from "./chat/detect.ts";
+import type { McpServer } from "./chat/driver.ts";
 import { ChatHub, resumeArgv } from "./chat/hub.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
 import type { Config } from "./config.ts";
@@ -87,9 +90,12 @@ export class Core {
   private timer: ReturnType<typeof setInterval>;
   private watch: ReturnType<typeof setInterval>;
   private closed = false;
+  /** Where agents' MCP servers reach saturnd; set once it listens. */
+  private url = "";
   private forge: ForgeState = { accounts: [], repos: [], items: [], fetchedAt: null, loading: false };
   private svcBusy = new Map<string, string>();
   private svcError = new Map<string, string>();
+  private stopped = new Set<string>();
   readonly handlers: Handlers;
 
   constructor(paths: Paths, emit: Emit) {
@@ -114,7 +120,7 @@ export class Core {
         this.patch(sessionId, { status: busy ? "running" : "idle", lastActivity: Date.now() });
       },
       ref: (sid, ref) => this.patch(sid, { ref }),
-      opts: (s) => ({ bin: this.chatBinary(s), cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s) }),
+      opts: (s) => ({ bin: this.chatBinary(s), cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s), mcp: this.mcpFor(s) }),
     });
     for (const s of this.store.allSessions()) {
       const status = s.view === "chat" ? "idle" : "exited";
@@ -133,6 +139,10 @@ export class Core {
 
   config(): Config {
     return loadConfig(this.paths.config);
+  }
+
+  listening(host: string, port: number): void {
+    this.url = `ws://${host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host.includes(":") ? `[${host}]` : host}:${port}`;
   }
 
   shutdown(): void {
@@ -222,6 +232,7 @@ export class Core {
     view?: SessionView;
     ref?: string | null;
     access?: Access;
+    parentId?: string | null;
   }): Session {
     const loc = input.cwd
       ? { repo: this.repoPath(input.project, input.repo).name, cwd: input.cwd, branch: isRepo(input.cwd) ? currentBranch(input.cwd) : null, fresh: false }
@@ -255,6 +266,7 @@ export class Core {
       driver: input.agent ? (this.config().agents.find((a) => a.name === input.agent)?.chat ?? null) : null,
       ref: input.ref ?? null,
       access: input.access ?? "ask",
+      parentId: input.parentId ?? null,
     };
     this.store.saveSession(s);
     this.store.index(s);
@@ -275,6 +287,58 @@ export class Core {
 
   private spawn(s: Session, env: Record<string, string> = {}): void {
     this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: this.sessionEnv(s, env) });
+  }
+
+  /** Every chat gets Saturn's MCP server, so its agent can delegate to other agents. The token stays in its file. */
+  private mcpFor(s: Session): McpServer | null {
+    if (!this.url) return null;
+    const env: Record<string, string> = { SATURN_URL: this.url };
+    if (process.env.SATURN_HOME) env.SATURN_HOME = process.env.SATURN_HOME;
+    return { name: "saturn", command: process.execPath, args: [join(import.meta.dirname, "cli.ts"), "mcp", "--parent", s.id], env };
+  }
+
+  /** Starts a chat session and sends its first message once a fresh worktree's setup has run. */
+  private startChat(input: Parameters<Core["start"]>[0], text: string): Session {
+    const s = this.start({ ...input, inner: null, raw: [], view: "chat" });
+    void this.chatSetup(s).then(() => {
+      const cur = this.store.session(s.id);
+      if (cur && !this.closed) this.chat.send(cur, text);
+    });
+    return s;
+  }
+
+  private task(s: Session): Task {
+    const base = { id: s.id, agent: s.agent ?? s.driver ?? "agent", model: s.model || null, title: s.title };
+    const stopped = { ...base, status: "stopped" as const, result: null, waitingFor: [] };
+    if (s.archived) return stopped;
+    const c = this.chat.state(s);
+    if (this.stopped.has(s.id) && !c.busy) return stopped;
+    const last = c.items[c.items.length - 1];
+    const answer = c.items.findLast((i) => i.kind === "assistant");
+    const failed = last?.kind === "notice" && last.tone === "error";
+    const status: TaskStatus = c.approvals.length ? "waiting" : c.busy || !c.ready || !last ? "running" : failed ? "failed" : "done";
+    const result = failed ? last.text : answer && "text" in answer ? answer.text : null;
+    return { ...base, status, result, waitingFor: c.approvals.map((a) => a.title) };
+  }
+
+  private async waitTask(sid: string, secs: number): Promise<Task> {
+    const end = Date.now() + secs * 1000;
+    let t = this.task(this.session(sid));
+    while (t.status === "running" && Date.now() < end && !this.closed) {
+      await new Promise((r) => setTimeout(r, 500));
+      t = this.task(this.session(sid));
+    }
+    return t;
+  }
+
+  /** A session's tasks go with it when it is archived or settled. */
+  private archiveTasks(parent: string): void {
+    for (const s of this.store.allSessions()) {
+      if (s.parentId !== parent || s.archived) continue;
+      this.chat.forget(s.id);
+      this.patch(s.id, { archived: true });
+      this.archiveTasks(s.id);
+    }
   }
 
   private chatBinary(s: Session): string {
@@ -476,6 +540,7 @@ export class Core {
     writeFileSync(path, md);
     this.pty.kill(sid);
     this.chat.forget(sid);
+    this.archiveTasks(sid);
     const next = this.patch(sid, { archived: true, settledAt: at, summaryPath: path })!;
     this.store.index(next, searchBody(md));
 
@@ -828,6 +893,7 @@ export class Core {
         if (archived) {
           this.pty.kill(sid);
           this.chat.forget(sid);
+          this.archiveTasks(sid);
         }
         return this.patch(sid, { archived })!;
       },
@@ -867,6 +933,54 @@ export class Core {
       "chat.approve": ({ id: sid, approval, decision }) => {
         this.chat.approve(sid, approval, decision);
         return null;
+      },
+      "tasks.start": ({ parent, agent, prompt, model, title, branch }) => {
+        const p = this.session(parent);
+        if (!prompt.trim()) throw new Error("the task needs a prompt");
+        const agents = this.config().agents.filter((a) => a.chat);
+        const def = agents.find((a) => a.name === agent);
+        if (!def) throw new Error(`${agent} cannot run as a task; these can: ${agents.map((a) => a.name).join(", ")}`);
+        let depth = 0;
+        for (let up = p.parentId; up; up = this.store.session(up)?.parentId ?? null) depth++;
+        if (depth >= 2) throw new Error("a task cannot start tasks more than two levels down");
+        const s = this.startChat(
+          {
+            project: this.project(p.projectId),
+            repo: p.repo,
+            ...(branch ? { branch } : { cwd: p.cwd }),
+            kind: "agent",
+            inner: null,
+            title: title?.trim() || titleFrom(prompt),
+            agent,
+            model: model || null,
+            prompt: prompt.trim(),
+            access: p.access,
+            parentId: p.id,
+          },
+          prompt.trim(),
+        );
+        return this.task(s);
+      },
+      "tasks.get": ({ id: sid, wait }) => (wait ? this.waitTask(sid, Math.min(wait, 3600)) : this.task(this.session(sid))),
+      "tasks.list": ({ parent }) =>
+        this.store
+          .allSessions()
+          .filter((s) => s.parentId === parent)
+          .sort((a, b) => a.createdAt - b.createdAt)
+          .map((s) => this.task(s)),
+      "tasks.send": ({ id: sid, text }) => {
+        const s = this.session(sid);
+        if (!s.parentId) throw new Error("that session is not a task");
+        if (s.archived) throw new Error("that task was archived");
+        this.stopped.delete(s.id);
+        this.chat.send(s, text);
+        return this.task(s);
+      },
+      "tasks.stop": ({ id: sid }) => {
+        this.stopped.add(sid);
+        this.chat.interrupt(sid);
+        void this.chat.stop(sid);
+        return this.task(this.session(sid));
       },
       "chat.interrupt": ({ id: sid }) => {
         this.chat.interrupt(sid);
@@ -915,13 +1029,7 @@ export class Core {
         const base = { project, repo, branch, kind: "agent" as const, title: titleFrom(prompt), agent, model, prompt: prompt.trim(), access };
         if ((view ?? (def.chat ? "chat" : "terminal")) === "chat") {
           if (!def.chat) throw new Error(`${agent} has no chat view yet; start it in a terminal`);
-          const s = this.start({ ...base, inner: null, raw: [], view: "chat" });
-          const text = this.fullPrompt(prompt, attachments);
-          void this.chatSetup(s).then(() => {
-            const cur = this.store.session(s.id);
-            if (cur && !this.closed) this.chat.send(cur, text);
-          });
-          return s;
+          return this.startChat({ ...base, inner: null }, this.fullPrompt(prompt, attachments));
         }
         const ref = def.chat === "claude" ? randomUUID() : null;
         return this.start({ ...base, inner: this.agentArgv(agent, model, prompt, attachments, ref, access), ref });
