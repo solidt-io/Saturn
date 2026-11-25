@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { parseConfig } from "../src/config.ts";
 import type { ForgeAccountConfig } from "../src/config.ts";
 import { attention, ciOf, fastForward, fetchForgejo, fetchGithub, mergeRepos, parseGithub, repoKey } from "../src/forge.ts";

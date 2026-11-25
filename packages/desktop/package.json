@@ -8,8 +8,8 @@
   "scripts": {
     "build:electron": "node build-electron.mjs",
     "build:renderer": "vite build",
-    "build": "pnpm build:renderer && pnpm build:electron",
-    "start": "pnpm build && node start.mjs",
+    "build": "bun run build:renderer && bun run build:electron",
+    "start": "bun run build && node start.mjs",
     "dev": "node build-electron.mjs && node start.mjs --dev",
     "dev:renderer": "vite"
   },

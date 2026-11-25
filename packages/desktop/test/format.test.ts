@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { ago, agoText, duration, shortPath, marked, slugify, until } from "../src/format.ts";
 
 describe("format", () => {

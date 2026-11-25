@@ -11,7 +11,6 @@
   "dependencies": {
     "@saturn/protocol": "workspace:*",
     "fast-xml-parser": "^5.12.1",
-    "node-pty": "^1.1.0",
     "smol-toml": "^1.9.1",
     "ws": "^8.23.0"
   },

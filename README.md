@@ -10,35 +10,35 @@ Saturn has two parts:
 ```
 packages/
   protocol/   shared types, RPC method map, WebSocket client
-  daemon/     saturnd + saturn CLI (Node 24, node-pty, node:sqlite)
+  daemon/     saturnd + saturn CLI (Bun, Bun's built-in PTY, node:sqlite)
   desktop/    Electron main/preload + Solid renderer
 ```
 
 ## Running it
 
-Node 24 or newer is required. The TypeScript runs directly through Node's type stripping, so the daemon has no build step.
+[Bun](https://bun.sh) 1.4 or newer is required. Bun runs the TypeScript directly, so the daemon has no build step, and its built-in terminal support replaces node-pty, so nothing native is compiled.
 
 ```sh
-nix develop          # optional on NixOS: node, pnpm, a C toolchain for node-pty, Electron
-pnpm install
-pnpm desktop         # builds the renderer and starts Electron; starts saturnd if it isn't running
+nix develop          # optional on NixOS: bun, Electron
+bun install
+bun desktop          # builds the renderer and starts Electron; starts saturnd if it isn't running
 ```
 
-On NixOS the npm Electron binary will not run. The flake supplies Electron from nixpkgs and sets `SATURN_ELECTRON`, so `pnpm desktop` works inside `nix develop`. Elsewhere, `pnpm install` downloads Electron as usual.
+On NixOS the npm Electron binary will not run. The flake supplies Electron from nixpkgs and sets `SATURN_ELECTRON`, so `bun desktop` works inside `nix develop`. Elsewhere, `bun install` downloads Electron as usual.
 
 Only the CLI and daemon:
 
 ```sh
-pnpm saturn daemon                 # foreground
-pnpm saturn add ~/dev/my-app       # add a project (several folders = several repos)
-pnpm saturn shell                  # open a shell session
-pnpm saturn new -a claude "fix the flaky login test"
-pnpm saturn ls
-pnpm saturn search rate limit
-pnpm saturn status
+bun saturn daemon                 # foreground
+bun saturn add ~/dev/my-app       # add a project (several folders = several repos)
+bun saturn shell                  # open a shell session
+bun saturn new -a claude "fix the flaky login test"
+bun saturn ls
+bun saturn search rate limit
+bun saturn status
 ```
 
-For a short `saturn` command: `alias saturn='node ~/dev/saturn/packages/daemon/src/cli.ts'`.
+For a short `saturn` command: `alias saturn='bun ~/dev/saturn/packages/daemon/src/cli.ts'`.
 
 ### Headless on a server
 
@@ -50,7 +50,7 @@ saturnd listens on `127.0.0.1:7317` by default and requires a token, which is ge
 Description=Saturn daemon
 
 [Service]
-ExecStart=/usr/bin/env node %h/dev/saturn/packages/daemon/src/main.ts
+ExecStart=/usr/bin/env bun %h/dev/saturn/packages/daemon/src/main.ts
 Restart=on-failure
 
 [Install]
@@ -66,10 +66,10 @@ To use it from another machine, keep the daemon on localhost and tunnel to it. T
 
 ```sh
 ssh -N -L 7318:127.0.0.1:7317 server &
-ssh server 'node ~/dev/saturn/packages/daemon/src/cli.ts token'
-SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm desktop
-SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm saturn ls
-pnpm saturn search rate limit
+ssh server 'bun ~/dev/saturn/packages/daemon/src/cli.ts token'
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... bun desktop
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... bun saturn ls
+bun saturn search rate limit
 ```
 
 On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
@@ -332,10 +332,10 @@ value = "git pull --rebase"
 ## Development
 
 ```sh
-pnpm typecheck
-pnpm test                         # unit tests + an integration test that runs a real saturnd
-pnpm --filter @saturn/desktop dev:renderer   # Vite with hot reload on :5199
-pnpm --filter @saturn/desktop dev            # Electron pointed at it (second terminal)
+bun typecheck
+bun test                          # unit tests + an integration test that runs a real saturnd
+bun --filter @saturn/desktop dev:renderer    # Vite with hot reload on :5199
+bun --filter @saturn/desktop dev             # Electron pointed at it (second terminal)
 ```
 
 `SATURN_HOME=/tmp/x` puts config, state, data and Electron's profile under one folder, which is useful for trying things without touching your real setup. `SATURN_SNAPSHOT=out.png` makes the desktop app capture itself and quit. Add `SATURN_SNAPSHOT_JS` to run a line of JavaScript in the page first.

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { loadConfig } from "./config.ts";

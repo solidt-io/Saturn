@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { frames, groupLogs, parseLine, splitTimestamp } from "../src/logs.ts";
 
 describe("logs", () => {

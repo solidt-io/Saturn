@@ -12,6 +12,6 @@
     "noUncheckedIndexedAccess": false,
     "isolatedModules": true,
     "resolveJsonModule": true,
-    "types": ["node"]
+    "types": ["bun"]
   }
 }

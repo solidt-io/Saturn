@@ -1,5 +1,4 @@
-import { spawn } from "node-pty";
-import type { IPty } from "node-pty";
+import type { Subprocess } from "bun";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { inheritedEnv } from "./env.ts";
@@ -43,7 +42,9 @@ export interface SpawnOpts {
 }
 
 interface Live {
-  pty: IPty;
+  proc: Subprocess;
+  cols: number;
+  rows: number;
   scrollback: Scrollback;
   lastOutput: number;
   input: string;
@@ -82,7 +83,7 @@ export class PtyManager {
   }
 
   pid(id: string): number | null {
-    return this.live.get(id)?.pty.pid ?? null;
+    return this.live.get(id)?.proc.pid ?? null;
   }
 
   spawn(o: SpawnOpts): void {
@@ -90,41 +91,35 @@ export class PtyManager {
     const [file, ...args] = o.argv;
     const env = inheritedEnv();
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "saturn" }, o.env ?? {});
-    const pty = spawn(file, args, { name: "xterm-256color", cols: o.cols ?? 120, rows: o.rows ?? 32, cwd: o.cwd, env });
+    const cols = o.cols ?? 120;
+    const rows = o.rows ?? 32;
     const prev = this.dead.get(o.id) ?? this.loadSaved(o.id);
     this.dead.delete(o.id);
     const scrollback = prev ?? new Scrollback();
     if (prev) scrollback.push("\r\n\x1b[2m── restarted ──\x1b[0m\r\n");
-    const l: Live = { pty, scrollback, lastOutput: Date.now(), input: "", sawCommand: false, quietUntil: 0 };
-    this.live.set(o.id, l);
-    pty.onData((d) => {
-      l.scrollback.push(d);
-      const now = Date.now();
-      if (now < l.quietUntil) {
-        this.ev.data(o.id, d);
-        return;
-      }
-      l.lastOutput = now;
-      if (!this.busy.has(o.id)) {
-        this.busy.add(o.id);
-        this.ev.activity(o.id, true);
-      }
-      this.ev.data(o.id, d);
+    const utf8 = new TextDecoder();
+    const proc = Bun.spawn([file, ...args], {
+      cwd: o.cwd,
+      env,
+      terminal: { cols, rows, data: (_t, d) => this.output(o.id, l, utf8.decode(d, { stream: true })) },
     });
-    pty.onExit(({ exitCode }) => {
+    const l: Live = { proc, scrollback, cols, rows, lastOutput: Date.now(), input: "", sawCommand: false, quietUntil: 0 };
+    this.live.set(o.id, l);
+    void l.proc.exited.then((code) => {
       this.live.delete(o.id);
       this.busy.delete(o.id);
-      l.scrollback.push(`\r\n\x1b[2m── exited ${exitCode} ──\x1b[0m\r\n`);
+      l.proc.terminal?.close();
+      l.scrollback.push(`\r\n\x1b[2m── exited ${code} ──\x1b[0m\r\n`);
       this.dead.set(o.id, l.scrollback);
       this.save(o.id, l.scrollback);
-      this.ev.exit(o.id, exitCode);
+      this.ev.exit(o.id, code);
     });
   }
 
   write(id: string, data: string): void {
     const l = this.live.get(id);
     if (!l) return;
-    l.pty.write(data);
+    l.proc.terminal?.write(data);
     if (l.sawCommand) return;
     for (const ch of data) {
       if (ch === "\r") {
@@ -144,9 +139,11 @@ export class PtyManager {
   resize(id: string, cols: number, rows: number): void {
     const l = this.live.get(id);
     if (!l || cols <= 1 || rows <= 1) return;
-    if (l.pty.cols === Math.floor(cols) && l.pty.rows === Math.floor(rows)) return;
+    const [c, r] = [Math.floor(cols), Math.floor(rows)];
+    if (l.cols === c && l.rows === r) return;
     l.quietUntil = Date.now() + 400;
-    l.pty.resize(Math.floor(cols), Math.floor(rows));
+    [l.cols, l.rows] = [c, r];
+    l.proc.terminal?.resize(c, r);
   }
 
   scrollback(id: string): string {
@@ -158,7 +155,7 @@ export class PtyManager {
   }
 
   kill(id: string): void {
-    this.live.get(id)?.pty.kill();
+    this.live.get(id)?.proc.kill("SIGHUP");
   }
 
   forget(id: string): void {
@@ -170,8 +167,22 @@ export class PtyManager {
     clearInterval(this.timer);
     for (const [id, l] of this.live) {
       this.save(id, l.scrollback);
-      l.pty.kill();
+      l.proc.kill("SIGHUP");
     }
+  }
+
+  private output(id: string, l: Live, d: string): void {
+    if (!d) return;
+    l.scrollback.push(d);
+    const now = Date.now();
+    if (now >= l.quietUntil) {
+      l.lastOutput = now;
+      if (!this.busy.has(id)) {
+        this.busy.add(id);
+        this.ev.activity(id, true);
+      }
+    }
+    this.ev.data(id, d);
   }
 
   private tick(): void {

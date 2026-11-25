@@ -29,7 +29,7 @@ async function startLocalDaemon(port: number): Promise<string | null> {
   ensureDirs(p);
   const entry = join(repoRoot, "packages/daemon/src/main.ts");
   if (!existsSync(entry)) return `saturnd not found at ${entry}`;
-  const node = process.env.SATURN_NODE ?? "node";
+  const node = process.env.SATURN_BUN ?? "bun";
   const log = openSync(join(p.state, "saturnd.log"), "a");
   const child = spawn(node, [entry], { detached: true, stdio: ["ignore", log, log], env: { ...process.env, ELECTRON_RUN_AS_NODE: undefined } });
   child.unref();

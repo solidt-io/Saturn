@@ -10,7 +10,7 @@
     in {
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.nodejs_24 pkgs.pnpm pkgs.python3 pkgs.gnumake pkgs.gcc pkgs.git ]
+          packages = [ pkgs.bun pkgs.nodejs_24 pkgs.git ]
             ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.electron;
           ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
           shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''

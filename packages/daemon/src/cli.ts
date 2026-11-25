@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { hostname } from "node:os";
 import { resolve } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";

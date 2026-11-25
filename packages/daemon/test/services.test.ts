@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "bun:test";
 import { locate } from "../src/core.ts";
 import { actionArgs, bytes, composeFiles, composeProject, errorCounts, mergeServices, parsePs, parseStats, portEnv, slotOverride } from "../src/services.ts";
 
