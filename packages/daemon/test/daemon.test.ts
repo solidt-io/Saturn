@@ -459,6 +459,23 @@ describe("saturnd", () => {
     await new Promise((r) => setTimeout(r, 300));
     server.close();
   });
+  it("clones a git URL into a new project", async () => {
+    const bare = join(root, "shared.git");
+    execFileSync("git", ["clone", "-q", "--bare", repo, bare]);
+    const dir = join(root, "clones", "shared");
+    const p = await client.call("projects.clone", { url: `file://${bare}`, dir });
+    expect(p).toMatchObject({ name: "shared", repos: [{ name: "shared", path: dir }] });
+    expect(existsSync(join(dir, "src/a.js"))).toBe(true);
+    expect((await client.call("projects.list", {})).map((x) => x.id)).toContain(p.id);
+    // The same repo again is the project it already is; another repo in its place is refused.
+    expect((await client.call("projects.clone", { url: `file://${bare}/`, dir })).id).toBe(p.id);
+    const refused = (url: string, at?: string) => client.call("projects.clone", { url, dir: at }).then(() => "cloned", (e: Error) => e.message);
+    expect(await refused(`file://${join(root, "origin.git")}`, dir)).toMatch(/is not a clone of/);
+    expect(await refused("not a url")).toMatch(/is not a git URL/);
+    const gone = join(root, "clones", "gone");
+    expect(await refused(`file://${join(root, "gone.git")}`, gone)).toMatch(/fatal/);
+    expect(existsSync(gone)).toBe(false);
+  });
   it.skipIf(!hasDocker)("gives each checkout its own compose project and ports", async () => {
     const main = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
     const wt = await client.call("sessions.create", { projectId: project.id, branch: "svc-branch", kind: "shell" });

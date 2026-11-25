@@ -1,6 +1,6 @@
 import { keyOf, pretty } from "../keys.ts";
 import { Show, createSignal } from "solid-js";
-import { addProject, setSt, st } from "../state.ts";
+import { addProject, pickFolders, setSt, st } from "../state.ts";
 import { WikiForm } from "./WikiView.tsx";
 
 const SKIP_KEY = "saturn.wikiSkipped";
@@ -27,10 +27,15 @@ export function Welcome() {
         <div class="step-n">1</div>
         <div class="step-body">
           <h2>Add a project</h2>
-          <p class="muted">Pick one or more folders. A project can hold several repos, like a monorepo plus its infra.</p>
-          <button class="btn primary" onClick={() => void addProject()}>
-            {hasProjects() ? "Add another" : "Choose folders"}
-          </button>
+          <p class="muted">Pick one or more folders, or clone a git repo. A project can hold several repos, like a monorepo plus its infra.</p>
+          <div class="welcome-actions">
+            <button class="btn primary" onClick={() => void pickFolders()}>
+              {hasProjects() ? "Add folders" : "Choose folders"}
+            </button>
+            <button class="btn" onClick={addProject}>
+              Clone a git repo
+            </button>
+          </div>
         </div>
       </div>
 

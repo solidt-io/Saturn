@@ -222,8 +222,8 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 export function handleKey(e: KeyboardEvent): boolean {
   if (st.capturing) return false;
   const c = combo(e);
-  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp)) {
-    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false });
+  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding)) {
+    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false });
     return true;
   }
   if (c === "Escape" && st.view !== "terminal") {

@@ -73,6 +73,7 @@ export interface State {
   keysHelp: boolean;
   capturing: boolean;
   suggest: { projectId: string; repo: string; path: string; content: string } | null;
+  adding: boolean;
   toast: { text: string; kind: "info" | "error" } | null;
 }
 
@@ -102,6 +103,7 @@ export const [st, setSt] = createStore<State>({
   keysHelp: false,
   capturing: false,
   suggest: null,
+  adding: false,
   toast: null,
 });
 
@@ -371,7 +373,12 @@ export async function newShell(projectId?: string, branch?: string): Promise<voi
   }
 }
 
-export async function addProject(): Promise<void> {
+/** Opens the Add project dialog: folders on this machine, or a git repo to clone. */
+export function addProject(): void {
+  setSt("adding", true);
+}
+
+export async function pickFolders(): Promise<void> {
   const dirs = await window.saturnHost?.pickFolder();
   if (!dirs?.length) return;
   const p = await attempt(call("projects.add", { paths: dirs }));

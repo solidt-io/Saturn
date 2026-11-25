@@ -388,6 +388,7 @@ export interface Methods {
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };
   "projects.add": { params: { name?: string; paths: string[] }; result: Project };
+  "projects.clone": { params: { url: string; dir?: string }; result: Project };
   "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[] }; result: Project };
   "projects.remove": { params: { id: string }; result: null };
   "projects.branches": { params: { id: string; repo?: string }; result: { current: string | null; branches: string[] } };

@@ -48,7 +48,7 @@ import { machine, plans } from "./usage.ts";
 import { dueAt, initWiki, syncWiki } from "./wiki.ts";
 import { PENDING, fillSummary, searchBody, gitFacts, runSummarizer, settleDir, settleFile, settleMarkdown, stripAnsi, summaryPrompt } from "./settle.ts";
 import type { SettleFacts } from "./settle.ts";
-import { ForgejoApi, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRepos, repoKey, run } from "./forge.ts";
+import { ForgejoApi, cloneRun, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRepos, repoKey, run, urlPath } from "./forge.ts";
 import { slug } from "./settle.ts";
 import { actionArgs, compose, composeArgs, composeFiles, composeProject, errorCounts, mergeServices, parsePs, parseStats, PORT_STEP, portEnv, slotOverride } from "./services.ts";
 import type { ComposeTarget } from "./services.ts";
@@ -824,20 +824,46 @@ export class Core {
   private async forgeClone(forge: string, repo: string, dir?: string): Promise<Project> {
     const acc = this.config().forge.accounts.find((a) => a.id === forge);
     if (!acc) throw new Error(`unknown forge ${forge}`);
-    const target = expandHome(dir?.trim() || join(this.config().forge.cloneDir, basename(repo)));
-    const key = `${this.hostOf(forge)}/${repo}`.toLowerCase();
+    return this.cloneInto(`${this.hostOf(forge)}/${repo}`, dir, () => {
+      if (acc.kind === "github") return ["gh", ["repo", "clone", acc.host === "github.com" ? repo : `${acc.host}/${repo}`]];
+      const r = this.forge.repos.find((x) => x.forge === forge && x.name === repo);
+      return ["git", ["clone", r?.cloneUrl || `${acc.url}/${repo}.git`]];
+    });
+  }
+
+  /**
+   * Any git URL, or owner/name for GitHub. A GitHub repo goes through gh when a GitHub account is set up, so
+   * private repos clone with its login; anything else is a plain git clone, which uses your SSH keys and git's credentials.
+   */
+  private async projectClone(url: string, dir?: string): Promise<Project> {
+    const u = url.trim();
+    const short = /^[\w.-]+\/[\w.-]+$/.test(u) ? `github.com/${u.replace(/\.git$/, "")}` : null;
+    let path = short ?? urlPath(u);
+    if (!path || path.split("/").length < 3) throw new Error(`"${u}" is not a git URL. Paste one like https://github.com/owner/repo or git@host:owner/repo.git`);
+    const [host, ...rest] = path.split("/");
+    // A link to a page inside a GitHub repo (…/tree/main/src) still means the repo.
+    const page = host === "github.com" && rest.length > 2;
+    if (page) path = `${host}/${rest.slice(0, 2).join("/")}`;
+    const name = path.split("/").slice(1).join("/");
+    const gh = host === "github.com" ? this.config().forge.accounts.find((a) => a.kind === "github" && this.hostOf(a.id) === host) : undefined;
+    if (gh) return this.forgeClone(gh.id, name, dir);
+    return this.cloneInto(path, dir, () => ["git", ["clone", short || page ? `https://${path}.git` : u]]);
+  }
+
+  /** Clones into dir (default: forge.clone_dir/<name>) unless a clone of the same repo is already there, then adds it as a project. */
+  private async cloneInto(path: string, dir: string | undefined, how: () => [string, string[]]): Promise<Project> {
+    const name = basename(path);
+    const target = expandHome(dir?.trim() || join(this.config().forge.cloneDir, name));
+    const key = path.toLowerCase();
     if (existsSync(target)) {
-      if (!isRepo(target) || !remoteUrls(target).some((u) => repoKey(u) === key)) throw new Error(`${target} already exists and is not a clone of ${repo}`);
+      if (!isRepo(target) || !remoteUrls(target).some((u) => repoKey(u) === key)) throw new Error(`${target} already exists and is not a clone of ${path}`);
     } else {
       mkdirSync(dirname(target), { recursive: true });
-      if (acc.kind === "github") await run("gh", ["repo", "clone", acc.host === "github.com" ? repo : `${acc.host}/${repo}`, target]);
-      else {
-        const r = this.forge.repos.find((x) => x.forge === forge && x.name === repo);
-        await run("git", ["clone", r?.cloneUrl || `${acc.url}/${repo}.git`, target]);
-      }
+      const [cmd, args] = how();
+      await cloneRun(cmd, [...args, target]);
     }
     const existing = this.store.projects().find((p) => p.repos.some((r) => r.path === target));
-    const p: Project = existing ?? { id: id(), name: basename(repo), repos: [{ name: basename(target), path: target }], wiki: null, createdAt: Date.now() };
+    const p: Project = existing ?? { id: id(), name, repos: [{ name: basename(target), path: target }], wiki: null, createdAt: Date.now() };
     if (!existing) {
       this.store.saveProject(p);
       this.emit("project.changed", p);
@@ -1187,6 +1213,7 @@ export class Core {
       "forge.open": ({ forge, repo, number, mode }) => this.forgeOpen(forge, repo, number, mode),
       "forge.approve": ({ forge, repo, number }) => this.forgeApprove(forge, repo, number),
       "forge.clone": ({ forge, repo, dir }) => this.forgeClone(forge, repo, dir),
+      "projects.clone": ({ url, dir }) => this.projectClone(url, dir),
     };
   }
 }

@@ -12,6 +12,7 @@ import { WikiView } from "./components/WikiView.tsx";
 import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
+import { AddProject } from "./components/AddProject.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
 import { ServicesView } from "./components/ServicesView.tsx";
@@ -181,6 +182,9 @@ export function App() {
       </Show>
       <Show when={st.settle}>
         <SettleModal id={st.settle!} />
+      </Show>
+      <Show when={st.adding}>
+        <AddProject />
       </Show>
       <Lightbox />
       <Show when={st.toast}>

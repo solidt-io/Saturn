@@ -65,13 +65,14 @@ async function scrollback(id: string, text: string): Promise<void> {
 beforeAll(async () => {
   if (!existsSync(join(dist, "index.html"))) throw new Error("No built UI. Run `bun run --filter @saturn/desktop build:renderer` first.");
   mkdirSync(join(home, "config"), { recursive: true });
-  writeFileSync(join(home, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n`);
+  writeFileSync(join(home, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n`);
   mkdirSync(repo);
   writeFileSync(join(repo, "saturn.toml"), `[commands]\nhello = "echo hello-from-$((40+2))"\n`);
   const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+  execFileSync("git", ["clone", "-q", "--bare", repo, join(root, "shared.git")], { stdio: "ignore" });
 
   port = await startDaemon(0);
   const token = readToken({ config: join(home, "config"), state: join(home, "state"), data: join(home, "data") });
@@ -205,6 +206,19 @@ describe("Saturn desktop", () => {
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
     const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
     await eventually("the image after the reload", () => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 2000));
+  });
+
+  it("clones a git repo from the Add project dialog", async () => {
+    await page.getByRole("button", { name: "Add project" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a project" });
+    await dialog.getByPlaceholder(/paste a URL/).fill(`file://${join(root, "shared.git")}`);
+    await dialog.getByRole("button", { name: /^Clone file:/ }).waitFor();
+    await dialog.getByPlaceholder(/paste a URL/).press("Enter");
+    await dialog.waitFor({ state: "hidden" });
+    await page.locator(".project-name", { hasText: "shared" }).waitFor();
+    const p = (await client.call("projects.list", {})).find((x) => x.name === "shared");
+    expect(p?.repos[0].path).toBe(join(root, "clones", "shared"));
+    expect(existsSync(join(root, "clones", "shared", "saturn.toml"))).toBe(true);
   });
 
   it("reconnects when saturnd restarts", async () => {

@@ -38,6 +38,16 @@ export const run: Run = (cmd, args) =>
     });
   });
 
+/** git or gh cloning: a big repo takes longer than run's 30 s, and a credential prompt would hang with no terminal. */
+export const cloneRun: Run = (cmd, args) =>
+  new Promise((resolve, reject) => {
+    execFile(cmd, args, { timeout: 15 * 60_000, maxBuffer: 32 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }, (err, stdout, stderr) => {
+      const lines = (stderr || err?.message || "").trim().split("\n");
+      if (err) reject(new Error(lines.filter((l) => /fatal|error|denied|not found/i.test(l)).join(" ") || lines[lines.length - 1]));
+      else resolve(stdout);
+    });
+  });
+
 export function ciOf(state: unknown): CiState {
   switch (String(state ?? "").toLowerCase()) {
     case "success":
@@ -54,7 +64,8 @@ export function ciOf(state: unknown): CiState {
   }
 }
 
-export function repoKey(url: string | null): string | null {
+/** "host/owner/name" for an https, ssh:// or scp-style git URL, in the URL's own case. */
+export function urlPath(url: string | null): string | null {
   if (!url) return null;
   let u = url.trim();
   const scp = /^[\w.-]+@([^:/]+):(.+)$/.exec(u);
@@ -67,7 +78,11 @@ export function repoKey(url: string | null): string | null {
       return null;
     }
   }
-  return u.replace(/\/+$/, "").replace(/\.git$/, "").toLowerCase();
+  return u.replace(/\/+$/, "").replace(/\.git$/, "");
+}
+
+export function repoKey(url: string | null): string | null {
+  return urlPath(url)?.toLowerCase() ?? null;
 }
 
 const GITHUB_QUERY = `

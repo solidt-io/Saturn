@@ -114,7 +114,7 @@ compose = "compose.e2e.yml"
 
 ## Projects, branches and worktrees
 
-A project is one or more folders, such as an app plus its infra repo. A session on the repo's current branch runs in the folder itself. A session on another branch gets a git worktree under `~/.local/share/saturn/worktrees/…`: Saturn creates the branch if it doesn't exist and runs `setup` there. The worktree path stays out of view, and the UI shows only project and branch.
+A project is one or more folders, such as an app plus its infra repo. **Add project** (the + next to Projects) takes folders already on the machine, or clones a git repo: search your GitHub and Forgejo repos, or paste any URL (`https://…`, `git@host:owner/repo.git`, `file://…`) or a GitHub `owner/name`. It is cloned into `forge.clone_dir`, `~/dev` by default. GitHub repos go through `gh` when a GitHub account is set up, so private ones clone with its login; other URLs use plain `git clone` with your SSH keys and credential helper. Pasting a repo that is already cloned there just adds it. A session on the repo's current branch runs in the folder itself. A session on another branch gets a git worktree under `~/.local/share/saturn/worktrees/…`: Saturn creates the branch if it doesn't exist and runs `setup` there. The worktree path stays out of view, and the UI shows only project and branch.
 
 ## Agents
 

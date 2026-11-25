@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { parseConfig } from "../src/config.ts";
 import type { ForgeAccountConfig } from "../src/config.ts";
-import { attention, ciOf, fastForward, fetchForgejo, fetchGithub, mergeRepos, parseGithub, repoKey } from "../src/forge.ts";
+import { attention, ciOf, fastForward, fetchForgejo, fetchGithub, mergeRepos, parseGithub, repoKey, urlPath } from "../src/forge.ts";
 import type { Fetch } from "../src/forge.ts";
 
 const gh: ForgeAccountConfig = { id: "github", kind: "github", host: "github.com", url: "https://github.com", tokenFile: null, tokenEnv: null };
@@ -53,6 +53,7 @@ describe("forge", () => {
     expect(repoKey("ssh://git@codeberg.org:2222/me/app.git")).toBe("codeberg.org/me/app");
     expect(repoKey("https://user:pw@git.example.com/me/app.git/")).toBe("git.example.com/me/app");
     expect(repoKey("not a url")).toBeNull();
+    expect(urlPath("git@github.com:Me/App.git")).toBe("github.com/Me/App");
   });
 
   it("maps CI states", () => {
