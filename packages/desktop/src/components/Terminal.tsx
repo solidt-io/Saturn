@@ -74,6 +74,13 @@ export function Terminal(p: { id: string; visible: boolean }) {
       if (reset) term.reset();
       term.write(r.scrollback);
       for (const d of queue) term.write(d);
+      // WebKitGTK draws the replay into the WebGL canvas but only shows it once the layer is composited again.
+      term.write("", () =>
+        requestAnimationFrame(() => {
+          el.style.opacity = "0.999";
+          requestAnimationFrame(() => (el.style.opacity = ""));
+        }),
+      );
       queue = [];
       ready = true;
     };

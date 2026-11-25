@@ -4,14 +4,13 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "main": "dist-electron/main.cjs",
   "scripts": {
-    "build:electron": "node build-electron.mjs",
-    "build:renderer": "vite build",
-    "build": "bun run build:renderer && bun run build:electron",
-    "start": "bun run build && node start.mjs",
-    "dev": "node build-electron.mjs && node start.mjs --dev",
-    "dev:renderer": "vite"
+    "build:renderer": "bunx --bun vite build",
+    "build": "electrobun prepare --env=dev && bunx --bun vite build && electrobun build --env=dev",
+    "start": "electrobun prepare --env=dev && bunx --bun vite build && electrobun dev",
+    "dev": "SATURN_DEV_URL=http://localhost:5199 electrobun dev",
+    "dev:renderer": "bunx --bun vite",
+    "typecheck": "electrobun prepare --env=dev && tsc -p ."
   },
   "dependencies": {
     "@saturn/protocol": "workspace:*",
@@ -23,8 +22,7 @@
   },
   "devDependencies": {
     "@saturn/daemon": "workspace:*",
-    "electron": "43.8.13",
-    "esbuild": "^0.25.0",
+    "electrobun": "2.0.7",
     "vite": "^8.3.8",
     "vite-plugin-solid": "^2.11.17"
   }

@@ -11,7 +11,7 @@
     "saturn": "bun packages/daemon/src/cli.ts",
     "desktop": "bun --filter @saturn/desktop start",
     "build": "bun --filter @saturn/desktop build",
-    "typecheck": "tsc -p packages/daemon && tsc -p packages/protocol && tsc -p packages/desktop",
+    "typecheck": "tsc -p packages/daemon && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck",
     "test": "bun test"
   },
   "devDependencies": {

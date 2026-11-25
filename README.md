@@ -5,13 +5,13 @@ A terminal-first, keyboard-driven workspace for coding agents. Sessions are real
 Saturn has two parts:
 
 - **saturnd** is a small headless daemon. It owns the PTYs, git worktrees, test runs, usage polling and the wiki schedule. Sessions keep running when the window closes. You can run it on a server and connect from elsewhere.
-- **Saturn desktop** is a lean Electron + Solid + xterm.js client. It talks to saturnd over a WebSocket, and so does the `saturn` CLI.
+- **Saturn desktop** is a lean [Electrobun](https://electrobun.dev) + Solid + xterm.js client. Its main process is Bun, and the page runs in the system webview (WebKitGTK on Linux, WKWebView on macOS, WebView2 on Windows) instead of a bundled Chromium. It talks to saturnd over a WebSocket, and so does the `saturn` CLI.
 
 ```
 packages/
   protocol/   shared types, RPC method map, WebSocket client
   daemon/     saturnd + saturn CLI (Bun, Bun's built-in PTY, node:sqlite)
-  desktop/    Electron main/preload + Solid renderer
+  desktop/    Electrobun main process (host/) + Solid renderer (src/)
 ```
 
 ## Running it
@@ -19,12 +19,12 @@ packages/
 [Bun](https://bun.sh) 1.4 or newer is required. Bun runs the TypeScript directly, so the daemon has no build step, and its built-in terminal support replaces node-pty, so nothing native is compiled.
 
 ```sh
-nix develop          # optional on NixOS: bun, Electron
+nix develop          # optional on NixOS: bun and the WebKitGTK libraries
 bun install
-bun desktop          # builds the renderer and starts Electron; starts saturnd if it isn't running
+bun desktop          # builds the renderer and starts the app; starts saturnd if it isn't running
 ```
 
-On NixOS the npm Electron binary will not run. The flake supplies Electron from nixpkgs and sets `SATURN_ELECTRON`, so `bun desktop` works inside `nix develop`. Elsewhere, `bun install` downloads Electron as usual.
+The `electrobun` package fetches the Electrobun toolchain (Hutch) into `~/.hutch` the first time it runs. On Linux the app needs WebKitGTK 4.1 and libsoup 3 from the system. On NixOS the toolchain's prebuilt binaries need `programs.nix-ld.enable`, and `nix develop` puts WebKitGTK on `LD_LIBRARY_PATH`. The app starts saturnd with the Bun it ships with, so the desktop works without Bun installed system-wide; `SATURN_BUN` picks another one.
 
 Only the CLI and daemon:
 
@@ -335,10 +335,10 @@ value = "git pull --rebase"
 bun typecheck
 bun test                          # unit tests + an integration test that runs a real saturnd
 bun --filter @saturn/desktop dev:renderer    # Vite with hot reload on :5199
-bun --filter @saturn/desktop dev             # Electron pointed at it (second terminal)
+bun --filter @saturn/desktop dev             # the app pointed at it (second terminal)
 ```
 
-`SATURN_HOME=/tmp/x` puts config, state, data and Electron's profile under one folder, which is useful for trying things without touching your real setup. `SATURN_SNAPSHOT=out.png` makes the desktop app capture itself and quit. Add `SATURN_SNAPSHOT_JS` to run a line of JavaScript in the page first.
+`SATURN_HOME=/tmp/x` puts config, state and data under one folder, which is useful for trying things without touching your real setup. F12 opens the webview's developer tools.
 
 ## Not built yet
 

@@ -10,11 +10,10 @@
     in {
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.bun pkgs.nodejs_24 pkgs.git ]
-            ++ pkgs.lib.optional pkgs.stdenv.isLinux pkgs.electron;
-          ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
+          packages = [ pkgs.bun pkgs.git ];
+          # Electrobun's prebuilt webview host loads these at runtime (needs nix-ld for the binaries themselves).
           shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
-            export SATURN_ELECTRON=${pkgs.electron}/bin/electron
+            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.webkitgtk_4_1 pkgs.libsoup_3 pkgs.libayatana-appindicator ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
           '';
         };
       });

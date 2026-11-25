@@ -4,4 +4,7 @@ out/
 .saturn/
 saturn.local.toml
 *.log
-dist-electron/
+.hutch/
+packages/desktop/build/
+packages/desktop/artifacts/
+.cottontail-tmp/
