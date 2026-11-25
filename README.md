@@ -334,11 +334,16 @@ value = "git pull --rebase"
 ```sh
 bun typecheck
 bun test                          # unit tests + an integration test that runs a real saturnd
+bun e2e                           # the built UI in WebKit against a real saturnd
 bun --filter @saturn/desktop dev:renderer    # Vite with hot reload on :5199
 bun --filter @saturn/desktop dev             # the app pointed at it (second terminal)
 ```
 
 `SATURN_HOME=/tmp/x` puts config, state and data under one folder, which is useful for trying things without touching your real setup. F12 opens the webview's developer tools.
+
+`bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the Electrobun bridge is replaced, by a stub with the same interface. WebKit is the default, since Electrobun renders with WebKit on Linux and macOS; `SATURN_E2E_BROWSER=chromium` covers Windows' WebView2. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace.
 
 ## Not built yet
 

@@ -13,5 +13,5 @@
       "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
     }
   },
-  "include": ["src", "host", "test", "electrobun.config.ts"]
+  "include": ["src", "host", "test", "e2e", "electrobun.config.ts"]
 }

@@ -1,0 +1,190 @@
+// Drives the built UI in a real browser against a real saturnd. Only the Electrobun bridge is faked.
+// `bun e2e` from the repo root builds the UI and runs this; SATURN_E2E_BROWSER=chromium switches engine.
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium, webkit } from "playwright";
+import type { Browser, Page } from "playwright";
+import type { Subprocess } from "bun";
+import { SaturnClient } from "@saturn/protocol/client";
+import type { Session } from "@saturn/protocol";
+import { readToken } from "../../daemon/src/token.ts";
+
+setDefaultTimeout(30_000);
+
+const dist = resolve(import.meta.dirname, "../dist");
+const daemonMain = resolve(import.meta.dirname, "../../daemon/src/main.ts");
+const fake = resolve(import.meta.dirname, "../../daemon/test/fake-claude.mjs");
+const root = mkdtempSync(join(tmpdir(), "saturn-e2e-"));
+const home = join(root, "home");
+const repo = join(root, "demo");
+const env = { ...process.env, SATURN_HOME: home, CLAUDE_CONFIG_DIR: join(root, "claude") };
+
+let daemon: Subprocess<"ignore", "pipe", "inherit">;
+let port = 0;
+let server: ReturnType<typeof Bun.serve>;
+let browser: Browser;
+let page: Page;
+let client: SaturnClient;
+
+async function startDaemon(at: number): Promise<number> {
+  daemon = Bun.spawn([process.execPath, daemonMain, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
+  const reader = daemon.stdout.getReader();
+  const utf8 = new TextDecoder();
+  let out = "";
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) throw new Error(`saturnd exited before listening:\n${out}`);
+    out += utf8.decode(value, { stream: true });
+    const m = /listening on 127\.0\.0\.1:(\d+)/.exec(out);
+    if (m) {
+      reader.releaseLock();
+      return Number(m[1]);
+    }
+  }
+}
+
+async function eventually<T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 10_000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await f();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(100);
+  }
+}
+
+const sessions = (): Promise<Session[]> => client.call("sessions.list", {});
+
+async function scrollback(id: string, text: string): Promise<void> {
+  await eventually(`"${text}" in ${id}`, async () => (await client.call("pty.attach", { id, cols: 120, rows: 32 })).scrollback.includes(text));
+}
+
+beforeAll(async () => {
+  if (!existsSync(join(dist, "index.html"))) throw new Error("No built UI. Run `bun run --filter @saturn/desktop build:renderer` first.");
+  mkdirSync(join(home, "config"), { recursive: true });
+  writeFileSync(join(home, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n`);
+  mkdirSync(repo);
+  writeFileSync(join(repo, "saturn.toml"), `[commands]\nhello = "echo hello-from-$((40+2))"\n`);
+  const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "ignore" });
+  git("init", "-q", "-b", "main");
+  git("add", "-A");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
+
+  port = await startDaemon(0);
+  const token = readToken({ config: join(home, "config"), state: join(home, "state"), data: join(home, "data") });
+  client = new SaturnClient(`ws://127.0.0.1:${port}`, token, false);
+  await client.connect();
+
+  server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: (req) => {
+      const path = new URL(req.url).pathname;
+      const file = Bun.file(join(dist, path === "/" ? "index.html" : path));
+      return file.exists().then((ok) => (ok ? new Response(file) : new Response("not found", { status: 404 })));
+    },
+  });
+
+  browser = await ({ webkit, chromium }[process.env.SATURN_E2E_BROWSER ?? "webkit"] ?? webkit).launch();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // Stands in for src/host.ts: the same Host interface, answered from the test instead of Electrobun's main process.
+  await ctx.addInitScript(
+    ({ url, token, repo }) => {
+      const w = window as unknown as Record<string, unknown>;
+      let clip = "";
+      w.__opened = [];
+      w.saturnHost = {
+        platform: "linux",
+        connection: async () => ({ url, token, local: true, error: null }),
+        pickFolder: async () => [repo],
+        clipboardRead: async () => clip,
+        clipboardWrite: async (t: string) => void (clip = t),
+        openExternal: async (u: string) => void (w.__opened as string[]).push(u),
+      };
+    },
+    { url: `ws://127.0.0.1:${port}`, token, repo },
+  );
+  // A failing run leaves a Playwright trace (DOM snapshots, screenshots, console) at $SATURN_E2E_TRACE.
+  if (process.env.SATURN_E2E_TRACE) await ctx.tracing.start({ screenshots: true, snapshots: true });
+  page = await ctx.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (e) => console.error("page error:", e.message));
+  await page.goto(`http://127.0.0.1:${server.port}/`);
+}, 60_000);
+
+afterAll(async () => {
+  if (process.env.SATURN_E2E_TRACE) await page?.context().tracing.stop({ path: process.env.SATURN_E2E_TRACE });
+  await browser?.close();
+  client?.close();
+  server?.stop(true);
+  daemon?.kill("SIGTERM");
+  await daemon?.exited;
+  rmSync(root, { recursive: true, force: true });
+});
+
+describe("Saturn desktop", () => {
+  it("connects to saturnd and adds a project from the folder picker", async () => {
+    await page.locator(".conn-open").waitFor();
+    await page.getByRole("heading", { name: "Welcome to Saturn" }).waitFor();
+    await page.getByRole("button", { name: "Choose folders" }).click();
+    await page.locator(".project-name", { hasText: "demo" }).waitFor();
+    expect((await client.call("projects.list", {})).map((p) => p.name)).toContain("demo");
+  });
+
+  it("opens a shell and sends keystrokes to it", async () => {
+    await page.getByTitle("New shell in this project").click();
+    await page.locator(".tab.on").waitFor();
+    await page.locator(".term:not(.hidden) .xterm-helper-textarea").waitFor({ state: "attached" });
+    const shell = await eventually("a shell session", async () => (await sessions()).find((s) => s.kind === "shell"));
+    await eventually("terminal focus", () => page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea")));
+    await page.keyboard.type("echo typed-$((6*7))\n");
+    await scrollback(shell.id, "typed-42");
+  });
+
+  it("runs a project command from the palette", async () => {
+    await page.keyboard.press("Control+Shift+P");
+    const search = page.getByRole("dialog", { name: "Command palette" }).getByLabel("Search");
+    await search.fill("hello");
+    await page.getByRole("option", { name: /Command\s*hello/ }).waitFor();
+    await search.press("Enter");
+    const cmd = await eventually("the command session", async () => (await sessions()).find((s) => s.kind !== "shell" && s.title.includes("hello")));
+    await scrollback(cmd.id, "hello-from-42");
+    await eventually("two tabs", async () => (await page.locator(".tab").count()) === 2);
+  });
+
+  it("starts an agent chat from the composer and talks to it", async () => {
+    await page.getByRole("button", { name: /^New session/ }).first().click();
+    const dialog = page.getByRole("dialog", { name: "New session" });
+    await dialog.getByRole("radio", { name: /^fake/ }).click();
+    await dialog.getByRole("radio", { name: "Chat" }).click();
+    await dialog.getByPlaceholder("What should the agent do?").fill("first message");
+    await dialog.getByRole("button", { name: /^Start/ }).click();
+    await page.locator(".chat-assistant", { hasText: "echo: first message" }).waitFor();
+    const input = page.locator(".chat:not(.hidden) .chat-input textarea");
+    await input.fill("second message");
+    await input.press("Enter");
+    await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
+    expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
+  });
+
+  it("keeps tabs and the conversation across a reload", async () => {
+    const before = await page.locator(".tab-title").allTextContents();
+    await page.reload();
+    await page.locator(".conn-open").waitFor();
+    await eventually("restored tabs", async () => (await page.locator(".tab-title").allTextContents()).join("|") === before.join("|"));
+    await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
+  });
+
+  it("reconnects when saturnd restarts", async () => {
+    client.close();
+    daemon.kill("SIGTERM");
+    await daemon.exited;
+    await page.getByText("Lost connection to saturnd. Retrying…").waitFor();
+    await startDaemon(port);
+    await page.locator(".conn-open").waitFor({ timeout: 20_000 });
+    await page.getByText("Lost connection to saturnd").waitFor({ state: "hidden" });
+  });
+});

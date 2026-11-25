@@ -12,8 +12,12 @@
         default = pkgs.mkShell {
           packages = [ pkgs.bun pkgs.git ];
           # Electrobun's prebuilt webview host loads these at runtime (needs nix-ld for the binaries themselves).
-          shellHook = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+          # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;
+          # keep the playwright version in packages/desktop/package.json equal to pkgs.playwright-driver.version.
+          shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.webkitgtk_4_1 pkgs.libsoup_3 pkgs.libayatana-appindicator ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}
+            export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1
           '';
         };
       });

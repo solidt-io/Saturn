@@ -10,7 +10,8 @@
     "start": "electrobun prepare --env=dev && bunx --bun vite build && electrobun dev",
     "dev": "SATURN_DEV_URL=http://localhost:5199 electrobun dev",
     "dev:renderer": "bunx --bun vite",
-    "typecheck": "electrobun prepare --env=dev && tsc -p ."
+    "typecheck": "electrobun prepare --env=dev && tsc -p .",
+    "e2e": "electrobun prepare --env=dev && bunx --bun vite build && bun test ./e2e/app.e2e.ts"
   },
   "dependencies": {
     "@saturn/protocol": "workspace:*",
@@ -23,6 +24,7 @@
   "devDependencies": {
     "@saturn/daemon": "workspace:*",
     "electrobun": "2.0.7",
+    "playwright": "1.64.1",
     "vite": "^8.3.8",
     "vite-plugin-solid": "^2.11.17"
   }

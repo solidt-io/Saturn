@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ hashFiles('packages/desktop/hutch.config.ts') }}
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test
+
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # WebKit is what Electrobun renders with on Linux and macOS, Chromium stands in for WebView2 on Windows.
+        browser: [webkit, chromium]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.hutch
+          key: hutch-${{ runner.os }}-${{ hashFiles('packages/desktop/hutch.config.ts') }}
+      - run: bun install --frozen-lockfile
+      - run: bunx playwright install --with-deps ${{ matrix.browser }}
+        working-directory: packages/desktop
+      - run: bun run e2e
+        env:
+          SATURN_E2E_BROWSER: ${{ matrix.browser }}
+          SATURN_E2E_TRACE: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-trace-${{ matrix.browser }}
+          path: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
+          if-no-files-found: ignore

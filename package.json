@@ -12,7 +12,8 @@
     "desktop": "bun --filter @saturn/desktop start",
     "build": "bun --filter @saturn/desktop build",
     "typecheck": "tsc -p packages/daemon && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck",
-    "test": "bun test"
+    "test": "bun test",
+    "e2e": "bun --filter @saturn/desktop e2e"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
