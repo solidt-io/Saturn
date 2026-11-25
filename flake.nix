@@ -7,7 +7,16 @@
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       each = f: nixpkgs.lib.genAttrs systems (s: f nixpkgs.legacyPackages.${s});
+      linux = f: nixpkgs.lib.genAttrs [ "x86_64-linux" "aarch64-linux" ] (s: f nixpkgs.legacyPackages.${s});
+      webviewLibs = pkgs: pkgs.symlinkJoin {
+        name = "saturn-webview-libs";
+        paths = [ pkgs.webkitgtk_4_1 pkgs.libsoup_3 pkgs.libayatana-appindicator ];
+      };
     in {
+      # scripts/install.sh links this, so the libraries the installed app loads outlive a garbage collection.
+      packages = linux (pkgs: { webview-libs = webviewLibs pkgs; });
+
+
       devShells = each (pkgs: {
         default = pkgs.mkShell {
           packages = [ pkgs.bun pkgs.git ];
@@ -15,7 +24,7 @@
           # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;
           # keep the playwright version in packages/desktop/package.json equal to pkgs.playwright-driver.version.
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath [ pkgs.webkitgtk_4_1 pkgs.libsoup_3 pkgs.libayatana-appindicator ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+            export LD_LIBRARY_PATH=${webviewLibs pkgs}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
             export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}
             export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1
           '';

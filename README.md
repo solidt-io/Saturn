@@ -26,6 +26,8 @@ bun desktop          # builds the renderer and starts the app; starts saturnd if
 
 The `electrobun` package fetches the Electrobun toolchain (Hutch) into `~/.hutch` the first time it runs. On Linux the app needs WebKitGTK 4.1 and libsoup 3 from the system. On NixOS the toolchain's prebuilt binaries need `programs.nix-ld.enable`, and `nix develop` puts WebKitGTK on `LD_LIBRARY_PATH`. The app starts saturnd with the Bun it ships with, so the desktop works without Bun installed system-wide; `SATURN_BUN` picks another one.
 
+To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the app into `~/.local/share/saturn/app`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. The daemon and the CLI run the checkout's source, so leave the checkout where it is. An update leaves a running saturnd alone, since restarting it ends the sessions it holds; `systemctl --user restart saturnd` switches when you are ready. On NixOS the script runs itself inside `nix develop` and links the flake's `webview-libs`, so the WebKitGTK the app loads survives a garbage collection.
+
 Only the CLI and daemon:
 
 ```sh
