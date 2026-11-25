@@ -190,7 +190,7 @@ pub fn parse_config(raw: &Table) -> Config {
 }
 
 fn host_of(url: &str) -> String {
-    reqwest::Url::parse(url)
+    url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(|h| match u.port() {
             Some(p) => format!("{h}:{p}"),

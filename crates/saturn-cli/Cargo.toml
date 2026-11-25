@@ -1,0 +1,22 @@
+[package]
+name = "saturn-cli"
+description = "The saturn CLI, its websocket client and the MCP server agents use to delegate tasks"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+saturn-base.workspace = true
+anyhow.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[[bin]]
+name = "saturn"
+path = "src/main.rs"

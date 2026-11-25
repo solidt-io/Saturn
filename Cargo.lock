@@ -926,6 +926,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
 dependencies = [
  "memchr",
+ "serde",
 ]
 
 [[package]]
@@ -1231,7 +1232,57 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
-name = "saturn"
+name = "saturn-base"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "libc",
+ "rand 0.9.5",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "saturn-chat"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "futures-util",
+ "libc",
+ "regex",
+ "saturn-base",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.27.0",
+ "uuid",
+]
+
+[[package]]
+name = "saturn-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures-util",
+ "saturn-base",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.27.0",
+]
+
+[[package]]
+name = "saturn-daemon"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1241,21 +1292,76 @@ dependencies = [
  "futures-util",
  "libc",
  "portable-pty",
- "quick-xml",
  "rand 0.9.5",
  "regex",
- "reqwest",
  "rusqlite",
+ "saturn-base",
+ "saturn-chat",
+ "saturn-forge",
+ "saturn-repo",
+ "saturn-tools",
  "serde",
  "serde_json",
- "sha2",
  "subtle",
  "tempfile",
  "tokio",
- "tokio-tungstenite 0.27.0",
+ "uuid",
+]
+
+[[package]]
+name = "saturn-desktop"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "saturn-forge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "libc",
+ "regex",
+ "reqwest",
+ "saturn-base",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "saturn-repo"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "quick-xml",
+ "regex",
+ "saturn-base",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "saturn-tools"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "regex",
+ "saturn-base",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
  "toml",
  "toml_edit",
- "uuid",
 ]
 
 [[package]]
