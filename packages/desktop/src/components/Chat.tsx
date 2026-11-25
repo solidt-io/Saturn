@@ -319,7 +319,7 @@ export function Chat(p: { id: string; visible: boolean }) {
         <div class="chat-meta small muted">
           <span>
             {[session()?.agent, session()?.model].filter(Boolean).join(" · ")}
-            {session()?.access === "full" ? " · full access" : " · asks before acting"}
+            {({ full: " · full access", auto: " · auto mode", ask: " · asks before acting" } as const)[session()?.access ?? "ask"]}
           </span>
           <Show when={canSwitch(session())}>
             <button class="linkish" onClick={() => void switchView(p.id, "terminal")}>

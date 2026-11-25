@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { PROTOCOL_VERSION } from "@saturn/protocol";
+import { DEFAULT_ACCESS, PROTOCOL_VERSION } from "@saturn/protocol";
 import type {
   Access,
   Attachment,
@@ -32,6 +32,8 @@ import type {
 import { display, fillTemplate, quote } from "./argv.ts";
 import { agentBinary, withInstalled } from "./agents.ts";
 import { detectAgent, procs } from "./chat/detect.ts";
+import { claudeAccessArgs } from "./chat/claude.ts";
+import { codexAccessArgs } from "./chat/codex.ts";
 import type { McpServer } from "./chat/driver.ts";
 import { ChatHub, resumeArgv } from "./chat/hub.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
@@ -273,7 +275,7 @@ export class Core {
       view,
       driver: input.agent ? (this.config().agents.find((a) => a.name === input.agent)?.chat ?? null) : null,
       ref: input.ref ?? null,
-      access: input.access ?? "ask",
+      access: input.access ?? DEFAULT_ACCESS,
       parentId: input.parentId ?? null,
     };
     this.store.saveSession(s);
@@ -375,16 +377,12 @@ export class Core {
   }
 
   /** For agents Saturn can chat with, the CLI also gets a known session id and the access level, so the session can switch view later. */
-  private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = [], ref: string | null = null, access: Access = "ask"): string[] {
+  private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = [], ref: string | null = null, access: Access = DEFAULT_ACCESS): string[] {
     const def = this.config().agents.find((a) => a.name === agent);
     if (!def) throw new Error(`unknown agent ${agent}`);
     const argv = fillTemplate(def.run, { model, prompt: this.fullPrompt(prompt, attachments) });
     const extra =
-      def.chat === "claude"
-        ? [...(ref ? ["--session-id", ref] : []), ...(access === "full" ? ["--dangerously-skip-permissions"] : [])]
-        : def.chat === "codex" && access === "full"
-          ? ["--dangerously-bypass-approvals-and-sandbox"]
-          : [];
+      def.chat === "claude" ? [...(ref ? ["--session-id", ref] : []), ...claudeAccessArgs(access)] : def.chat === "codex" ? codexAccessArgs(access) : [];
     const i = argv.indexOf(agentBinary(def.run) ?? "");
     return i < 0 || !extra.length ? argv : [...argv.slice(0, i + 1), ...extra, ...argv.slice(i + 1)];
   }
@@ -424,7 +422,7 @@ export class Core {
       if (!s || s.view !== "terminal" || pid === null) continue;
       const f = detectAgent(pid, all);
       if (!f) continue;
-      const access: Access = f.full ? "full" : "ask";
+      const access = f.access;
       if (f.driver === s.driver && f.ref === s.ref && access === s.access) continue;
       cfg ??= this.config();
       const def = cfg.agents.find((a) => a.name === f.driver);
@@ -1072,7 +1070,7 @@ export class Core {
         const argv = this.agentArgv(agent, model, prompt || "…", attachments, chat === "claude" ? "<id>" : null, access);
         return { argv, display: display(argv) };
       },
-      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments, images = [], view, access = "ask" }) => {
+      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments, images = [], view, access = DEFAULT_ACCESS }) => {
         if (!prompt.trim() && !images.length) throw new Error("write a prompt first");
         const def = this.config().agents.find((a) => a.name === agent);
         if (!def) throw new Error(`unknown agent ${agent}`);

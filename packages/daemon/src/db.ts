@@ -98,7 +98,7 @@ function toSession(r: Row): Session {
     view: r.view === "chat" ? "chat" : "terminal",
     driver: r.driver === "claude" || r.driver === "codex" || r.driver === "acp" ? r.driver : null,
     ref: ns(r.ref),
-    access: r.access === "full" ? "full" : "ask",
+    access: r.access === "full" || r.access === "auto" ? r.access : "ask",
     parentId: ns(r.parent_id),
   };
 }

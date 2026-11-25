@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
+import type { Access, ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { claudeHome } from "./detect.ts";
 import { ItemBuffer } from "./log.ts";
 import type { Items } from "./log.ts";
@@ -196,8 +196,12 @@ export function claudeMcpArgs(mcp: McpServer | null | undefined): string[] {
   return ["--mcp-config", JSON.stringify(config), `--allowedTools=mcp__${mcp.name}`];
 }
 
-export function claudeResumeArgv(bin: string, ref: string, model: string | null, full: boolean): string[] {
-  return [bin, "--resume", ref, ...(model ? ["--model", model] : []), ...(full ? ["--dangerously-skip-permissions"] : [])];
+export function claudeAccessArgs(access: Access): string[] {
+  return access === "full" ? ["--dangerously-skip-permissions"] : access === "auto" ? ["--permission-mode", "auto"] : [];
+}
+
+export function claudeResumeArgv(bin: string, ref: string, model: string | null, access: Access): string[] {
+  return [bin, "--resume", ref, ...(model ? ["--model", model] : []), ...claudeAccessArgs(access)];
 }
 
 export class ClaudeDriver implements Driver {
@@ -234,7 +238,7 @@ export class ClaudeDriver implements Driver {
       "stdio",
       ...(transcript ? ["--resume", ref] : ["--session-id", ref]),
       ...(o.model ? ["--model", o.model] : []),
-      ...(o.access === "full" ? ["--dangerously-skip-permissions"] : []),
+      ...claudeAccessArgs(o.access),
       ...claudeMcpArgs(o.mcp),
     ];
     // A task can take long; without this Claude gives up on an MCP call that waits for one.

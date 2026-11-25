@@ -7,7 +7,7 @@ import type { ChatItem } from "@saturn/protocol";
 import { acpTool } from "../src/chat/acp.ts";
 import { ClaudeReader, claudeHistory, toolSummary } from "../src/chat/claude.ts";
 import { codexHistory, codexItem, innerCommand } from "../src/chat/codex.ts";
-import { claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
+import { accessOf, claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
 import { ItemBuffer } from "../src/chat/log.ts";
 import { ImageStore } from "../src/images.ts";
 import { inheritedEnv } from "../src/env.ts";
@@ -137,6 +137,14 @@ describe("finding agents in a terminal", () => {
   it("parses /proc stat lines whose name has spaces and parentheses", () => {
     const line = "42 (we (ird) name) S 7 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
     expect(parseStat(42, line)).toEqual({ pid: 42, ppid: 7, comm: "we (ird) name", ticks: 98765 });
+  });
+
+  it("reads the access level from an agent's flags", () => {
+    expect(accessOf(["claude", "--permission-mode", "auto"])).toBe("auto");
+    expect(accessOf(["claude", "--permission-mode=bypassPermissions"])).toBe("full");
+    expect(accessOf(["codex", "--approve-for-me"])).toBe("auto");
+    expect(accessOf(["codex", "--yolo"])).toBe("full");
+    expect(accessOf(["claude", "--permission-mode", "acceptEdits"])).toBe("ask");
   });
 
   it("walks a process tree newest first", () => {

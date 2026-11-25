@@ -9,8 +9,9 @@ export type SessionStatus = "running" | "idle" | "exited";
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
 export type ChatDriver = "claude" | "codex" | "acp";
-/** "ask" asks before commands and edits outside the workspace sandbox; "full" never asks. */
-export type Access = "ask" | "full";
+/** "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide what is safe; "full" never asks. */
+export type Access = "ask" | "auto" | "full";
+export const DEFAULT_ACCESS: Access = "auto";
 
 export interface Project {
   id: string;

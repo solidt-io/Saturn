@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { WebSocket } from "ws";
-import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
+import type { Access, ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
 import type { Driver, DriverHooks, DriverOpts, Json, McpServer, Prompt } from "./driver.ts";
 import type { ImageStore } from "../images.ts";
@@ -133,8 +133,18 @@ export function codexMcpConfig(mcp: McpServer | null | undefined): Record<string
   return { [`${k}.command`]: mcp.command, [`${k}.args`]: mcp.args, [`${k}.env`]: mcp.env, [`${k}.tool_timeout_sec`]: 3600, [`${k}.default_tools_approval_mode`]: "approve" };
 }
 
-export function codexResumeArgv(bin: string, ref: string, model: string | null, full: boolean): string[] {
-  return [bin, "resume", ref, ...(model ? ["-m", model] : []), ...(full ? ["--dangerously-bypass-approvals-and-sandbox"] : [])];
+export function codexAccessArgs(access: Access): string[] {
+  return access === "full" ? ["--dangerously-bypass-approvals-and-sandbox"] : access === "auto" ? ["--approve-for-me"] : [];
+}
+
+export function codexResumeArgv(bin: string, ref: string, model: string | null, access: Access): string[] {
+  return [bin, "resume", ref, ...(model ? ["-m", model] : []), ...codexAccessArgs(access)];
+}
+
+/** Auto keeps the workspace sandbox but routes what would be asked to Codex's own reviewer instead of the user. */
+function codexPolicy(access: Access): Record<string, string> {
+  if (access === "full") return { approvalPolicy: "never", sandbox: "danger-full-access" };
+  return { approvalPolicy: "on-request", sandbox: "workspace-write", ...(access === "auto" ? { approvalsReviewer: "auto_review" } : {}) };
 }
 
 type Pending = { resolve(v: Json): void; reject(e: Error): void };
@@ -226,7 +236,7 @@ export class CodexDriver implements Driver {
     if (this.stopping) return this.wire.close();
     await this.call("initialize", { clientInfo: { name: "saturn", title: "Saturn", version: VERSION } });
     this.post({ method: "initialized" });
-    const policy = o.access === "full" ? { approvalPolicy: "never", sandbox: "danger-full-access" } : { approvalPolicy: "on-request", sandbox: "workspace-write" };
+    const policy = codexPolicy(o.access);
     const env = Object.fromEntries(Object.entries(o.env).map(([k, v]) => [`shell_environment_policy.set.${k}`, v]));
     const base = { cwd: o.cwd, ...policy, ...(o.model ? { model: o.model } : {}), config: { ...env, ...codexMcpConfig(o.mcp) } };
     if (o.ref) {

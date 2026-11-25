@@ -315,6 +315,13 @@ describe("saturnd", () => {
     await client.call("sessions.kill", { id: s.id });
   });
 
+  it("starts agents in auto mode unless told otherwise", async () => {
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hi", view: "terminal" });
+    expect(s.access).toBe("auto");
+    expect(s.command.join(" ")).toContain(`--session-id ${s.ref} --permission-mode auto --model m hi`);
+    await client.call("sessions.kill", { id: s.id });
+  });
+
   it("runs tests and reports file:line", async () => {
     const s = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
     const done = new Promise<TestRun>((resolve) => {

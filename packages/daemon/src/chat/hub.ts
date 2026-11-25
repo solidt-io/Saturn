@@ -25,8 +25,8 @@ export interface HubHost {
 /** The CLI command that opens a session's conversation; ACP agents need a resume template from their config. */
 export function resumeArgv(s: Session, bin: string, template?: string): string[] {
   if (!s.ref) throw new Error("this session has no agent session to resume yet");
-  if (s.driver === "claude") return claudeResumeArgv(bin, s.ref, s.model, s.access === "full");
-  if (s.driver === "codex") return codexResumeArgv(bin, s.ref, s.model, s.access === "full");
+  if (s.driver === "claude") return claudeResumeArgv(bin, s.ref, s.model, s.access);
+  if (s.driver === "codex") return codexResumeArgv(bin, s.ref, s.model, s.access);
   if (s.driver === "acp" && template) return fillTemplate(template, { ref: s.ref, model: s.model });
   throw new Error(`${s.agent ?? "this agent"} has no command to open its conversation in a terminal; set resume for it in config.toml`);
 }

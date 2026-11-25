@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { JSX } from "solid-js";
+import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, SessionView } from "@saturn/protocol";
 import { activeSession, attempt, call, currentProject, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
@@ -7,7 +8,13 @@ import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx
 
 const LAST_KEY = "saturn.composer";
 
-function remembered(): { agent: string; model: string; view?: SessionView; access?: Access } | null {
+const ACCESS: { value: Access; label: string; title: string }[] = [
+  { value: "ask", label: "Ask first", title: "Works in the checkout and asks before anything else." },
+  { value: "auto", label: "Auto", title: "The agent's own reviewer approves safe actions and blocks risky ones; you are only asked when it is unsure." },
+  { value: "full", label: "Full access", title: "Runs commands and edits files without asking." },
+];
+
+function remembered(): { agent: string; model: string; view?: SessionView } | null {
   try {
     return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
   } catch {
@@ -29,8 +36,6 @@ const ICONS = {
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
   image: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM21 16l-5.5-5.5L5 20",
   send: "M12 19V5M5 12l7-7 7 7",
-  lock: "M6 11h12v10H6ZM8 11V7a4 4 0 0 1 8 0v4",
-  open: "M8 11V7a4 4 0 0 1 7.8-1.2M6 11h12v10H6Z",
   check: "m5 12 5 5 9-10",
   close: "M6 6l12 12M18 6 6 18",
 };
@@ -89,7 +94,7 @@ export function Composer() {
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
   const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
-  const [access, setAccess] = createSignal<Access>(last?.access ?? "ask");
+  const [access, setAccess] = createSignal<Access>(DEFAULT_ACCESS);
   const images = usePending();
   let picker!: HTMLInputElement;
   let ta!: HTMLTextAreaElement;
@@ -209,7 +214,7 @@ export function Composer() {
     setBusy(false);
     if (!s) return;
     try {
-      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model(), view: view(), access: access() }));
+      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model(), view: view() }));
     } catch {}
     setSt("sessions", s.id, s);
     setSt("composer", false);
@@ -370,15 +375,15 @@ export function Composer() {
                     Terminal
                   </button>
                 </div>
-                <button
-                  classList={{ "ns-tool": true, warn: access() === "full" }}
-                  aria-pressed={access() === "full"}
-                  onClick={() => setAccess(access() === "full" ? "ask" : "full")}
-                  title={access() === "full" ? "Runs commands and edits files without asking. Click to ask first." : "Works in the checkout and asks before anything else. Click for full access."}
-                >
-                  <Icon d={access() === "full" ? ICONS.open : ICONS.lock} />
-                  {access() === "full" ? "Full access" : "Ask first"}
-                </button>
+                <div class="ns-seg" role="radiogroup" aria-label="Access">
+                  <For each={ACCESS}>
+                    {(a) => (
+                      <button role="radio" aria-checked={access() === a.value} classList={{ on: access() === a.value, warn: a.value === "full" && access() === "full" }} title={a.title} onClick={() => setAccess(a.value)}>
+                        {a.label}
+                      </button>
+                    )}
+                  </For>
+                </div>
               </Show>
             </div>
 

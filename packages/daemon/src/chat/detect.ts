@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import type { ChatDriver } from "@saturn/protocol";
+import type { Access, ChatDriver } from "@saturn/protocol";
 
 export interface Proc {
   pid: number;
@@ -14,11 +14,18 @@ export interface Proc {
 export interface Found {
   driver: ChatDriver;
   ref: string;
-  full: boolean;
+  access: Access;
 }
 
 const TICK_MS = 10;
 const FULL = ["--dangerously-skip-permissions", "--dangerously-bypass-approvals-and-sandbox", "--yolo"];
+
+export function accessOf(args: string[]): Access {
+  if (args.some((a) => FULL.includes(a) || a === "--permission-mode=bypassPermissions")) return "full";
+  const mode = args.flatMap((a, i) => (a === "--permission-mode" ? [args[i + 1]] : a.startsWith("--permission-mode=") ? [a.slice(18)] : []));
+  if (mode.includes("bypassPermissions")) return "full";
+  return mode.includes("auto") || args.includes("--approve-for-me") ? "auto" : "ask";
+}
 
 export function claudeHome(): string {
   return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -186,9 +193,9 @@ export function detectAgent(root: number, all: Map<number, Proc> = procs()): Fou
   let boot: number | null = null;
   for (const p of descendants(all, root)) {
     const args = argv(p.pid);
-    const full = args.some((a) => FULL.includes(a));
+    const access = accessOf(args);
     const claude = claudeSessionOf(p);
-    if (claude) return { driver: "claude", ref: claude, full };
+    if (claude) return { driver: "claude", ref: claude, access };
     if (!isCodex(p, args)) continue;
     let cwd: string;
     try {
@@ -198,7 +205,7 @@ export function detectAgent(root: number, all: Map<number, Proc> = procs()): Fou
     }
     boot ??= bootMs();
     const ref = codexThreadOf(cwd, boot + p.ticks * TICK_MS - 2000);
-    if (ref) return { driver: "codex", ref, full };
+    if (ref) return { driver: "codex", ref, access };
   }
   return null;
 }

@@ -2194,7 +2194,8 @@ button.img-thumb:focus-visible {
   justify-content: center;
   padding: 0;
 }
-.ns-tool.warn {
+.ns-tool.warn,
+.ns-seg button.on.warn {
   color: var(--accent-hi);
 }
 .ns-agent {
