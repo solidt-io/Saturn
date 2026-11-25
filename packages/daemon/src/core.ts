@@ -28,6 +28,7 @@ import type {
 } from "@saturn/protocol";
 import { display, fillTemplate, quote } from "./argv.ts";
 import { agentBinary, withInstalled } from "./agents.ts";
+import { detectAgent, procs } from "./chat/detect.ts";
 import { ChatHub, resumeArgv } from "./chat/hub.ts";
 import { loadConfig, subTable, updateConfig } from "./config.ts";
 import type { Config } from "./config.ts";
@@ -84,6 +85,7 @@ export class Core {
   private usageCache: Usage | null = null;
   private usageAt = 0;
   private timer: ReturnType<typeof setInterval>;
+  private watch: ReturnType<typeof setInterval>;
   private closed = false;
   private forge: ForgeState = { accounts: [], repos: [], items: [], fetchedAt: null, loading: false };
   private svcBusy = new Map<string, string>();
@@ -124,6 +126,8 @@ export class Core {
     } catch {}
     this.timer = setInterval(() => this.schedule(), 30_000);
     this.timer.unref();
+    this.watch = setInterval(() => this.detect(), 3000);
+    this.watch.unref();
     this.handlers = this.makeHandlers();
   }
 
@@ -134,6 +138,7 @@ export class Core {
   shutdown(): void {
     this.closed = true;
     clearInterval(this.timer);
+    clearInterval(this.watch);
     this.chat.shutdown();
     this.pty.shutdown();
     this.store.close();
@@ -317,6 +322,30 @@ export class Core {
     });
   }
 
+  /**
+   * Notices Claude Code or Codex running in a terminal, also one typed into a plain shell, and which of its sessions it is on.
+   * That is what lets a terminal switch to chat and settle from the agent's own history instead of the screen.
+   */
+  private detect(only?: string): void {
+    const ids = only ? [only] : this.pty.ids();
+    if (!ids.length) return;
+    const all = procs();
+    let cfg: Config | null = null;
+    for (const sid of ids) {
+      const s = this.store.session(sid);
+      const pid = this.pty.pid(sid);
+      if (!s || s.view !== "terminal" || pid === null) continue;
+      const f = detectAgent(pid, all);
+      if (!f) continue;
+      const access: Access = f.full ? "full" : "ask";
+      if (f.driver === s.driver && f.ref === s.ref && access === s.access) continue;
+      cfg ??= this.config();
+      const def = cfg.agents.find((a) => a.name === f.driver);
+      if (def && def.chat !== f.driver) continue;
+      this.patch(sid, { driver: f.driver, ref: f.ref, access });
+    }
+  }
+
   /** Both views resume the same agent session, and the agents refuse two writers, so one must be gone before the other starts. */
   private async ptyGone(sid: string): Promise<void> {
     for (let i = 0; i < 50 && this.pty.has(sid); i++) await new Promise((r) => setTimeout(r, 100));
@@ -324,15 +353,16 @@ export class Core {
   }
 
   private async switchView(sid: string, view: SessionView): Promise<Session> {
+    if (view === "chat") this.detect(sid);
     const s = this.session(sid);
     if (s.view === view) return s;
-    if (!s.driver) throw new Error("this agent has no chat view");
-    if (!s.ref) throw new Error("Saturn does not know this agent's session id, so it cannot switch view");
+    if (!s.driver) throw new Error("no Claude Code or Codex conversation was found in this terminal");
+    if (!s.ref) throw new Error("the agent has not started a conversation Saturn can find yet; send it a message first");
     if (view === "chat") {
       this.pty.kill(sid);
       await this.ptyGone(sid);
       this.chat.forget(sid);
-      return this.patch(sid, { view: "chat", status: "idle", exitCode: null })!;
+      return this.patch(sid, { view: "chat", kind: "agent", agent: s.agent ?? s.driver, status: "idle", exitCode: null })!;
     }
     if (this.chat.busy(sid)) throw new Error("the agent is still working; stop it or wait before switching to the terminal");
     await this.chat.stop(sid);
@@ -438,7 +468,7 @@ export class Core {
       settledAt: at,
       runs: this.store.runs(sid),
       git: gitFacts(s.cwd, s.createdAt),
-      transcript: s.view === "chat" ? this.chat.text(s) : stripAnsi(this.pty.scrollback(sid)),
+      transcript: (s.ref && this.chat.text(s)) || stripAnsi(this.pty.scrollback(sid)),
       summary,
     };
     mkdirSync(dirname(path), { recursive: true });

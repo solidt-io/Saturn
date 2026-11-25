@@ -184,7 +184,8 @@ export class Store {
            status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
            last_activity = excluded.last_activity, command = excluded.command,
            settled_at = excluded.settled_at, summary_path = excluded.summary_path,
-           view = excluded.view, ref = excluded.ref, access = excluded.access`,
+           view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
+           kind = excluded.kind, agent = excluded.agent`,
       )
       .run(
         x.id,

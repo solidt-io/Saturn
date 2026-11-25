@@ -14,6 +14,7 @@ import { readToken } from "../src/token.ts";
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
+const fake = join(import.meta.dirname, "fake-claude.mjs");
 let daemon: Daemon;
 let client: SaturnClient;
 let project: Project;
@@ -36,7 +37,6 @@ beforeAll(async () => {
   process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
   const p = paths();
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
-  const fake = join(import.meta.dirname, "fake-claude.mjs");
   writeFileSync(
     join(p.config, "config.toml"),
     `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[settle]\nrun = "head -c 33"\n`,
@@ -146,6 +146,25 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("finds an agent started inside a shell and opens its conversation as a chat", async () => {
+    const s = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
+    await client.call("pty.input", { id: s.id, data: `${fake}\n` });
+    let found = s;
+    for (let i = 0; i < 80 && !found.ref; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      found = (await client.call("sessions.list", {})).find((x) => x.id === s.id)!;
+    }
+    expect(found).toMatchObject({ view: "terminal", driver: "claude", ref: "00000000-0000-4000-8000-00000000c11", access: "ask" });
+
+    const chat = await client.call("sessions.view", { id: s.id, view: "chat" });
+    expect(chat).toMatchObject({ view: "chat", kind: "agent", agent: "claude" });
+    const items = (await client.call("chat.get", { id: s.id })).items;
+    expect(items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello from the cli", "hi there"]);
+
+    const r = await client.call("sessions.settle", { id: s.id, notes: "x" });
+    expect(readFileSync(r.path, "utf8")).toContain("> hello from the cli\n\nhi there");
   });
 
   it("gives terminal sessions of chat agents a known session id", async () => {

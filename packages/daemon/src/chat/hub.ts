@@ -1,6 +1,7 @@
 import type { ApprovalDecision, ChatApproval, ChatItem, ChatState, Session } from "@saturn/protocol";
 import { ClaudeDriver, claudeHistory, claudeResumeArgv, claudeTranscript } from "./claude.ts";
-import { CodexDriver, codexResumeArgv } from "./codex.ts";
+import { CodexDriver, codexHistory, codexResumeArgv } from "./codex.ts";
+import { codexRollout } from "./detect.ts";
 import type { Driver, DriverOpts } from "./driver.ts";
 import { ChatLog } from "./log.ts";
 
@@ -132,13 +133,15 @@ export class ChatHub {
     this.used.delete(sid);
   }
 
+  /** The conversation as text, from the loaded log or else from the agent's own files, so it works for terminal sessions too. */
   text(s: Session): string {
     const log = this.logs.get(s.id);
     if (log?.ready) return log.text();
-    const file = s.driver === "claude" && s.ref ? claudeTranscript(s.ref) : null;
+    if (!s.ref) return "";
+    const file = s.driver === "claude" ? claudeTranscript(s.ref) : s.driver === "codex" ? codexRollout(s.ref) : null;
     if (!file) return "";
     const tmp = new ChatLog(s.id, { reset() {}, item() {}, delta() {}, status() {} });
-    tmp.reset(claudeHistory(file, s.cwd));
+    tmp.reset(s.driver === "claude" ? claudeHistory(file, s.cwd) : codexHistory(file));
     return tmp.text();
   }
 

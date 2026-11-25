@@ -158,7 +158,7 @@ chat = "codex"            # or "claude"
 chat = false
 ```
 
-A Codex session started in the terminal has no thread id Saturn knows of, so it stays a terminal.
+Saturn also notices Claude Code or Codex running in any terminal, including one you typed into a plain shell, and which conversation it is on. Claude Code registers each running CLI in `~/.claude/sessions/<pid>.json`; Codex keeps no such registry, so Saturn takes the thread whose rollout in `~/.codex/sessions` was last written to from the CLI's folder since it started. The chat toggle appears once the agent has a conversation, and settling such a session uses the agent's own history instead of the screen.
 
 ## Wiki
 

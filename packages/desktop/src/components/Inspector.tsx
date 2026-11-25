@@ -186,7 +186,7 @@ export function Inspector(p: { session: Session }) {
           <dt>started</dt>
           <dd>{agoText(p.session.createdAt)}</dd>
         </dl>
-        <Show when={p.session.driver}>
+        <Show when={p.session.driver && p.session.ref}>
           <div class="seg" role="radiogroup" aria-label="Show as">
             <For each={["chat", "terminal"] as const}>
               {(v) => (

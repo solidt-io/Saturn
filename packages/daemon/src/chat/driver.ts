@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
+import { inheritedEnv } from "../env.ts";
 import type { Access, ApprovalDecision } from "@saturn/protocol";
 import type { ChatLog } from "./log.ts";
 
@@ -46,9 +47,7 @@ export function jsonProcess(
   onMessage: (m: Json) => void,
   onExit: (code: number | null, stderr: string) => void,
 ): ChildProcessWithoutNullStreams {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("CLAUDECODE") && k !== "CLAUDE_CODE_ENTRYPOINT") env[k] = v;
-  const p = spawn(o.bin, args, { cwd: o.cwd, env: { ...env, ...o.env }, stdio: ["pipe", "pipe", "pipe"] });
+  const p = spawn(o.bin, args, { cwd: o.cwd, env: { ...inheritedEnv(), ...o.env }, stdio: ["pipe", "pipe", "pipe"] });
   let stderr = "";
   p.stderr.on("data", (d: Buffer) => {
     stderr = (stderr + d.toString()).slice(-4000);

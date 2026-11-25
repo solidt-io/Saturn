@@ -2,6 +2,7 @@ import { spawn } from "node-pty";
 import type { IPty } from "node-pty";
 import { existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { inheritedEnv } from "./env.ts";
 
 const MAX_SCROLLBACK = 2_000_000;
 
@@ -76,11 +77,18 @@ export class PtyManager {
     return this.live.has(id);
   }
 
+  ids(): string[] {
+    return [...this.live.keys()];
+  }
+
+  pid(id: string): number | null {
+    return this.live.get(id)?.pty.pid ?? null;
+  }
+
   spawn(o: SpawnOpts): void {
     if (this.live.has(o.id)) throw new Error(`session ${o.id} is already running`);
     const [file, ...args] = o.argv;
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
+    const env = inheritedEnv();
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "saturn" }, o.env ?? {});
     const pty = spawn(file, args, { name: "xterm-256color", cols: o.cols ?? 120, rows: o.rows ?? 32, cwd: o.cwd, env });
     const prev = this.dead.get(o.id) ?? this.loadSaved(o.id);

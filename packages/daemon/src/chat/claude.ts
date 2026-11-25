@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, relative } from "node:path";
 import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
+import { claudeHome } from "./detect.ts";
 import { ItemBuffer } from "./log.ts";
 import type { Items } from "./log.ts";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
 import type { Driver, DriverHooks, DriverOpts, Json } from "./driver.ts";
 
 function projectsDir(): string {
-  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+  return join(claudeHome(), "projects");
 }
 
 /** Claude Code keeps one JSONL transcript per session under a folder named after the cwd; the session id is unique, so search for it. */

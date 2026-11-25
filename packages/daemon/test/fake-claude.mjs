@@ -1,17 +1,31 @@
 #!/usr/bin/env node
 // Speaks enough of Claude Code's stream-json protocol for the chat tests, and writes a transcript like the real CLI.
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
 const flag = (f) => (args.includes(f) ? args[args.indexOf(f) + 1] : null);
-const id = flag("--session-id") ?? flag("--resume");
+const home = process.env.CLAUDE_CONFIG_DIR;
+const id = flag("--session-id") ?? flag("--resume") ?? "00000000-0000-4000-8000-00000000c11";
 if (!args.includes("--input-format")) {
+  // Registers like the real CLI, and a session started without an id gets a short conversation, as if typed in a shell.
+  const stat = readFileSync("/proc/self/stat", "utf8");
+  const ticks = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  mkdirSync(join(home, "sessions"), { recursive: true });
+  writeFileSync(join(home, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: id, procStart: ticks }));
+  if (!flag("--session-id") && !flag("--resume")) {
+    mkdirSync(join(home, "projects", "fake"), { recursive: true });
+    const lines = [
+      { type: "user", uuid: "cu1", message: { role: "user", content: "hello from the cli" } },
+      { type: "assistant", uuid: "ca1", message: { id: "cm1", role: "assistant", content: [{ type: "text", text: "hi there" }] } },
+    ];
+    writeFileSync(join(home, "projects", "fake", `${id}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  }
   console.log(`fake cli on ${id} resumed=${args.includes("--resume")}`);
   setInterval(() => {}, 1000);
 } else {
-  const dir = join(process.env.CLAUDE_CONFIG_DIR, "projects", "fake");
+  const dir = join(home, "projects", "fake");
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${id}.jsonl`);
   const out = (m) => process.stdout.write(JSON.stringify(m) + "\n");

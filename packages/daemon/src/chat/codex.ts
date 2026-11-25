@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { WebSocket } from "ws";
 import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
@@ -95,6 +96,27 @@ export function codexItem(raw: unknown, cwd: string): ChatItem | null {
       return { kind: "notice", id, text: "Context compacted", tone: "info" };
   }
   return null;
+}
+
+/** The messages of a thread from its rollout file, without asking Codex. The rollout's tool items differ from the app-server's, so only messages are read. */
+export function codexHistory(file: string): ChatItem[] {
+  const out: ChatItem[] = [];
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes('"item_completed"')) continue;
+    let it: Json;
+    try {
+      it = obj(obj(obj(JSON.parse(line)).payload).item);
+    } catch {
+      continue;
+    }
+    const text = (Array.isArray(it.content) ? it.content : [])
+      .map((c) => str(obj(c).text))
+      .filter(Boolean)
+      .join("\n");
+    if (it.type === "UserMessage") out.push({ kind: "user", id: str(it.id), text });
+    else if (it.type === "AgentMessage") out.push({ kind: "assistant", id: str(it.id), text });
+  }
+  return out;
 }
 
 export function codexResumeArgv(bin: string, ref: string, model: string | null, full: boolean): string[] {

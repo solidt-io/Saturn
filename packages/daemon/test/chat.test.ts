@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ClaudeReader, claudeHistory, toolSummary } from "../src/chat/claude.ts";
-import { codexItem, innerCommand } from "../src/chat/codex.ts";
+import { codexHistory, codexItem, innerCommand } from "../src/chat/codex.ts";
+import { claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
 import { ItemBuffer } from "../src/chat/log.ts";
+import { inheritedEnv } from "../src/env.ts";
 import { parseConfig } from "../src/config.ts";
 
 const ev = (event: object) => ({ type: "stream_event", event, parent_tool_use_id: null });
@@ -98,5 +100,77 @@ describe("chat config", () => {
     expect(c.agents.find((a) => a.name === "claude")?.chat).toBeUndefined();
     expect(c.agents.find((a) => a.name === "codex")?.chat).toBe("codex");
     expect(c.agents.find((a) => a.name === "mine")?.chat).toBe("codex");
+  });
+});
+
+describe("finding agents in a terminal", () => {
+  it("parses /proc stat lines whose name has spaces and parentheses", () => {
+    const line = "42 (we (ird) name) S 7 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
+    expect(parseStat(42, line)).toEqual({ pid: 42, ppid: 7, comm: "we (ird) name", ticks: 98765 });
+  });
+
+  it("walks a process tree newest first", () => {
+    const all = new Map(
+      [
+        { pid: 1, ppid: 0, comm: "init", ticks: 1 },
+        { pid: 10, ppid: 1, comm: "zsh", ticks: 10 },
+        { pid: 11, ppid: 10, comm: "claude", ticks: 20 },
+        { pid: 12, ppid: 10, comm: "codex", ticks: 30 },
+        { pid: 13, ppid: 1, comm: "other", ticks: 40 },
+      ].map((p) => [p.pid, p] as const),
+    );
+    expect(descendants(all, 10).map((p) => p.pid)).toEqual([12, 11, 10]);
+    expect(descendants(all, 99)).toEqual([]);
+  });
+
+  it("reads Claude's session registry and ignores a reused pid", () => {
+    const home = mkdtempSync(join(tmpdir(), "saturn-claude-"));
+    mkdirSync(join(home, "sessions"));
+    writeFileSync(join(home, "sessions", "77.json"), JSON.stringify({ pid: 77, sessionId: "s-1", procStart: "500" }));
+    expect(claudeSessionOf({ pid: 77, ppid: 1, comm: "claude", ticks: 500 }, home)).toBe("s-1");
+    expect(claudeSessionOf({ pid: 77, ppid: 1, comm: "claude", ticks: 501 }, home)).toBeNull();
+    expect(claudeSessionOf({ pid: 78, ppid: 1, comm: "claude", ticks: 500 }, home)).toBeNull();
+  });
+
+  it("finds a Codex thread by folder and time, and reads its messages", () => {
+    const home = mkdtempSync(join(tmpdir(), "saturn-codex-"));
+    const day = join(home, "sessions", "2026", "11", "25");
+    mkdirSync(day, { recursive: true });
+    const id = "01a2125f-0ee5-7e82-bf7d-a2baeed4a54b";
+    const meta = (tid: string, cwd: string) => JSON.stringify({ type: "session_meta", payload: { id: tid, cwd, base_instructions: { text: "x".repeat(100_000) } } });
+    const done = (item: object) => JSON.stringify({ type: "event_msg", payload: { type: "item_completed", item } });
+    const file = join(day, `rollout-2026-11-25T12-02-29-${id}.jsonl`);
+    writeFileSync(
+      file,
+      [
+        meta(id, "/repo"),
+        done({ type: "UserMessage", id: "u1", content: [{ type: "text", text: "go" }] }),
+        done({ type: "Reasoning", id: "r1" }),
+        done({ type: "AgentMessage", id: "a1", content: [{ type: "Text", text: "done" }] }),
+      ].join("\n") + "\n",
+    );
+    writeFileSync(join(day, "rollout-2026-11-25T12-03-00-other.jsonl"), meta("other", "/elsewhere") + "\n");
+    expect(codexThreadOf("/repo", 0, home)).toBe(id);
+    expect(codexThreadOf("/repo", Date.now() + 60_000, home)).toBeNull();
+    expect(codexThreadOf("/nope", 0, home)).toBeNull();
+    expect(codexRollout(id, home)).toBe(file);
+    expect(codexHistory(file)).toEqual([
+      { kind: "user", id: "u1", text: "go" },
+      { kind: "assistant", id: "a1", text: "done" },
+    ]);
+  });
+});
+
+describe("inherited environment", () => {
+  it("drops what marks a process as a child of an agent session and keeps settings", () => {
+    const keep = { ...process.env };
+    Object.assign(process.env, { CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "x", CLAUDE_CODE_CHILD_SESSION: "1", CLAUDE_PID: "9", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: "/c" });
+    try {
+      const env = inheritedEnv();
+      for (const k of ["CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID"]) expect(env[k]).toBeUndefined();
+      expect(env).toMatchObject({ CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: "/c" });
+    } finally {
+      process.env = keep;
+    }
   });
 });

@@ -279,8 +279,8 @@ export async function loadChat(id: string): Promise<void> {
 
 export async function switchView(id: string, view?: SessionView): Promise<void> {
   const s = st.sessions[id];
-  if (!s || !s.driver) {
-    toast("Only Claude and Codex sessions can switch between chat and terminal", "error");
+  if (!s || !s.driver || !s.ref) {
+    toast("Switching to chat needs a Claude Code or Codex conversation running in this terminal", "error");
     return;
   }
   const next = view ?? (s.view === "chat" ? "terminal" : "chat");
