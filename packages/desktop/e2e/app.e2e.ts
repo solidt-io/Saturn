@@ -170,12 +170,41 @@ describe("Saturn desktop", () => {
     expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
   });
 
+  it("sends an image in the chat and shows it in the conversation", async () => {
+    const box = page.locator(".chat:not(.hidden) .chat-input");
+    const big = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [3000, 1500];
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#e0a458";
+      g.fillRect(0, 0, c.width, c.height);
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    await box.locator('input[type="file"]').setInputFiles([{ name: "shot.png", mimeType: "image/png", buffer: Buffer.from(big, "base64") }]);
+    const pending = box.locator(".img-thumb img");
+    await eventually("the preview", () => pending.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0));
+    await box.locator("textarea").fill("what is this");
+    await box.locator("textarea").press("Enter");
+    await page.locator(".chat-assistant", { hasText: /echo: what is this \[image\/png \d+b\]/ }).waitFor();
+    expect(await box.locator(".img-thumb").count()).toBe(0);
+    const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
+    await eventually("the image to load", () => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0));
+    // Scaled to 2000px on the long side before it was sent.
+    expect(await shown.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight])).toEqual([2000, 1000]);
+    await shown.click();
+    await page.getByRole("dialog", { name: "Image" }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Image" }).waitFor({ state: "hidden" });
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();
     await page.locator(".conn-open").waitFor();
     await eventually("restored tabs", async () => (await page.locator(".tab-title").allTextContents()).join("|") === before.join("|"));
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
+    const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
+    await eventually("the image after the reload", () => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 2000));
   });
 
   it("reconnects when saturnd restarts", async () => {

@@ -1,7 +1,9 @@
 import { TASK_STARTED } from "@saturn/protocol";
 import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
-import type { Driver, DriverHooks, DriverOpts, Json } from "./driver.ts";
+import { userItem } from "./driver.ts";
+import type { Driver, DriverHooks, DriverOpts, Json, Prompt } from "./driver.ts";
+import type { ImageStore } from "../images.ts";
 import { ChatLog } from "./log.ts";
 
 const VERSION = "0.1.0";
@@ -113,8 +115,11 @@ export class AcpDriver implements Driver {
   private pending = new Map<number, Pending>();
   private requests = new Map<string, { rpc: number | string; options: Json[] }>();
   private session = "";
-  private queue: string[] = [];
+  private queue: Prompt[] = [];
   private prompting = false;
+  private images: ImageStore;
+  /** From the agent's promptCapabilities; ACP agents only take text unless they say otherwise. */
+  private takesImages = false;
   /** Where updates go: a scratch log while a session is replayed, so the chat is swapped in whole. */
   private target: ChatLog;
   private open: { kind: "user" | "assistant" | "reasoning"; id: string } | null = null;
@@ -130,6 +135,7 @@ export class AcpDriver implements Driver {
     this.hooks = hooks;
     this.target = hooks.log;
     this.cwd = o.cwd;
+    this.images = o.images;
     this.name = o.label ?? o.bin;
     this.full = o.access === "full";
     this.done = new Promise((r) => (this.finish = r));
@@ -144,6 +150,7 @@ export class AcpDriver implements Driver {
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: "saturn", title: "Saturn", version: VERSION },
     });
+    this.takesImages = obj(obj(init.agentCapabilities).promptCapabilities).image === true;
     const methods = (Array.isArray(init.authMethods) ? init.authMethods : []).map((m) => str(obj(m).id)).filter(Boolean);
     const mcpServers = o.mcp ? [{ name: o.mcp.name, command: o.mcp.command, args: o.mcp.args, env: Object.entries(o.mcp.env).map(([name, value]) => ({ name, value })) }] : [];
     const base = { cwd: o.cwd, mcpServers };
@@ -228,6 +235,16 @@ export class AcpDriver implements Driver {
   }
 
   private chunk(kind: "user" | "assistant" | "reasoning", content: unknown): void {
+    const b = obj(content);
+    if (kind === "user" && b.type === "image") {
+      const img = this.images.inline(str(b.mimeType), str(b.data));
+      if (!img) return;
+      const cur = this.open?.kind === "user" ? this.target.get(this.open.id) : undefined;
+      const id = cur?.kind === "user" ? cur.id : `acp-user-${Date.now()}-${this.seq++}`;
+      this.target.upsert(cur?.kind === "user" ? { ...cur, images: [...(cur.images ?? []), img] } : { kind: "user", id, text: "", images: [img] });
+      this.open = { kind, id };
+      return;
+    }
     const text = blockText(content);
     if (!text) return;
     if (this.open?.kind === kind && this.target.get(this.open.id)) {
@@ -304,12 +321,19 @@ export class AcpDriver implements Driver {
   /** One prompt runs at a time; messages sent meanwhile wait their turn. */
   private drain(): void {
     if (this.prompting || !this.session || !this.queue.length) return;
-    const text = this.queue.shift()!;
+    const p = this.queue.shift()!;
+    if (p.images.length && !this.takesImages) {
+      this.hooks.log.notice(`${this.name} does not take images, so that message was not sent. Send it again without the image.`);
+      if (this.queue.length) this.drain();
+      else this.hooks.log.setBusy(false);
+      return;
+    }
+    const prompt = [...(p.text ? [{ type: "text", text: p.text }] : []), ...p.images.map((i) => ({ type: "image", mimeType: i.mediaType, data: this.images.read(i.id).data }))];
     this.prompting = true;
     this.open = null;
     this.planId = null;
     this.hooks.log.setBusy(true);
-    this.call("session/prompt", { sessionId: this.session, prompt: [{ type: "text", text }] })
+    this.call("session/prompt", { sessionId: this.session, prompt })
       .then((r) => {
         if (r.stopReason === "refusal") this.hooks.log.notice(`${this.name} refused to go on.`);
         else if (r.stopReason === "max_tokens" || r.stopReason === "max_turn_requests") this.hooks.log.notice(`${this.name} stopped: ${str(r.stopReason).replaceAll("_", " ")}.`, "info");
@@ -326,12 +350,12 @@ export class AcpDriver implements Driver {
       });
   }
 
-  send(text: string): void {
-    const item: ChatItem = { kind: "user", id: `local-${Date.now()}-${this.seq++}`, text };
+  send(p: Prompt): void {
+    const item = userItem(`local-${Date.now()}-${this.seq++}`, p);
     this.hooks.log.upsert(item);
     if (!this.session) this.early.push(item);
     this.hooks.log.setBusy(true);
-    this.queue.push(text);
+    this.queue.push(p);
     this.drain();
   }
 

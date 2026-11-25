@@ -147,6 +147,8 @@ Claude Code, Codex and the ACP agents below start as a chat by default: messages
 
 The chat speaks the agents' structured protocols, not their screens. Claude runs as `claude -p --input-format stream-json --output-format stream-json` and the history is read from `~/.claude/projects/*/<id>.jsonl` (or `$CLAUDE_CONFIG_DIR`). Codex runs its threads in a shared app-server daemon that the CLI also uses, so Saturn connects to that (`codex app-server daemon start` prints its socket) rather than starting its own, which could not resume a thread the CLI had written to. An agent process is stopped after 15 idle minutes and started again on the next message.
 
+Images go in a chat by pasting, dropping or the paperclip next to the input, and in **New session** when it opens as a chat. Saturn scales them to 2000 px on the long side before they leave the window (a GIF is sent as is), takes PNG, JPEG, GIF and WebP up to 5 MB and ten per message, and keeps them in `<data>/images` by content hash, so the chat shows them again after a restart. Claude gets them as base64 blocks, Codex as local files, and an ACP agent only if it says it takes images; otherwise the message is held back with a notice. A CLI in a terminal takes its prompt as text, so the terminal view has no images.
+
 A custom agent that is a wrapper around one of them can chat too, and a built-in one can be kept terminal-only:
 
 ```toml

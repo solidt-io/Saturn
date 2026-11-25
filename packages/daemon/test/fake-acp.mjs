@@ -35,7 +35,7 @@ if (!args.includes("--acp")) {
     const p = m.params ?? {};
     switch (m.method) {
       case "initialize":
-        return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true }, authMethods: [{ id: "cached", name: "Cached login" }] } });
+        return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: args.includes("--images") } }, authMethods: [{ id: "cached", name: "Cached login" }] } });
       case "authenticate":
         authed = p.methodId === "cached";
         return out({ id: m.id, result: {} });
@@ -66,10 +66,13 @@ if (!args.includes("--acp")) {
       }
       case "session/prompt": {
         const s = { ...load(p.sessionId), live: true };
-        const text = p.prompt.map((b) => b.text).join("");
+        const text = p.prompt.filter((b) => b.type === "text").map((b) => b.text).join("");
+        const images = p.prompt.filter((b) => b.type === "image");
         s.history.push({ sessionUpdate: "user_message_chunk", content: { type: "text", text } });
+        for (const b of images) s.history.push({ sessionUpdate: "user_message_chunk", content: b });
         update(s, { sessionUpdate: "user_message_chunk", content: { type: "text", text } });
-        if (text.includes("tool")) {
+        if (images.length) say(s, `echo: ${text} [${images.map((b) => `${b.mimeType} ${Buffer.from(b.data, "base64").length}b`).join(", ")}]`);
+        else if (text.includes("tool")) {
           update(s, { sessionUpdate: "tool_call", toolCallId: "t1", title: "touch x", kind: "execute", status: "pending", rawInput: { command: "touch x" } });
           const rpc = next++;
           const answer = new Promise((r) => waiting.set(rpc, r));

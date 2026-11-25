@@ -2,8 +2,9 @@ import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import { inheritedEnv } from "../env.ts";
-import type { Access, ApprovalDecision } from "@saturn/protocol";
+import type { Access, ApprovalDecision, ChatItem } from "@saturn/protocol";
 import type { ChatLog } from "./log.ts";
+import type { ImageStore, StoredImage } from "../images.ts";
 
 export interface McpServer {
   name: string;
@@ -26,6 +27,18 @@ export interface DriverOpts {
   env: Record<string, string>;
   /** An MCP server the agent gets for this session only, with its tools allowed without asking. */
   mcp?: McpServer | null;
+  /** Where images in messages are kept, both those sent and those found in the agent's history. */
+  images: ImageStore;
+}
+
+export interface Prompt {
+  text: string;
+  images: StoredImage[];
+}
+
+/** The chat item for a message as sent, before the agent confirms it. */
+export function userItem(id: string, p: Prompt): ChatItem {
+  return p.images.length ? { kind: "user", id, text: p.text, images: p.images.map((i) => i.id) } : { kind: "user", id, text: p.text };
 }
 
 export interface DriverHooks {
@@ -41,7 +54,7 @@ export interface Driver {
   ready: Promise<void>;
   /** Resolves when the process has exited. */
   done: Promise<void>;
-  send(text: string): void;
+  send(p: Prompt): void;
   interrupt(): void;
   approve(id: string, decision: ApprovalDecision): void;
   stop(): void;

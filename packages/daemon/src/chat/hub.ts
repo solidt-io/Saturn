@@ -4,7 +4,8 @@ import { ClaudeDriver, claudeHistory, claudeResumeArgv, claudeTranscript } from 
 import { CodexDriver, codexHistory, codexResumeArgv } from "./codex.ts";
 import { codexRollout } from "./detect.ts";
 import { fillTemplate } from "../argv.ts";
-import type { Driver, DriverOpts } from "./driver.ts";
+import type { Driver, DriverOpts, Prompt } from "./driver.ts";
+import type { ImageStore } from "../images.ts";
 import { ChatLog } from "./log.ts";
 
 const IDLE_STOP = 15 * 60_000;
@@ -17,7 +18,8 @@ export interface HubHost {
   /** The agent assigned its own session id. */
   ref(sessionId: string, ref: string): void;
   /** How to start the agent for a session: binary, env and so on. */
-  opts(s: Session): Omit<DriverOpts, "ref">;
+  opts(s: Session): Omit<DriverOpts, "ref" | "images">;
+  images: ImageStore;
 }
 
 /** The CLI command that opens a session's conversation; ACP agents need a resume template from their config. */
@@ -63,7 +65,7 @@ export class ChatHub {
     if (cur?.alive()) return cur;
     if (!s.driver) throw new Error("this agent has no chat view");
     const log = this.log(s.id);
-    const opts: DriverOpts = { ...this.host.opts(s), ref: s.ref };
+    const opts: DriverOpts = { ...this.host.opts(s), images: this.host.images, ref: s.ref };
     const hooks = {
       log,
       ref: (id: string) => this.host.ref(s.id, id),
@@ -91,7 +93,7 @@ export class ChatHub {
       if ((s.driver === "codex" || s.driver === "acp") && s.ref) this.start(s);
       else {
         const file = s.driver === "claude" && s.ref ? claudeTranscript(s.ref) : null;
-        log.reset(file ? claudeHistory(file, s.cwd) : []);
+        log.reset(file ? claudeHistory(file, s.cwd, this.host.images) : []);
       }
     }
     return log.state();
@@ -102,10 +104,10 @@ export class ChatHub {
     this.log(s.id).notice(text, tone);
   }
 
-  send(s: Session, text: string): void {
+  send(s: Session, p: Prompt | string): void {
     const driver = this.start(s);
     this.used.set(s.id, Date.now());
-    driver.send(text);
+    driver.send(typeof p === "string" ? { text: p, images: [] } : p);
   }
 
   approve(sid: string, approval: string, decision: ApprovalDecision): void {
@@ -145,7 +147,7 @@ export class ChatHub {
     const file = s.driver === "claude" ? claudeTranscript(s.ref) : s.driver === "codex" ? codexRollout(s.ref) : null;
     if (!file) return "";
     const tmp = new ChatLog(s.id, { reset() {}, item() {}, delta() {}, status() {} });
-    tmp.reset(s.driver === "claude" ? claudeHistory(file, s.cwd) : codexHistory(file));
+    tmp.reset(s.driver === "claude" ? claudeHistory(file, s.cwd, this.host.images) : codexHistory(file));
     return tmp.text();
   }
 

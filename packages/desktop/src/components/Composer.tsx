@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { Access, Attachment, SessionView } from "@saturn/protocol";
-import { activeSession, attempt, call, currentProject, openSession, setSt, st } from "../state.ts";
+import { activeSession, attempt, call, currentProject, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
+import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 
 const LAST_KEY = "saturn.composer";
 
@@ -28,6 +29,13 @@ export function Composer() {
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
   const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
   const [access, setAccess] = createSignal<Access>(last?.access ?? "ask");
+  const images = usePending();
+  let picker!: HTMLInputElement;
+  const addImages = (files: File[]) => {
+    if (!files.length) return;
+    if (asChat()) void images.add(files);
+    else toast("Images go with the chat view; a CLI in a terminal takes its prompt as text", "error");
+  };
   const [preview, setPreview] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [attachFails, setAttachFails] = createSignal(false);
@@ -95,7 +103,8 @@ export function Composer() {
   onCleanup(() => setSt("seed", null));
 
   const start = async () => {
-    if (busy() || !prompt().trim() || !projectId()) return;
+    const imgs = asChat() ? images.uploads() : [];
+    if (busy() || (!prompt().trim() && !imgs.length) || !projectId()) return;
     setBusy(true);
     const s = await attempt(
       call("compose.start", {
@@ -105,6 +114,7 @@ export function Composer() {
         model: model(),
         prompt: prompt(),
         attachments: attachments(),
+        ...(imgs.length ? { images: imgs } : {}),
         view: asChat() ? "chat" : "terminal",
         access: agentDef()?.chat ? access() : undefined,
       }),
@@ -248,8 +258,41 @@ export function Composer() {
               }
             }}
             placeholder="What should the agent do?"
+            onPaste={(e) => {
+              const files = imageFiles(e.clipboardData?.files);
+              if (!files.length) return;
+              e.preventDefault();
+              addImages(files);
+            }}
+            onDragOver={(e) => e.dataTransfer?.types.includes("Files") && e.preventDefault()}
+            onDrop={(e) => {
+              const files = imageFiles(e.dataTransfer?.files);
+              if (!files.length) return;
+              e.preventDefault();
+              addImages(files);
+            }}
           />
         </label>
+        <Show when={asChat()}>
+          <div class="composer-images">
+            <PendingStrip images={images} />
+            <button class="linkish small" onClick={() => picker.click()}>
+              Attach images
+            </button>
+            <span class="small muted">or paste or drop them in the prompt</span>
+            <input
+              ref={picker}
+              type="file"
+              accept={IMAGE_ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                addImages(imageFiles(e.currentTarget.files));
+                e.currentTarget.value = "";
+              }}
+            />
+          </div>
+        </Show>
 
         <Show when={extra().length || lastFailed()}>
           <div class="chips">
@@ -278,7 +321,7 @@ export function Composer() {
           <button class="btn" onClick={() => setSt("composer", false)}>
             Cancel
           </button>
-          <button class="btn primary" disabled={busy() || !prompt().trim() || !projectId()} onClick={() => void start()}>
+          <button class="btn primary" disabled={busy() || (!prompt().trim() && !(asChat() && images.list().length)) || !projectId()} onClick={() => void start()}>
             Start <kbd>Ctrl ↵</kbd>
           </button>
         </div>

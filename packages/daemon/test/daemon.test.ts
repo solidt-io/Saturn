@@ -20,6 +20,7 @@ const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
 const fake = join(import.meta.dirname, "fake-claude.mjs");
 const fakeAcp = join(import.meta.dirname, "fake-acp.mjs");
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 let daemon: Daemon;
 let client: SaturnClient;
 let project: Project;
@@ -44,7 +45,7 @@ beforeAll(async () => {
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
   writeFileSync(
     join(p.config, "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[settle]\nrun = "head -c 33"\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n`,
   );
 
   mkdirSync(join(repo, "src"), { recursive: true });
@@ -191,6 +192,56 @@ describe("saturnd", () => {
     await client.call("chat.send", { id: s.id, text: "again" });
     await fourth;
     expect((await texts()).at(-1)).toBe("echo: again (m2)");
+  });
+
+  it("sends images to chat agents and keeps them in the history", async () => {
+    const png = { mediaType: "image/png", data: PNG };
+    const bytes = Buffer.from(PNG, "base64").length;
+    const done = (sid: string) => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const users = async (sid: string) => (await client.call("chat.get", { id: sid })).items.filter((i) => i.kind === "user");
+
+    await expect(client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "x", images: [png], view: "terminal" })).rejects.toThrow(/chat view/);
+    await expect(client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "x", images: [{ mediaType: "text/plain", data: "eA==" }], view: "chat" })).rejects.toThrow(/PNG/);
+
+    let sid = "";
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "look", images: [png], view: "chat" });
+    sid = s.id;
+    await done(sid);
+    let chat = await client.call("chat.get", { id: sid });
+    expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: `echo: look [image/png ${bytes}b]` });
+    const [id] = (await users(sid))[0].images!;
+    expect(await client.call("images.get", { id })).toEqual(png);
+    await expect(client.call("images.get", { id: "../saturn.db" })).rejects.toThrow(/gone/);
+
+    const next = done(sid);
+    await client.call("chat.send", { id: sid, text: "", images: [png, png] });
+    await next;
+    expect((await client.call("chat.get", { id: sid })).items.at(-1)).toMatchObject({ text: `echo:  [image/png ${bytes}b, image/png ${bytes}b]` });
+    await expect(client.call("chat.send", { id: sid, text: "", images: [] })).rejects.toThrow(/write a message/);
+
+    // Read back from Claude's transcript, where the images are inline base64.
+    await client.call("sessions.view", { id: sid, view: "terminal" });
+    await client.call("sessions.view", { id: sid, view: "chat" });
+    expect((await users(sid)).map((u) => [u.text, u.images])).toEqual([
+      ["look", [id]],
+      ["", [id, id]],
+    ]);
+
+    const acp = await client.call("compose.start", { projectId: project.id, agent: "acpimg", model: "", prompt: "see", images: [png], view: "chat" });
+    await done(acp.id);
+    expect((await client.call("chat.get", { id: acp.id })).items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["see", `echo: see [image/png ${bytes}b]`]);
+    await client.call("sessions.view", { id: acp.id, view: "terminal" });
+    await client.call("sessions.view", { id: acp.id, view: "chat" });
+    let replayed: Awaited<ReturnType<typeof users>> = [];
+    for (let i = 0; i < 40 && !replayed.length; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      replayed = await users(acp.id);
+    }
+    expect(replayed.map((u) => [u.text, u.images])).toEqual([["see", [id]]]);
+
+    const plain = await client.call("compose.start", { projectId: project.id, agent: "acpfake", model: "m1", prompt: "see", images: [png], view: "chat" });
+    await done(plain.id);
+    expect((await client.call("chat.get", { id: plain.id })).items.at(-1)).toMatchObject({ kind: "notice", text: expect.stringContaining("does not take images") });
   });
 
   it("lets a chat hand tasks to other agents over MCP", async () => {

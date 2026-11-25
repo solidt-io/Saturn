@@ -4,8 +4,10 @@ import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol"
 import { attempt, call, canSwitch, loadChat, openSession, st, switchView } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
+import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
+type User = Extract<ChatItem, { kind: "user" }>;
 
 const txt = (it: ChatItem): string => ("text" in it ? it.text : "");
 const tone = (it: ChatItem): string => (it.kind === "notice" ? it.tone : "");
@@ -124,8 +126,11 @@ function TaskCard(p: { id: string }) {
 export function Chat(p: { id: string; visible: boolean }) {
   let list!: HTMLDivElement;
   let ta!: HTMLTextAreaElement;
+  let picker!: HTMLInputElement;
   const [text, setText] = createSignal("");
   const [sending, setSending] = createSignal(false);
+  const [dragging, setDragging] = createSignal(false);
+  const images = usePending();
   let stick = true;
 
   const chat = () => st.chats[p.id];
@@ -162,11 +167,13 @@ export function Chat(p: { id: string; visible: boolean }) {
 
   const send = async () => {
     const t = text().trim();
-    if (!t || sending() || chat()?.busy) return;
+    const imgs = images.uploads();
+    if ((!t && !imgs.length) || sending() || chat()?.busy) return;
     setSending(true);
-    const ok = await attempt(call("chat.send", { id: p.id, text: t }));
+    const ok = await attempt(call("chat.send", { id: p.id, text: t, ...(imgs.length ? { images: imgs } : {}) }));
     setSending(false);
     if (ok === undefined) return;
+    images.clear();
     setText("");
     resize();
     stick = true;
@@ -186,7 +193,22 @@ export function Chat(p: { id: string; visible: boolean }) {
   };
 
   return (
-    <div class="chat" classList={{ hidden: !p.visible }}>
+    <div
+      class="chat"
+      classList={{ hidden: !p.visible, dragging: dragging() }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer?.types.includes("Files")) return;
+        e.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        void images.add(imageFiles(e.dataTransfer?.files));
+        ta.focus();
+      }}
+    >
       <div class="chat-list" ref={list}>
         <div class="chat-inner">
           <Show when={chat()?.ready} fallback={<div class="chat-empty muted">Loading the conversation…</div>}>
@@ -199,7 +221,14 @@ export function Chat(p: { id: string; visible: boolean }) {
               {(it) => (
                 <Switch>
                   <Match when={it.kind === "user"}>
-                    <div class="chat-user">{txt(it)}</div>
+                    <div class="chat-user">
+                      <Show when={(it as User).images?.length}>
+                        <MessageImages ids={(it as User).images!} />
+                      </Show>
+                      <Show when={txt(it)}>
+                        <div>{txt(it)}</div>
+                      </Show>
+                    </div>
                   </Match>
                   <Match when={it.kind === "assistant"}>
                     <div class="chat-assistant">
@@ -230,6 +259,28 @@ export function Chat(p: { id: string; visible: boolean }) {
       </div>
       <div class="chat-input">
         <div class="chat-box">
+          <PendingStrip images={images} />
+        </div>
+        <div class="chat-box">
+          <button class="btn icon-only" onClick={() => picker.click()} title="Attach images (or paste or drop them)" aria-label="Attach images">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <circle cx="9" cy="10" r="1.8" />
+              <path d="m21 16-5.5-5.5L5 20" />
+            </svg>
+          </button>
+          <input
+            ref={picker}
+            type="file"
+            accept={IMAGE_ACCEPT}
+            multiple
+            hidden
+            onChange={(e) => {
+              void images.add(imageFiles(e.currentTarget.files));
+              e.currentTarget.value = "";
+              ta.focus();
+            }}
+          />
           <textarea
             ref={ta}
             rows={1}
@@ -238,6 +289,12 @@ export function Chat(p: { id: string; visible: boolean }) {
             onInput={(e) => {
               setText(e.currentTarget.value);
               resize();
+            }}
+            onPaste={(e) => {
+              const files = imageFiles(e.clipboardData?.files);
+              if (!files.length) return;
+              e.preventDefault();
+              void images.add(files);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -249,7 +306,7 @@ export function Chat(p: { id: string; visible: boolean }) {
           <Show
             when={chat()?.busy}
             fallback={
-              <button class="btn primary" disabled={!text().trim() || sending()} onClick={() => void send()}>
+              <button class="btn primary" disabled={(!text().trim() && !images.list().length) || sending()} onClick={() => void send()}>
                 Send
               </button>
             }

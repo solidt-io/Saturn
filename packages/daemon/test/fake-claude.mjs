@@ -45,9 +45,14 @@ if (!args.includes("--input-format")) {
   createInterface({ input: process.stdin }).on("line", (line) => {
     const m = JSON.parse(line);
     if (m.type === "user") {
-      const text = m.message.content;
-      log({ type: "user", uuid: `u${n}`, message: { role: "user", content: text } });
-      if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
+      const content = m.message.content;
+      const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
+      const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      // Reports what arrived, so a test sees the image made it through whole.
+      const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
+      log({ type: "user", uuid: `u${n}`, message: { role: "user", content } });
+      if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
+      else if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
       else reply(`echo: ${text}`);
     } else if (m.type === "control_response") {
       reply(m.response.response.behavior === "allow" ? "ran it" : "declined");

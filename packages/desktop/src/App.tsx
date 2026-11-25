@@ -17,6 +17,7 @@ import { ForgeView } from "./components/ForgeView.tsx";
 import { ServicesView } from "./components/ServicesView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { KeysHelp } from "./components/KeysHelp.tsx";
+import { Lightbox } from "./components/Images.tsx";
 
 function Logo() {
   return (
@@ -181,6 +182,7 @@ export function App() {
       <Show when={st.settle}>
         <SettleModal id={st.settle!} />
       </Show>
+      <Lightbox />
       <Show when={st.toast}>
         <div class={`toast toast-${st.toast!.kind}`} role="status">
           {st.toast!.text}

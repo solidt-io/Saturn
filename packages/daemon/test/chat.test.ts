@@ -9,6 +9,7 @@ import { ClaudeReader, claudeHistory, toolSummary } from "../src/chat/claude.ts"
 import { codexHistory, codexItem, innerCommand } from "../src/chat/codex.ts";
 import { claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
 import { ItemBuffer } from "../src/chat/log.ts";
+import { ImageStore } from "../src/images.ts";
 import { inheritedEnv } from "../src/env.ts";
 import { parseConfig } from "../src/config.ts";
 
@@ -201,5 +202,48 @@ describe("inherited environment", () => {
     } finally {
       process.env = keep;
     }
+  });
+});
+
+describe("images", () => {
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  const store = () => new ImageStore(join(mkdtempSync(join(tmpdir(), "saturn-img-")), "images"));
+
+  it("stores one file per content and only hands out its own ids", () => {
+    const s = store();
+    const a = s.put("image/png", PNG);
+    expect(s.put("image/png", PNG)).toEqual(a);
+    expect(a.id).toMatch(/^[0-9a-f]{32}\.png$/);
+    expect(s.read(a.id)).toEqual({ mediaType: "image/png", data: PNG.toString("base64") });
+    for (const bad of ["../x.png", `${a.id}/..`, a.id.replace(".png", ".svg")]) expect(s.get(bad)).toBeNull();
+    expect(() => s.put("image/svg+xml", PNG)).toThrow(/PNG, JPEG/);
+    expect(() => s.put("image/png", new Uint8Array(5 * 1024 * 1024 + 1))).toThrow(/5 MB/);
+  });
+
+  it("takes images from data URLs and from files an agent points at", () => {
+    const s = store();
+    const id = s.inline("", `data:image/png;base64,${PNG.toString("base64")}`)!;
+    expect(s.get(id)?.mediaType).toBe("image/png");
+    expect(s.file(join(s.dir, id))).toBe(id);
+    const outside = join(mkdtempSync(join(tmpdir(), "saturn-img-")), "shot.PNG");
+    writeFileSync(outside, PNG);
+    expect(s.file(outside)).toBe(id);
+    expect(s.file("/nope/missing.png")).toBeNull();
+  });
+
+  it("shows the images in Codex and Claude user messages", () => {
+    const s = store();
+    const { id, path } = s.put("image/png", PNG);
+    const item = { type: "userMessage", id: "u1", content: [{ type: "text", text: "see" }, { type: "localImage", path }] };
+    expect(codexItem(item, "/r", s)).toEqual({ kind: "user", id: "u1", text: "see", images: [id] });
+    expect(codexItem(item, "/r")).toEqual({ kind: "user", id: "u1", text: `see\n[image ${path}]` });
+
+    const buf = new ItemBuffer();
+    new ClaudeReader(buf, "/r", s).message({
+      type: "user",
+      uuid: "c1",
+      message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG.toString("base64") } }] },
+    });
+    expect(buf.items()).toEqual([{ kind: "user", id: "c1", text: "", images: [id] }]);
   });
 });

@@ -55,7 +55,8 @@ export interface Session {
 }
 
 export type ChatItem =
-  | { kind: "user"; id: string; text: string }
+  /** images are ids in saturnd's image store; fetch them with images.get. */
+  | { kind: "user"; id: string; text: string; images?: string[] }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "reasoning"; id: string; text: string }
   | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error" }
@@ -371,6 +372,12 @@ export interface Hello {
   editor: string;
 }
 
+/** An image as sent from the client: base64 without the data: prefix. */
+export interface ImageUpload {
+  mediaType: string;
+  data: string;
+}
+
 export interface Attachment {
   kind: "file" | "test" | "text";
   label: string;
@@ -402,7 +409,8 @@ export interface Methods {
   "sessions.restart": { params: { id: string }; result: Session };
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
   "chat.get": { params: { id: string }; result: ChatState };
-  "chat.send": { params: { id: string; text: string }; result: null };
+  "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
+  "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };
   "tasks.start": { params: { parent: string; agent: string; prompt: string; model?: string; title?: string; branch?: string }; result: Task };
@@ -431,6 +439,8 @@ export interface Methods {
       model: string;
       prompt: string;
       attachments?: Attachment[];
+      /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
+      images?: ImageUpload[];
       view?: SessionView;
       access?: Access;
     };

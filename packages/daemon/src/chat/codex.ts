@@ -4,7 +4,8 @@ import { relative } from "node:path";
 import { WebSocket } from "ws";
 import type { ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
-import type { Driver, DriverHooks, DriverOpts, Json, McpServer } from "./driver.ts";
+import type { Driver, DriverHooks, DriverOpts, Json, McpServer, Prompt } from "./driver.ts";
+import type { ImageStore } from "../images.ts";
 
 const VERSION = "0.1.0";
 
@@ -33,17 +34,23 @@ function toolStatus(status: unknown, ok = true): "running" | "done" | "error" {
 }
 
 /** Maps a codex thread item to a chat item, or null for items the chat does not show. */
-export function codexItem(raw: unknown, cwd: string): ChatItem | null {
+export function codexItem(raw: unknown, cwd: string, images: ImageStore | null = null): ChatItem | null {
   const it = obj(raw);
   const id = str(it.id);
   const rel = (p: string): string => (p.startsWith(cwd + "/") ? relative(cwd, p) : p);
   switch (it.type) {
     case "userMessage": {
-      const text = (Array.isArray(it.content) ? it.content : [])
-        .map((c) => (obj(c).type === "text" ? str(obj(c).text) : obj(c).type === "localImage" ? `[image ${str(obj(c).path)}]` : ""))
+      const content = (Array.isArray(it.content) ? it.content : []).map(obj);
+      const text = content
+        .map((c) => (c.type === "text" ? str(c.text) : !images && c.type === "localImage" ? `[image ${str(c.path)}]` : ""))
         .filter(Boolean)
         .join("\n");
-      return { kind: "user", id, text };
+      const ids = images
+        ? content
+            .map((c) => (c.type === "localImage" ? images.file(str(c.path)) : c.type === "image" && str(c.url).startsWith("data:") ? images.inline("", str(c.url)) : null))
+            .filter((x): x is string => !!x)
+        : [];
+      return ids.length ? { kind: "user", id, text, images: ids } : { kind: "user", id, text };
     }
     case "agentMessage":
       return { kind: "assistant", id, text: str(it.text) };
@@ -192,12 +199,13 @@ export class CodexDriver implements Driver {
   private wire: Wire | null = null;
   private hooks: DriverHooks;
   private cwd: string;
+  private images: ImageStore;
   private next = 1;
   private pending = new Map<number, Pending>();
   private requests = new Map<string, { rpc: number | string; kind: string }>();
   private thread = "";
   private turn: string | null = null;
-  private queue: string[] = [];
+  private queue: Prompt[] = [];
   private stopping = false;
   private running = true;
 
@@ -205,6 +213,7 @@ export class CodexDriver implements Driver {
     this.hooks = hooks;
     this.done = new Promise((r) => (this.finish = r));
     this.cwd = o.cwd;
+    this.images = o.images;
     this.ready = this.open(o);
   }
 
@@ -225,14 +234,14 @@ export class CodexDriver implements Driver {
       const thread = obj(r.thread);
       this.thread = str(thread.id) || o.ref;
       const items = (Array.isArray(thread.turns) ? thread.turns : []).flatMap((t) => (Array.isArray(obj(t).items) ? (obj(t).items as unknown[]) : []));
-      this.hooks.log.reset(items.map((it) => codexItem(it, this.cwd)).filter((x): x is ChatItem => !!x && (x.kind !== "reasoning" || !!x.text)));
+      this.hooks.log.reset(items.map((it) => codexItem(it, this.cwd, this.images)).filter((x): x is ChatItem => !!x && (x.kind !== "reasoning" || !!x.text)));
     } else {
       const r = await this.call("thread/start", base);
       this.thread = str(obj(r.thread).id);
       this.hooks.ref(this.thread);
       this.hooks.log.reset(this.hooks.log.ready ? this.hooks.log.items() : []);
     }
-    for (const text of this.queue.splice(0)) void this.startTurn(text);
+    for (const p of this.queue.splice(0)) void this.startTurn(p);
   }
 
   private call(method: string, params: Json): Promise<Json> {
@@ -271,7 +280,7 @@ export class CodexDriver implements Driver {
       }
       case "item/started":
       case "item/completed": {
-        const it = codexItem(params.item, this.cwd);
+        const it = codexItem(params.item, this.cwd, this.images);
         if (!it) return;
         const prev = log.get(it.id);
         if (it.kind === "tool" && it.output === null && prev?.kind === "tool") it.output = prev.output;
@@ -330,23 +339,24 @@ export class CodexDriver implements Driver {
     this.hooks.exit(this.stopping || code === 0 ? null : `codex stopped${code === null ? "" : ` with code ${code}`}${stderr ? `: ${lastLine(stderr)}` : ""}`);
   }
 
-  private async startTurn(text: string): Promise<void> {
+  private async startTurn(p: Prompt): Promise<void> {
     this.hooks.log.setBusy(true);
+    const input = [...(p.text ? [{ type: "text", text: p.text, text_elements: [] }] : []), ...p.images.map((i) => ({ type: "localImage", path: i.path }))];
     try {
-      await this.call("turn/start", { threadId: this.thread, input: [{ type: "text", text, text_elements: [] }] });
+      await this.call("turn/start", { threadId: this.thread, input });
     } catch (e) {
       this.hooks.log.notice((e as Error).message);
       this.hooks.log.setBusy(false);
     }
   }
 
-  send(text: string): void {
+  send(p: Prompt): void {
     if (!this.thread) {
-      this.queue.push(text);
+      this.queue.push(p);
       this.hooks.log.setBusy(true);
       return;
     }
-    void this.startTurn(text);
+    void this.startTurn(p);
   }
 
   interrupt(): void {

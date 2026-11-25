@@ -27,6 +27,7 @@ import type {
   TestRun,
   Usage,
   WikiStatus,
+  ImageUpload,
 } from "@saturn/protocol";
 import { display, fillTemplate, quote } from "./argv.ts";
 import { agentBinary, withInstalled } from "./agents.ts";
@@ -51,9 +52,13 @@ import { ForgejoApi, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRe
 import { slug } from "./settle.ts";
 import { actionArgs, compose, composeArgs, composeFiles, composeProject, errorCounts, mergeServices, parsePs, parseStats, PORT_STEP, portEnv, slotOverride } from "./services.ts";
 import type { ComposeTarget } from "./services.ts";
+import { ImageStore } from "./images.ts";
+import type { StoredImage } from "./images.ts";
+import type { Prompt } from "./chat/driver.ts";
 
 export const VERSION = "0.1.0";
 const WIKI_PROJECT = "wiki";
+const MAX_IMAGES = 10;
 
 export type Emit = <E extends EventName>(event: E, data: Events[E]) => void;
 
@@ -83,6 +88,7 @@ export class Core {
   readonly store: Store;
   readonly pty: PtyManager;
   readonly chat: ChatHub;
+  readonly images: ImageStore;
   private paths: Paths;
   private emit: Emit;
   private usageCache: Usage | null = null;
@@ -111,7 +117,9 @@ export class Core {
         if (s && s.kind === "shell" && !s.titleLocked) this.patch(sid, { title: titleFrom(line) });
       },
     });
+    this.images = new ImageStore(join(paths.data, "images"));
     this.chat = new ChatHub({
+      images: this.images,
       reset: (state) => this.emit("chat.reset", state),
       item: (sessionId, item) => this.emit("chat.item", { sessionId, item }),
       delta: (sessionId, itemId, text) => this.emit("chat.delta", { sessionId, itemId, text }),
@@ -298,11 +306,11 @@ export class Core {
   }
 
   /** Starts a chat session and sends its first message once a fresh worktree's setup has run. */
-  private startChat(input: Parameters<Core["start"]>[0], text: string): Session {
+  private startChat(input: Parameters<Core["start"]>[0], prompt: Prompt | string): Session {
     const s = this.start({ ...input, inner: null, raw: [], view: "chat" });
     void this.chatSetup(s).then(() => {
       const cur = this.store.session(s.id);
-      if (cur && !this.closed) this.chat.send(cur, text);
+      if (cur && !this.closed) this.chat.send(cur, prompt);
     });
     return s;
   }
@@ -353,6 +361,12 @@ export class Core {
     const argv = def?.acp ? fillTemplate(def.acp, { model: s.model }) : [];
     if (!argv.length) throw new Error(`${s.agent ?? "this agent"} has no acp command in config.toml`);
     return { bin: argv[0], args: argv.slice(1) };
+  }
+
+  /** Stores what a client sent, all or nothing, so a bad image does not leave half a message. */
+  private upload(images: ImageUpload[]): StoredImage[] {
+    if (images.length > MAX_IMAGES) throw new Error(`send at most ${MAX_IMAGES} images at a time`);
+    return images.map((u) => this.images.upload(u));
   }
 
   private fullPrompt(prompt: string, attachments: Attachment[] = []): string {
@@ -931,14 +945,16 @@ export class Core {
       "pty.detach": () => null,
 
       "chat.get": ({ id: sid }) => this.chat.state(this.session(sid)),
-      "chat.send": ({ id: sid, text }) => {
-        if (!text.trim()) throw new Error("write a message first");
+      "chat.send": ({ id: sid, text, images = [] }) => {
+        if (!text.trim() && !images.length) throw new Error("write a message first");
         const s = this.session(sid);
         if (s.view !== "chat") throw new Error("this session is shown as a terminal");
+        const prompt = { text: text.trim(), images: this.upload(images) };
         if (s.archived) this.patch(sid, { archived: false });
-        this.chat.send(s, text.trim());
+        this.chat.send(s, prompt);
         return null;
       },
+      "images.get": ({ id }) => this.images.read(id),
       "chat.approve": ({ id: sid, approval, decision }) => {
         this.chat.approve(sid, approval, decision);
         return null;
@@ -1030,16 +1046,18 @@ export class Core {
         const argv = this.agentArgv(agent, model, prompt || "…", attachments, chat === "claude" ? "<id>" : null, access);
         return { argv, display: display(argv) };
       },
-      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments, view, access = "ask" }) => {
-        if (!prompt.trim()) throw new Error("write a prompt first");
+      "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments, images = [], view, access = "ask" }) => {
+        if (!prompt.trim() && !images.length) throw new Error("write a prompt first");
         const def = this.config().agents.find((a) => a.name === agent);
         if (!def) throw new Error(`unknown agent ${agent}`);
         const project = this.project(projectId);
-        const base = { project, repo, branch, kind: "agent" as const, title: titleFrom(prompt), agent, model, prompt: prompt.trim(), access };
+        const base = { project, repo, branch, kind: "agent" as const, title: prompt.trim() ? titleFrom(prompt) : "image", agent, model, prompt: prompt.trim(), access };
         if ((view ?? (def.chat ? "chat" : "terminal")) === "chat") {
           if (!def.chat) throw new Error(`${agent} has no chat view yet; start it in a terminal`);
-          return this.startChat({ ...base, inner: null }, this.fullPrompt(prompt, attachments));
+          const stored = this.upload(images);
+          return this.startChat({ ...base, inner: null }, { text: prompt.trim() ? this.fullPrompt(prompt, attachments) : "", images: stored });
         }
+        if (images.length) throw new Error("images only go with the chat view; a CLI in a terminal takes its prompt as text");
         const ref = def.chat === "claude" ? randomUUID() : null;
         return this.start({ ...base, inner: this.agentArgv(agent, model, prompt, attachments, ref, access), ref });
       },

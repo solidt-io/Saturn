@@ -1868,6 +1868,89 @@ b.tone-high,
   line-height: 1.5;
   max-height: 240px;
 }
+.chat.dragging .chat-input {
+  outline: 2px dashed var(--accent);
+  outline-offset: -6px;
+}
+.btn.icon-only {
+  padding: 0 9px;
+  align-self: stretch;
+  max-height: 38px;
+}
+
+/* images */
+.img-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.chat-box .img-strip {
+  margin-bottom: 8px;
+}
+.chat-user .img-strip:not(:last-child) {
+  margin-bottom: 8px;
+}
+.img-thumb {
+  position: relative;
+  width: 96px;
+  height: 72px;
+  padding: 0;
+  border: 1px solid var(--border-2);
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+}
+button.img-thumb {
+  cursor: zoom-in;
+}
+button.img-thumb:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.img-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.img-missing {
+  color: var(--muted);
+  font-size: 11px;
+}
+.img-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(5, 6, 8, 0.75);
+  color: var(--text);
+  line-height: 20px;
+  cursor: pointer;
+}
+.composer-images {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: -4px;
+}
+.composer-images .img-strip {
+  flex-basis: 100%;
+}
+.overlay.lightbox {
+  cursor: zoom-out;
+  padding: 32px;
+}
+.overlay.lightbox img {
+  max-width: 100%;
+  max-height: calc(100vh - 64px);
+  border-radius: 6px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+
 .chat-meta {
   display: flex;
   justify-content: space-between;

@@ -6,7 +6,9 @@ import { claudeHome } from "./detect.ts";
 import { ItemBuffer } from "./log.ts";
 import type { Items } from "./log.ts";
 import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
-import type { Driver, DriverHooks, DriverOpts, Json, McpServer } from "./driver.ts";
+import { userItem } from "./driver.ts";
+import type { Driver, DriverHooks, DriverOpts, Json, McpServer, Prompt } from "./driver.ts";
+import type { ImageStore } from "../images.ts";
 
 function projectsDir(): string {
   return join(claudeHome(), "projects");
@@ -78,15 +80,17 @@ function hiddenUserText(text: string): boolean {
 export class ClaudeReader {
   private items: Items;
   private cwd: string;
+  private images: ImageStore | null;
   private done = new Map<string, number>();
   private streamed = new Map<string, number>();
   private blocks = new Map<number, string>();
   private msgId = "";
   private seq = 0;
 
-  constructor(items: Items, cwd: string) {
+  constructor(items: Items, cwd: string, images: ImageStore | null = null) {
     this.items = items;
     this.cwd = cwd;
+    this.images = images;
   }
 
   private next(counts: Map<string, number>, key: string): string {
@@ -106,14 +110,22 @@ export class ClaudeReader {
       }
       if (!Array.isArray(content)) return;
       const texts: string[] = [];
+      const images: string[] = [];
       for (const raw of content) {
         const c = obj(raw);
         if (c.type === "tool_result") {
           const cur = this.items.get(str(c.tool_use_id));
           if (cur?.kind === "tool") this.items.upsert({ ...cur, output: resultText(c.content), status: c.is_error === true ? "error" : "done" });
         } else if (c.type === "text" && !hiddenUserText(str(c.text))) texts.push(str(c.text));
+        else if (c.type === "image" && this.images) {
+          const src = obj(c.source);
+          const id = src.type === "base64" ? this.images.inline(str(src.media_type), str(src.data)) : null;
+          if (id) images.push(id);
+        }
       }
-      if (texts.length) this.items.upsert({ kind: "user", id: str(m.uuid) || `u${this.seq++}`, text: texts.join("\n") });
+      if (!texts.length && !images.length) return;
+      const id = str(m.uuid) || `u${this.seq++}`;
+      this.items.upsert(images.length ? { kind: "user", id, text: texts.join("\n"), images } : { kind: "user", id, text: texts.join("\n") });
       return;
     }
     if (m.type !== "assistant" || !Array.isArray(content)) return;
@@ -166,9 +178,9 @@ export class ClaudeReader {
   }
 }
 
-export function claudeHistory(file: string, cwd: string): ChatItem[] {
+export function claudeHistory(file: string, cwd: string, images: ImageStore | null = null): ChatItem[] {
   const buf = new ItemBuffer();
-  const reader = new ClaudeReader(buf, cwd);
+  const reader = new ClaudeReader(buf, cwd, images);
   for (const line of readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     try {
@@ -195,6 +207,7 @@ export class ClaudeDriver implements Driver {
   private proc: ReturnType<typeof jsonProcess>;
   private hooks: DriverHooks;
   private reader: ClaudeReader;
+  private images: ImageStore;
   private requests = new Map<string, Json>();
   private stopping = false;
   private running = true;
@@ -203,11 +216,12 @@ export class ClaudeDriver implements Driver {
   constructor(o: DriverOpts, hooks: DriverHooks) {
     this.hooks = hooks;
     this.done = new Promise((r) => (this.finish = r));
-    this.reader = new ClaudeReader(hooks.log, o.cwd);
+    this.reader = new ClaudeReader(hooks.log, o.cwd, o.images);
+    this.images = o.images;
     const transcript = o.ref ? claudeTranscript(o.ref) : null;
     const ref = o.ref ?? randomUUID();
     if (!o.ref) hooks.ref(ref);
-    hooks.log.reset(transcript ? claudeHistory(transcript, o.cwd) : hooks.log.ready ? hooks.log.items() : []);
+    hooks.log.reset(transcript ? claudeHistory(transcript, o.cwd, o.images) : hooks.log.ready ? hooks.log.items() : []);
     const args = [
       "-p",
       "--input-format",
@@ -271,10 +285,12 @@ export class ClaudeDriver implements Driver {
     this.hooks.exit(this.stopping || code === 0 ? null : `claude stopped${code === null ? "" : ` with code ${code}`}${stderr ? `: ${lastLine(stderr)}` : ""}`);
   }
 
-  send(text: string): void {
-    this.hooks.log.upsert({ kind: "user", id: `local-${Date.now()}-${this.seq++}`, text });
+  send(p: Prompt): void {
+    this.hooks.log.upsert(userItem(`local-${Date.now()}-${this.seq++}`, p));
     this.hooks.log.setBusy(true);
-    write(this.proc, { type: "user", message: { role: "user", content: text } });
+    const images = p.images.map((i) => ({ type: "image", source: { type: "base64", media_type: i.mediaType, data: this.images.read(i.id).data } }));
+    const content = images.length ? [...images, ...(p.text ? [{ type: "text", text: p.text }] : [])] : p.text;
+    write(this.proc, { type: "user", message: { role: "user", content } });
   }
 
   interrupt(): void {

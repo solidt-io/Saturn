@@ -114,7 +114,7 @@ export class ChatLog extends ItemBuffer {
   text(): string {
     return this.list
       .map((it) => {
-        if (it.kind === "user") return `> ${it.text}`;
+        if (it.kind === "user") return `> ${[it.text, it.images?.length ? `[${it.images.length} image${it.images.length > 1 ? "s" : ""}]` : ""].filter(Boolean).join(" ")}`;
         if (it.kind === "assistant") return it.text;
         if (it.kind === "tool") return `[${it.name}] ${it.summary}`;
         if (it.kind === "notice") return `(${it.text})`;
