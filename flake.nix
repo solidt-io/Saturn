@@ -28,7 +28,9 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.bun pkgs.git ];
+          packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ];
+          # The Rust desktop shell (wry/tao) links WebKitGTK and GTK at build time.
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib cairo pango gdk-pixbuf atk openssl xdotool ]);
           # Electrobun's prebuilt webview host loads these at runtime (needs nix-ld for the binaries themselves).
           # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;
           # keep the playwright version in packages/desktop/package.json equal to pkgs.playwright-driver.version.

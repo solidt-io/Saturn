@@ -1,0 +1,760 @@
+//! The wire types shared with the desktop UI. Field names and nullability match packages/protocol/src/index.ts,
+//! which the UI still compiles against, so a change here needs the same change there.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_PORT: u16 = 7317;
+pub const MARK_OPEN: &str = "\u{1}";
+pub const MARK_CLOSE: &str = "\u{2}";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionKind {
+    Shell,
+    Agent,
+    Editor,
+    Command,
+}
+
+impl SessionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Agent => "agent",
+            Self::Editor => "editor",
+            Self::Command => "command",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "agent" => Self::Agent,
+            "editor" => Self::Editor,
+            "command" => Self::Command,
+            _ => Self::Shell,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionStatus {
+    Running,
+    Idle,
+    Exited,
+}
+
+impl SessionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Idle => "idle",
+            Self::Exited => "exited",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "running" => Self::Running,
+            "idle" => Self::Idle,
+            _ => Self::Exited,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionView {
+    #[default]
+    Terminal,
+    Chat,
+}
+
+impl SessionView {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Terminal => "terminal",
+            Self::Chat => "chat",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatDriver {
+    Claude,
+    Codex,
+    Acp,
+}
+
+impl ChatDriver {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::Acp => "acp",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "acp" => Some(Self::Acp),
+            _ => None,
+        }
+    }
+}
+
+/// "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide
+/// what is safe; "full" never asks.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    Ask,
+    #[default]
+    Auto,
+    Full,
+}
+
+pub const DEFAULT_ACCESS: Access = Access::Auto;
+
+impl Access {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Auto => "auto",
+            Self::Full => "full",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "full" => Self::Full,
+            "auto" => Self::Auto,
+            _ => Self::Ask,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Project {
+    pub id: String,
+    pub name: String,
+    pub repos: Vec<Repo>,
+    pub wiki: Option<String>,
+    pub created_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Repo {
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Session {
+    pub id: String,
+    pub project_id: String,
+    pub repo: String,
+    pub branch: Option<String>,
+    pub cwd: String,
+    pub kind: SessionKind,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub command: Vec<String>,
+    pub title: String,
+    pub title_locked: bool,
+    pub status: SessionStatus,
+    pub exit_code: Option<i64>,
+    pub archived: bool,
+    pub created_at: i64,
+    pub last_activity: i64,
+    pub prompt: Option<String>,
+    pub settled_at: Option<i64>,
+    pub summary_path: Option<String>,
+    pub view: SessionView,
+    pub driver: Option<ChatDriver>,
+    /// The agent's own session or thread id, used to resume it in either view.
+    #[serde(rename = "ref")]
+    pub ref_: Option<String>,
+    pub access: Access,
+    /// Set when another session's agent started this one as a task; it is shown as a card in that chat instead of a tab.
+    pub parent_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolStatus {
+    Running,
+    Done,
+    Error,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    Info,
+    Error,
+}
+
+/// images are ids in saturnd's image store; the client fetches them with images.get.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum ChatItem {
+    User {
+        id: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        images: Option<Vec<String>>,
+    },
+    Assistant {
+        id: String,
+        text: String,
+    },
+    Reasoning {
+        id: String,
+        text: String,
+    },
+    Tool {
+        id: String,
+        name: String,
+        summary: String,
+        detail: String,
+        output: Option<String>,
+        status: ToolStatus,
+    },
+    Notice {
+        id: String,
+        text: String,
+        tone: Tone,
+    },
+}
+
+impl ChatItem {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::User { id, .. } | Self::Assistant { id, .. } | Self::Reasoning { id, .. } | Self::Tool { id, .. } | Self::Notice { id, .. } => id,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ChatApproval {
+    pub id: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalDecision {
+    Allow,
+    Always,
+    Deny,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatState {
+    pub session_id: String,
+    pub items: Vec<ChatItem>,
+    pub busy: bool,
+    pub approvals: Vec<ChatApproval>,
+    /// False while the history is still being loaded from the agent.
+    pub ready: bool,
+}
+
+/// The delegate tool answers with this phrase; the chat finds the task's card by it, also in history loaded from the agent.
+pub const TASK_STARTED: &str = r"Started task ([\w-]+)";
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TaskStatus {
+    Running,
+    Waiting,
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// A session delegated by an agent, as that agent sees it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Task {
+    pub id: String,
+    pub agent: String,
+    pub model: Option<String>,
+    pub title: String,
+    pub status: TaskStatus,
+    pub result: Option<String>,
+    pub waiting_for: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SessionHit {
+    pub session: Session,
+    pub snippet: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SettleResult {
+    pub session: Session,
+    pub path: String,
+    pub summarizer: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigSource {
+    #[serde(rename = "saturn.toml")]
+    SaturnToml,
+    #[serde(rename = "saturn.local.toml")]
+    SaturnLocalToml,
+    #[serde(rename = "package.json")]
+    PackageJson,
+    #[serde(rename = "justfile")]
+    Justfile,
+    #[serde(rename = "Makefile")]
+    Makefile,
+    #[serde(rename = "composer.json")]
+    ComposerJson,
+    #[serde(rename = "deno.json")]
+    DenoJson,
+    #[serde(rename = "Cargo.toml")]
+    CargoToml,
+    #[serde(rename = "pyproject.toml")]
+    PyprojectToml,
+    #[serde(rename = "phpunit.xml")]
+    PhpunitXml,
+    #[serde(rename = "go.mod")]
+    GoMod,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CommandDef {
+    pub name: String,
+    pub run: String,
+    pub dir: Option<String>,
+    pub source: ConfigSource,
+}
+
+/// Extra args and env that make a runner write JUnit XML; "{report}" is replaced with the file Saturn reads afterwards.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct Reporter {
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TestDef {
+    pub name: String,
+    pub run: String,
+    pub dir: Option<String>,
+    pub source: ConfigSource,
+    pub report: Option<String>,
+    pub reporter: Option<Reporter>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AgentDef {
+    pub name: String,
+    pub run: String,
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed: Option<bool>,
+    /// Set when Saturn can also run this agent as a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatDriver>,
+    /// For chat = "acp": the command that starts its Agent Client Protocol server, with {model}.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp: Option<String>,
+    /// For chat = "acp": the command that opens one of its conversations in its CLI, with {ref} and {model}.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct RepoServices {
+    pub compose: Option<String>,
+    pub ports: BTreeMap<String, u16>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoConfig {
+    pub path: String,
+    pub has_config: bool,
+    pub setup: Vec<String>,
+    pub commands: Vec<CommandDef>,
+    pub tests: Vec<TestDef>,
+    pub services: RepoServices,
+    pub errors: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum TestStatus {
+    Running,
+    Passed,
+    Failed,
+    Error,
+}
+
+impl TestStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Error => "error",
+        }
+    }
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "running" => Self::Running,
+            "passed" => Self::Passed,
+            "failed" => Self::Failed,
+            _ => Self::Error,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TestFailure {
+    pub name: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub col: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TestRun {
+    pub id: String,
+    pub session_id: String,
+    pub name: String,
+    pub command: String,
+    pub cwd: String,
+    pub status: TestStatus,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub passed: u32,
+    pub failed: u32,
+    pub skipped: u32,
+    pub failures: Vec<TestFailure>,
+    pub output: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageWindow {
+    pub label: String,
+    pub used: f64,
+    pub resets_at: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanUsage {
+    pub provider: String,
+    pub label: String,
+    pub source: String,
+    pub windows: Vec<UsageWindow>,
+    pub error: Option<String>,
+    pub fetched_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineStats {
+    pub name: String,
+    pub platform: String,
+    pub cpu: f64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub load: [f64; 3],
+    pub agents: u32,
+    pub sessions: u32,
+    pub uptime: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Usage {
+    pub plans: Vec<PlanUsage>,
+    pub machine: MachineStats,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiSync {
+    pub at: Option<String>,
+    pub last_run: Option<i64>,
+    pub last_result: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiMaintainer {
+    pub run: Option<String>,
+    pub at: Option<String>,
+    pub last_run: Option<i64>,
+    pub last_session: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiStatus {
+    pub path: Option<String>,
+    pub exists: bool,
+    pub is_git: bool,
+    pub remote: Option<String>,
+    pub project_id: Option<String>,
+    pub sync: WikiSync,
+    pub maintainer: WikiMaintainer,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CiState {
+    Success,
+    Failure,
+    Pending,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ForgeKind {
+    Github,
+    Forgejo,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ForgeAccount {
+    pub id: String,
+    pub kind: ForgeKind,
+    pub host: String,
+    pub user: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ForgeItemKind {
+    Review,
+    Pr,
+    Issue,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ReviewState {
+    Approved,
+    Changes,
+    Required,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeItem {
+    pub kind: ForgeItemKind,
+    pub forge: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub author: Option<String>,
+    pub updated_at: i64,
+    pub draft: bool,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+    pub fork: bool,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub ci: Option<CiState>,
+    pub review: Option<ReviewState>,
+    pub labels: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeRepo {
+    pub forge: String,
+    pub name: String,
+    pub url: String,
+    pub clone_url: String,
+    pub ci: Option<CiState>,
+    pub pushed_at: i64,
+    pub project_id: Option<String>,
+    pub attention: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeState {
+    pub accounts: Vec<ForgeAccount>,
+    pub repos: Vec<ForgeRepo>,
+    pub items: Vec<ForgeItem>,
+    pub fetched_at: Option<i64>,
+    pub loading: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeOpened {
+    pub session: Session,
+    pub project_id: String,
+    pub branch: String,
+    pub diff_file: Option<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceState {
+    Running,
+    Restarting,
+    Paused,
+    Exited,
+    Created,
+    Dead,
+    Missing,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ServiceInfo {
+    pub name: String,
+    pub state: ServiceState,
+    pub status: String,
+    pub health: Option<String>,
+    pub image: Option<String>,
+    pub ports: Vec<String>,
+    pub cpu: Option<f64>,
+    pub mem: Option<f64>,
+    pub errors: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServiceAction {
+    Up,
+    Down,
+    Stop,
+    Start,
+    Restart,
+    Build,
+}
+
+impl ServiceAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Down => "down",
+            Self::Stop => "stop",
+            Self::Start => "start",
+            Self::Restart => "restart",
+            Self::Build => "build",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServicesState {
+    pub session_id: String,
+    pub cwd: String,
+    pub compose: Option<String>,
+    pub project: String,
+    pub slot: u32,
+    pub env: BTreeMap<String, String>,
+    pub services: Vec<ServiceInfo>,
+    pub busy: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CustomAction {
+    Command,
+    Test,
+    Shell,
+    Prompt,
+    View,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct CustomBinding {
+    pub keys: String,
+    pub label: String,
+    pub action: CustomAction,
+    pub value: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct KeyConfig {
+    pub path: String,
+    /// Overrides of built-in actions by id; "" unbinds one.
+    pub bindings: BTreeMap<String, String>,
+    pub custom: Vec<CustomBinding>,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Hello {
+    pub protocol: u32,
+    pub version: String,
+    pub machine: String,
+    pub home: String,
+    pub editor: String,
+}
+
+/// An image as sent from the client: base64 without the data: prefix.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageUpload {
+    pub media_type: String,
+    pub data: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum AttachmentKind {
+    File,
+    Test,
+    Text,
+}
+
+impl AttachmentKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Test => "test",
+            Self::Text => "text",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Attachment {
+    pub kind: AttachmentKind,
+    pub label: String,
+    pub value: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSettled {
+    pub id: String,
+    pub path: String,
+    pub summarized: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct RpcRequest {
+    pub id: serde_json::Value,
+    pub method: String,
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+}

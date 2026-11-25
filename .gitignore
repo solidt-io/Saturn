@@ -8,3 +8,4 @@ saturn.local.toml
 packages/desktop/build/
 packages/desktop/artifacts/
 .cottontail-tmp/
+target/

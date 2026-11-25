@@ -1,0 +1,311 @@
+use std::path::{Path, PathBuf};
+
+use toml::{Table, Value};
+
+use crate::agents::agent_binary;
+use crate::paths::expand_home;
+use crate::protocol::{AgentDef, ChatDriver, DEFAULT_PORT, ForgeKind};
+
+#[derive(Clone, Debug)]
+pub struct Maintainer {
+    pub run: Option<String>,
+    pub at: Option<String>,
+    pub prompt: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct WikiConfig {
+    pub path: Option<String>,
+    pub remote: Option<String>,
+    pub sync_at: Option<String>,
+    pub maintainer: Maintainer,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForgeAccountConfig {
+    pub id: String,
+    pub kind: ForgeKind,
+    pub host: String,
+    pub url: String,
+    pub token_file: Option<String>,
+    pub token_env: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ForgeConfig {
+    pub clone_dir: String,
+    pub accounts: Vec<ForgeAccountConfig>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub machine: String,
+    pub shell: String,
+    pub editor: String,
+    pub agents: Vec<AgentDef>,
+    pub wiki: WikiConfig,
+    pub settle_run: Option<String>,
+    pub forge: ForgeConfig,
+}
+
+fn def(name: &str, run: &str, models: &[&str], chat: Option<ChatDriver>, acp: Option<&str>, resume: Option<&str>) -> AgentDef {
+    AgentDef {
+        name: name.into(),
+        run: run.into(),
+        models: models.iter().map(|s| s.to_string()).collect(),
+        installed: None,
+        chat,
+        acp: acp.map(Into::into),
+        resume: resume.map(Into::into),
+    }
+}
+
+pub fn default_agents() -> Vec<AgentDef> {
+    use ChatDriver::*;
+    vec![
+        def("claude", "claude --model {model} {prompt}", &["opus", "sonnet", "fable", "haiku"], Some(Claude), None, None),
+        def("codex", "codex -m {model} {prompt}", &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"], Some(Codex), None, None),
+        def("pi", "pi --model {model} {prompt}", &[], None, None, None),
+        def(
+            "antigravity",
+            "agy --model {model} -i {prompt}",
+            &["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "claude-opus-5-5", "claude-sonnet-5-5"],
+            Some(Acp),
+            Some("agy acp"),
+            Some("agy --conversation {ref} --model {model}"),
+        ),
+        // vibe's --model only applies to headless runs; the interactive TUI reads active_model, which VIBE_ACTIVE_MODEL overrides.
+        def(
+            "vibe",
+            "env VIBE_ACTIVE_MODEL={model} vibe {prompt}",
+            &["mistral-large-4-0-3", "mistral-medium-3.5", "glm-5-3", "zai-glm-5-3-flash"],
+            Some(Acp),
+            Some("env VIBE_ACTIVE_MODEL={model} vibe-acp"),
+            None,
+        ),
+        def("cursor", "cursor-agent --model {model} {prompt}", &[], None, None, None),
+        def("gemini", "gemini -m {model} -i {prompt}", &["gemini-3-pro", "gemini-3-flash"], Some(Acp), Some("gemini --experimental-acp"), None),
+        def("opencode", "opencode --model {model} --prompt {prompt}", &[], Some(Acp), Some("opencode acp"), Some("opencode --session {ref} --model {model}")),
+    ]
+}
+
+pub const DEFAULT_MAINTAINER_PROMPT: &str = "You maintain the markdown wiki in the current directory. Read index.md and recent changes (git log --since=1.day). Merge duplicate notes, fix broken links, keep index.md up to date and move stale facts to an archive section. Do not delete information you cannot verify is duplicated. Do not commit; Saturn commits and syncs after you finish.";
+
+static EMPTY: std::sync::LazyLock<Table> = std::sync::LazyLock::new(Table::new);
+
+pub fn table<'a>(t: &'a Table, k: &str) -> &'a Table {
+    t.get(k).and_then(Value::as_table).unwrap_or(&EMPTY)
+}
+
+pub fn str_of(t: &Table, k: &str) -> Option<String> {
+    t.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(Into::into)
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default()
+}
+
+pub fn config_file(dir: &Path) -> PathBuf {
+    dir.join("config.toml")
+}
+
+pub fn hostname() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most buf.len() bytes into buf.
+    let r = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) };
+    if r != 0 {
+        return "localhost".into();
+    }
+    let n = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+pub fn parse_config(raw: &Table) -> Config {
+    let daemon = table(raw, "daemon");
+    let editor = table(raw, "editor");
+    let wiki = table(raw, "wiki");
+    let sync = table(wiki, "sync");
+    let maint = table(wiki, "maintainer");
+    let settle = table(raw, "settle");
+    let forge = table(raw, "forge");
+
+    let mut agents = default_agents();
+    for (name, v) in table(raw, "agents") {
+        let Some(t) = v.as_table() else { continue };
+        let idx = agents.iter().position(|a| &a.name == name);
+        let d = idx.map(|i| agents[i].clone());
+        let Some(run) = str_of(t, "run").or_else(|| d.as_ref().map(|d| d.run.clone())) else { continue };
+        let models = match t.get("models") {
+            Some(v) if v.is_array() => strings(v),
+            _ => d.as_ref().map(|d| d.models.clone()).unwrap_or_default(),
+        };
+        let chat = match t.get("chat") {
+            Some(Value::String(s)) if ChatDriver::parse(s).is_some() => ChatDriver::parse(s),
+            Some(Value::Boolean(false)) => None,
+            _ => d.as_ref().and_then(|d| d.chat),
+        };
+        let acp = str_of(t, "acp")
+            .or_else(|| d.as_ref().and_then(|d| d.acp.clone()))
+            .or_else(|| (chat == Some(ChatDriver::Acp)).then(|| format!("{} acp", agent_binary(&run).unwrap_or_else(|| name.clone()))));
+        let resume = str_of(t, "resume").or_else(|| d.as_ref().and_then(|d| d.resume.clone()));
+        let is_acp = chat == Some(ChatDriver::Acp);
+        let a = AgentDef {
+            name: name.clone(),
+            run,
+            models,
+            installed: None,
+            chat,
+            acp: if is_acp { acp } else { None },
+            resume: if is_acp { resume } else { None },
+        };
+        match idx {
+            Some(i) => agents[i] = a,
+            None => agents.push(a),
+        }
+    }
+    let disabled = raw.get("disabled_agents").map(strings).unwrap_or_default();
+
+    Config {
+        host: str_of(daemon, "host").unwrap_or_else(|| "127.0.0.1".into()),
+        port: daemon.get("port").and_then(Value::as_integer).and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_PORT),
+        machine: str_of(daemon, "name").unwrap_or_else(hostname),
+        shell: str_of(daemon, "shell").or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty())).unwrap_or_else(|| "/bin/sh".into()),
+        editor: str_of(editor, "command").unwrap_or_else(|| "nvim +{line} {file}".into()),
+        agents: agents.into_iter().filter(|a| !disabled.contains(&a.name)).collect(),
+        wiki: WikiConfig {
+            path: str_of(wiki, "path").map(|p| expand_home(&p)),
+            remote: str_of(sync, "remote"),
+            sync_at: str_of(sync, "at"),
+            maintainer: Maintainer {
+                run: str_of(maint, "run"),
+                at: str_of(maint, "at"),
+                prompt: str_of(maint, "prompt").unwrap_or_else(|| DEFAULT_MAINTAINER_PROMPT.into()),
+            },
+        },
+        settle_run: str_of(settle, "run"),
+        forge: ForgeConfig { clone_dir: expand_home(&str_of(forge, "clone_dir").unwrap_or_else(|| "~/dev".into())), accounts: forge_accounts(forge) },
+    }
+}
+
+fn host_of(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| match u.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
+        }))
+        .unwrap_or_else(|| url.into())
+}
+
+fn forge_accounts(forge: &Table) -> Vec<ForgeAccountConfig> {
+    let mut out = Vec::new();
+    let gh = table(forge, "github");
+    if gh.get("enabled").and_then(Value::as_bool) != Some(false) {
+        let host = str_of(gh, "host").unwrap_or_else(|| "github.com".into());
+        out.push(ForgeAccountConfig { id: "github".into(), kind: ForgeKind::Github, url: format!("https://{host}"), host, token_file: None, token_env: None });
+    }
+    for (id, v) in forge {
+        let Some(t) = v.as_table() else { continue };
+        if id == "github" || t.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let kind = if t.get("kind").and_then(Value::as_str) == Some("github") { ForgeKind::Github } else { ForgeKind::Forgejo };
+        let url = str_of(t, "url")
+            .unwrap_or_else(|| if kind == ForgeKind::Github { format!("https://{}", str_of(t, "host").unwrap_or_else(|| "github.com".into())) } else { String::new() })
+            .trim_end_matches('/')
+            .to_string();
+        if url.is_empty() {
+            continue;
+        }
+        out.push(ForgeAccountConfig {
+            id: id.clone(),
+            kind,
+            host: str_of(t, "host").unwrap_or_else(|| host_of(&url)),
+            url,
+            token_file: str_of(t, "token_file").map(|f| expand_home(&f)),
+            token_env: str_of(t, "token_env"),
+        });
+    }
+    out
+}
+
+pub fn read_raw(dir: &Path) -> anyhow::Result<Table> {
+    let f = config_file(dir);
+    if !f.exists() {
+        return Ok(Table::new());
+    }
+    Ok(std::fs::read_to_string(&f)?.parse::<Table>()?)
+}
+
+pub fn load_config(dir: &Path) -> anyhow::Result<Config> {
+    Ok(parse_config(&read_raw(dir)?))
+}
+
+pub fn update_config(dir: &Path, patch: impl FnOnce(&mut Table)) -> anyhow::Result<Config> {
+    let mut raw = read_raw(dir)?;
+    patch(&mut raw);
+    std::fs::write(config_file(dir), toml::to_string(&raw)? + "\n")?;
+    Ok(parse_config(&raw))
+}
+
+pub fn sub_table<'a>(raw: &'a mut Table, keys: &[&str]) -> &'a mut Table {
+    let mut t = raw;
+    for k in keys {
+        if !t.get(*k).is_some_and(Value::is_table) {
+            t.insert((*k).into(), Value::Table(Table::new()));
+        }
+        t = t.get_mut(*k).and_then(Value::as_table_mut).unwrap();
+    }
+    t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Config {
+        parse_config(&s.parse::<Table>().unwrap())
+    }
+
+    #[test]
+    fn defaults() {
+        let c = parse("");
+        assert_eq!(c.host, "127.0.0.1");
+        assert_eq!(c.port, DEFAULT_PORT);
+        assert_eq!(c.agents.len(), 8);
+        assert_eq!(c.forge.accounts.len(), 1);
+        assert_eq!(c.editor, "nvim +{line} {file}");
+    }
+
+    #[test]
+    fn agents_merge() {
+        let c = parse("disabled_agents = [\"pi\"]\n[agents.claude]\nchat = false\n[agents.mine]\nrun = \"mine {prompt}\"\nchat = \"acp\"\n");
+        let claude = c.agents.iter().find(|a| a.name == "claude").unwrap();
+        assert_eq!(claude.chat, None);
+        assert_eq!(claude.run, "claude --model {model} {prompt}");
+        assert!(!c.agents.iter().any(|a| a.name == "pi"));
+        let mine = c.agents.iter().find(|a| a.name == "mine").unwrap();
+        assert_eq!(mine.acp.as_deref(), Some("mine acp"));
+    }
+
+    #[test]
+    fn forge_accounts_parse() {
+        let c = parse("[forge.github]\nenabled = false\n[forge.heimdall]\nurl = \"https://git.example.com/\"\ntoken_env = \"T\"\n");
+        assert_eq!(c.forge.accounts.len(), 1);
+        let a = &c.forge.accounts[0];
+        assert_eq!((a.id.as_str(), a.kind, a.host.as_str(), a.url.as_str()), ("heimdall", ForgeKind::Forgejo, "git.example.com", "https://git.example.com"));
+    }
+
+    #[test]
+    fn update_writes() {
+        let d = tempfile::tempdir().unwrap();
+        let c = update_config(d.path(), |r| {
+            sub_table(r, &["wiki"]).insert("path".into(), Value::String("/tmp/w".into()));
+        })
+        .unwrap();
+        assert_eq!(c.wiki.path.as_deref(), Some("/tmp/w"));
+        assert_eq!(load_config(d.path()).unwrap().wiki.path.as_deref(), Some("/tmp/w"));
+    }
+}
