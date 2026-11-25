@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { locate } from "../src/core.ts";
-import { actionArgs, bytes, composeFile, composeProject, errorCounts, mergeServices, parsePs, parseStats, portEnv } from "../src/services.ts";
+import { actionArgs, bytes, composeFiles, composeProject, errorCounts, mergeServices, parsePs, parseStats, portEnv, slotOverride } from "../src/services.ts";
 
 const ps = [
   {
@@ -83,14 +83,38 @@ describe("services", () => {
   it("finds the compose file and container paths in the checkout", () => {
     const dir = mkdtempSync(join(tmpdir(), "saturn-svc-"));
     const cfg = { path: dir, hasConfig: false, setup: [], commands: [], tests: [], services: { compose: null, ports: {} }, errors: [] };
-    expect(composeFile(dir, cfg)).toBeNull();
+    expect(composeFiles(dir, cfg)).toEqual([]);
     writeFileSync(join(dir, "docker-compose.yml"), "services: {}\n");
-    expect(composeFile(dir, cfg)).toBe(join(dir, "docker-compose.yml"));
-    expect(composeFile(dir, { ...cfg, services: { compose: "ops/dev.yaml", ports: {} } })).toBe(join(dir, "ops/dev.yaml"));
+    expect(composeFiles(dir, { ...cfg, services: { compose: "docker-compose.yml", ports: {} } })).toEqual([join(dir, "docker-compose.yml")]);
+    writeFileSync(join(dir, "docker-compose.override.yml"), "services: {}\n");
+    expect(composeFiles(dir, { ...cfg, services: { compose: "docker-compose.yml", ports: {} } })).toEqual([join(dir, "docker-compose.yml"), join(dir, "docker-compose.override.yml")]);
+    expect(composeFiles(dir, { ...cfg, services: { compose: "ops/dev.yaml", ports: {} } })).toEqual([join(dir, "ops/dev.yaml")]);
     mkdirSync(join(dir, "src", "routes"), { recursive: true });
     writeFileSync(join(dir, "src", "routes", "usage.js"), "");
     expect(locate("/app/src/routes/usage.js", dir)).toBe(join(dir, "src", "routes", "usage.js"));
     expect(locate("src/routes/usage.js", dir)).toBe(join(dir, "src", "routes", "usage.js"));
     expect(locate("/nowhere/else.js", dir)).toBe("/nowhere/else.js");
+  });
+
+  it("moves fixed host ports and container names for a worktree", () => {
+    const config = JSON.stringify({
+      services: {
+        web: { container_name: "web", ports: [{ target: 80, published: "80" }, { target: 9000, published: "9000-9002", host_ip: "127.0.0.1" }] },
+        worker: { image: "x", ports: [{ target: 5000 }] },
+        cache: { image: "redis" },
+      },
+    });
+    expect(slotOverride(config, 2)).toBe(
+      [
+        "services:",
+        '  "web":',
+        "    container_name: !reset null",
+        "    ports: !override",
+        '      - {"target":80,"published":"280"}',
+        '      - {"target":9000,"published":"9200-9202","host_ip":"127.0.0.1"}',
+        "",
+      ].join("\n"),
+    );
+    expect(slotOverride(JSON.stringify({ services: { cache: { image: "redis" } } }), 1)).toBeNull();
   });
 });

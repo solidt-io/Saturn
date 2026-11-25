@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { PROTOCOL_VERSION } from "@saturn/protocol";
@@ -40,7 +40,7 @@ import { PENDING, fillSummary, searchBody, gitFacts, runSummarizer, settleDir, s
 import type { SettleFacts } from "./settle.ts";
 import { ForgejoApi, fastForward, fetchForgejo, fetchGithub, forgeToken, mergeRepos, repoKey, run } from "./forge.ts";
 import { slug } from "./settle.ts";
-import { actionArgs, compose, composeArgs, composeFile, composeProject, errorCounts, mergeServices, parsePs, parseStats, portEnv } from "./services.ts";
+import { actionArgs, compose, composeArgs, composeFiles, composeProject, errorCounts, mergeServices, parsePs, parseStats, PORT_STEP, portEnv, slotOverride } from "./services.ts";
 import type { ComposeTarget } from "./services.ts";
 
 export const VERSION = "0.1.0";
@@ -230,11 +230,14 @@ export class Core {
     return s;
   }
 
-  private spawn(s: Session, env: Record<string, string> = {}): void {
+  private slotEnv(s: Session): Record<string, string> {
     const ports = existsSync(s.cwd) ? loadRepoConfig(s.cwd).services.ports : {};
     const p = this.store.project(s.projectId);
-    const slotEnv = Object.keys(ports).length && p ? portEnv(ports, this.slotFor(s.cwd, p.repos.find((r) => r.name === s.repo)?.path)) : {};
-    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: { ...slotEnv, ...env, SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId } });
+    return Object.keys(ports).length && p ? portEnv(ports, this.slotFor(s.cwd, p.repos.find((r) => r.name === s.repo)?.path)) : {};
+  }
+
+  private spawn(s: Session, env: Record<string, string> = {}): void {
+    this.pty.spawn({ id: s.id, argv: s.command, cwd: s.cwd, env: { ...this.slotEnv(s), ...env, SATURN_SESSION: s.id, SATURN_PROJECT: s.projectId } });
   }
 
   private agentArgv(agent: string, model: string, prompt: string, attachments: Attachment[] = []): string[] {
@@ -461,8 +464,29 @@ export class Core {
     const branch = isRepo(s.cwd) ? currentBranch(s.cwd) : null;
     const project = composeProject(p.repos.length > 1 ? `${p.name}-${s.repo}` : p.name, branch, slot);
     const env = portEnv(cfg.services.ports, slot);
-    const file = composeFile(s.cwd, cfg);
-    return { target: file ? { cwd: s.cwd, file, project, env } : null, slot, project, cwd: s.cwd, env };
+    const files = composeFiles(s.cwd, cfg);
+    const moved = this.slotFile(project);
+    if (files.length && slot && existsSync(moved)) files.push(moved);
+    return { target: files.length ? { cwd: s.cwd, files, project, env } : null, slot, project, cwd: s.cwd, env };
+  }
+
+  private slotFile(project: string): string {
+    return join(this.paths.state, "compose", `${project}.yml`);
+  }
+
+  private async prepareSlot(t: ComposeTarget, slot: number): Promise<ComposeTarget> {
+    const file = this.slotFile(t.project);
+    const base = { ...t, files: t.files.filter((f) => f !== file) };
+    if (!slot) return base;
+    const unmoved = Object.fromEntries(Object.entries(t.env).map(([k, v]) => [k, k === "SATURN_SLOT" ? "0" : String(Number(v) - slot * PORT_STEP)]));
+    const text = slotOverride(await compose({ ...base, env: unmoved }, ["config", "--format", "json"]), slot);
+    if (!text) {
+      rmSync(file, { force: true });
+      return base;
+    }
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return { ...base, files: [...base.files, file] };
   }
 
   private async servicesGet(sid: string): Promise<ServicesState> {
@@ -470,7 +494,7 @@ export class Core {
     const state: ServicesState = {
       sessionId: sid,
       cwd: t.cwd,
-      compose: t.target?.file ?? null,
+      compose: t.target?.files[0] ?? null,
       project: t.project,
       slot: t.slot,
       env: t.env,
@@ -479,7 +503,7 @@ export class Core {
       error: this.svcError.get(t.cwd) ?? null,
     };
     if (!t.target) return state;
-    if (!existsSync(t.target.file)) return { ...state, error: `${t.target.file} does not exist` };
+    if (!existsSync(t.target.files[0])) return { ...state, error: `${t.target.files[0]} does not exist` };
     try {
       const [names, ps, logs] = await Promise.all([
         compose(t.target, ["config", "--services"]),
@@ -498,14 +522,16 @@ export class Core {
 
   private async servicesAction(sid: string, action: ServiceAction, service?: string): Promise<ServicesState> {
     const t = this.composeTarget(sid);
-    if (!t.target) throw new Error("no compose file in this checkout. Add one or set [services] compose in saturn.toml");
+    if (!t.target) throw new Error("no compose file found in this checkout");
     const busy = this.svcBusy.get(t.cwd);
     if (busy) throw new Error(`still busy: ${busy}`);
     const label = `${action === "build" ? "rebuild" : action}${service ? ` ${service}` : ""}`;
     this.svcBusy.set(t.cwd, label);
     this.svcError.delete(t.cwd);
     const target = t.target;
-    void compose(target, actionArgs(action, service), action === "up" || action === "build" ? 900_000 : 120_000)
+    const slot = t.slot;
+    void (action === "down" ? Promise.resolve(target) : this.prepareSlot(target, slot))
+      .then((ready) => compose(ready, actionArgs(action, service), action === "up" || action === "build" ? 900_000 : 120_000))
       .catch((e: Error) => void this.svcError.set(t.cwd, `${label}: ${e.message}`))
       .then(() => {
         this.svcBusy.delete(t.cwd);
@@ -717,7 +743,8 @@ export class Core {
       },
       "config.suggest": ({ projectId, repo }) => {
         const r = this.repoPath(this.project(projectId), repo);
-        return { path: join(r.path, "saturn.toml"), content: suggestRepoConfig(r.path) };
+        const file = join(r.path, "saturn.toml");
+        return { path: file, content: existsSync(file) ? readFileSync(file, "utf8") : suggestRepoConfig(r.path) };
       },
       "config.write": ({ projectId, repo, content }): RepoConfig => {
         const r = this.repoPath(this.project(projectId), repo);
@@ -755,13 +782,18 @@ export class Core {
         const s = this.session(sessionId);
         const cfg = loadRepoConfig(s.cwd);
         const def = cfg.tests.find((t) => t.name === name);
-        if (!def) throw new Error(cfg.errors.length ? cfg.errors.join("\n") : `no test called ${name} in saturn.toml`);
+        if (!def) throw new Error(cfg.errors.length ? cfg.errors.join("\n") : `no test called ${name}`);
+        const runId = id();
+        const reportFile = def.report ?? (def.reporter ? join(this.paths.state, "reports", `${runId}.xml`) : null);
+        const fill = (v: string): string => v.replaceAll("{report}", reportFile ?? "");
+        const command = def.reporter ? `${def.run} ${def.reporter.args.map((a) => quote(fill(a))).join(" ")}` : def.run;
+        const env = Object.fromEntries(Object.entries(def.reporter?.env ?? {}).map(([k, v]) => [k, fill(v)]));
         const run: TestRun = {
-          id: id(),
+          id: runId,
           sessionId,
           name,
-          command: def.run,
-          cwd: s.cwd,
+          command,
+          cwd: def.dir ? join(s.cwd, def.dir) : s.cwd,
           status: "running",
           startedAt: Date.now(),
           endedAt: null,
@@ -776,10 +808,14 @@ export class Core {
         void runTest({
           run: { ...run },
           shell: this.config().shell,
-          report: def.report,
+          report: reportFile,
+          env: { ...this.slotEnv(s), ...env },
           update: (r) => {
-            this.store.saveRun(r);
-            this.emit("test.changed", r);
+            const failures = def.dir ? r.failures.map((f) => ({ ...f, file: f.file && join(def.dir!, f.file) })) : r.failures;
+            const done = { ...r, failures };
+            this.store.saveRun(done);
+            this.emit("test.changed", done);
+            if (r.status !== "running" && reportFile && !def.report) rmSync(reportFile, { force: true });
           },
         });
         return run;
@@ -792,7 +828,7 @@ export class Core {
           project: this.project(s.projectId),
           repo: s.repo,
           kind: "command",
-          inner: [this.config().shell, "-lc", cmd.run],
+          inner: [this.config().shell, "-lc", cmd.dir ? `cd ${quote(cmd.dir)} && ${cmd.run}` : cmd.run],
           title: name,
           cwd: s.cwd,
         });

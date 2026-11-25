@@ -88,12 +88,52 @@ describe("repo config", () => {
     rmSync(dir, { recursive: true });
   });
 
-  it("falls back to package.json scripts without writing anything", () => {
-    const dir = tempRepo({ "package.json": JSON.stringify({ scripts: { dev: "vite", test: "vitest" }, devDependencies: { vitest: "1" } }) });
+  it("reads scripts, tests, setup, compose and ports without a saturn.toml", () => {
+    const dir = tempRepo({
+      "docker-compose.yml": "services:\n  web:\n    ports: ['${WEB_PORT:-8088}:80']\n",
+      "docker-compose.override.yml": "services:\n  db:\n    ports: ['${DB_PORT:-3306}:3306']\n",
+      "e2e/package-lock.json": "{}",
+      "e2e/compose.e2e.yml": "services: {}\n",
+      "e2e/package.json": JSON.stringify({
+        scripts: {
+          test: "playwright test",
+          "test:runtime": "npm run -s sanitize && playwright test --grep @admin",
+          "test:ui": "playwright test --ui",
+          pretest: "echo hi",
+          "stack:up": "tsx up.ts",
+        },
+      }),
+      "apps/notes/x": "",
+    });
     const c = loadRepoConfig(dir);
     expect(c.hasConfig).toBe(false);
-    expect(c.commands.map((x) => x.name)).toContain("dev");
-    expect(suggestRepoConfig(dir)).toMatch(/\[tests\./);
+    expect(c.tests.map((t) => [t.name, t.dir, t.run])).toEqual([
+      ["e2e/test", "e2e", "npm run test"],
+      ["e2e/test:runtime", "e2e", "npm run test:runtime"],
+    ]);
+    expect(c.tests[0].reporter).toEqual({ args: ["--", "--reporter=list,junit"], env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: "{report}" } });
+    expect(c.tests[1].reporter).toBeNull();
+    expect(c.commands.map((x) => x.name)).toEqual(["e2e/test:ui", "e2e/stack:up"]);
+    expect(c.setup).toEqual(['(cd "e2e" && npm ci)']);
+    expect(c.services).toEqual({ compose: "docker-compose.yml", ports: { DB_PORT: 3306, WEB_PORT: 8088 } });
+    expect(suggestRepoConfig(dir)).toMatch(/^# Optional/);
+    rmSync(dir, { recursive: true });
+  });
+
+  it("follows workspaces and lets saturn.toml override, add and hide", () => {
+    const dir = tempRepo({
+      "pnpm-lock.yaml": "",
+      "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n",
+      "package.json": JSON.stringify({ scripts: { test: "vitest run", build: "tsc -b" } }),
+      "packages/api/package.json": JSON.stringify({ scripts: { test: "vitest", "test:e2e": "playwright test", lint: "eslint ." } }),
+      "saturn.toml": `hide = ["api/lint"]\n[tests.smoke]\nrun = "pytest -k smoke"\ndir = "py"\n[commands]\nbuild = "make all"\n`,
+    });
+    const c = loadRepoConfig(dir);
+    expect(c.setup).toEqual(["pnpm install --frozen-lockfile"]);
+    expect(c.tests.map((t) => t.name)).toEqual(["test", "api/test", "api/test:e2e", "smoke"]);
+    expect(c.tests[0].reporter?.args).toEqual(["--", "--reporter=default", "--reporter=junit", "--outputFile.junit={report}"]);
+    expect(c.tests[3]).toMatchObject({ dir: "py", source: "saturn.toml", reporter: { args: ["--junitxml={report}"] } });
+    expect(c.commands.map((x) => [x.name, x.run])).toEqual([["build", "make all"]]);
     rmSync(dir, { recursive: true });
   });
 });

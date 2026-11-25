@@ -1,24 +1,25 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import { groupLogs } from "@saturn/protocol";
 import type { RepoConfig, ServiceAction, ServiceInfo, ServiceState } from "@saturn/protocol";
 
-export const COMPOSE_FILES = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
 export const PORT_STEP = 100;
 const STATES: ServiceState[] = ["running", "restarting", "paused", "exited", "created", "dead"];
 
 export interface ComposeTarget {
   cwd: string;
-  file: string;
+  files: string[];
   project: string;
   env: Record<string, string>;
 }
 
-export function composeFile(cwd: string, cfg: RepoConfig): string | null {
-  if (cfg.services.compose) return isAbsolute(cfg.services.compose) ? cfg.services.compose : resolve(cwd, cfg.services.compose);
-  const found = COMPOSE_FILES.find((f) => existsSync(join(cwd, f)));
-  return found ? join(cwd, found) : null;
+/** Compose only merges the .override file on its own when no -f is given, and Saturn always passes -f. */
+export function composeFiles(cwd: string, cfg: RepoConfig): string[] {
+  if (!cfg.services.compose) return [];
+  const file = isAbsolute(cfg.services.compose) ? cfg.services.compose : resolve(cwd, cfg.services.compose);
+  const override = file.replace(/(\.ya?ml)$/, ".override$1");
+  return override !== file && existsSync(override) ? [file, override] : [file];
 }
 
 function part(s: string): string {
@@ -54,7 +55,7 @@ export function actionArgs(action: ServiceAction, service?: string): string[] {
 }
 
 export function composeArgs(t: ComposeTarget, args: string[]): string[] {
-  return ["compose", "-p", t.project, "-f", t.file, ...args];
+  return ["compose", "-p", t.project, ...t.files.flatMap((f) => ["-f", f]), ...args];
 }
 
 export function compose(t: ComposeTarget, args: string[], timeout = 30_000): Promise<string> {
@@ -164,4 +165,34 @@ export function mergeServices(names: string[], ps: PsRow[], stats: Map<string, {
     out.push({ ...base, cpu: st?.cpu ?? null, mem: st?.mem ?? null, errors: errors.get(name) ?? 0 });
   }
   return out;
+}
+
+function shiftPort(v: string, by: number): string {
+  return v.replace(/\d+/g, (n) => String(Number(n) + by));
+}
+
+/** Rendered with the main checkout's env, so ports written as 80:80 and as ${API_PORT:-3000} both end up moved by the same step and fixed container names stop clashing. */
+export function slotOverride(config: string, slot: number): string | null {
+  let doc: J;
+  try {
+    doc = JSON.parse(config) as J;
+  } catch {
+    return null;
+  }
+  const out: string[] = [];
+  for (const [name, raw] of Object.entries((doc.services as J) ?? {})) {
+    const svc = raw as J;
+    const lines: string[] = [];
+    if (typeof svc.container_name === "string") lines.push("    container_name: !reset null");
+    const ports = Array.isArray(svc.ports) ? (svc.ports as J[]) : [];
+    if (ports.some((p) => p.published !== undefined && p.published !== "")) {
+      lines.push("    ports: !override");
+      for (const p of ports) {
+        const moved = p.published !== undefined && p.published !== "" ? { ...p, published: shiftPort(String(p.published), slot * PORT_STEP) } : p;
+        lines.push(`      - ${JSON.stringify(moved)}`);
+      }
+    }
+    if (lines.length) out.push(`  ${JSON.stringify(name)}:`, ...lines);
+  }
+  return out.length ? ["services:", ...out, ""].join("\n") : null;
 }

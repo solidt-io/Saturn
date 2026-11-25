@@ -15,10 +15,10 @@ export function SuggestModal() {
     <div class="overlay" onClick={(e) => e.target === e.currentTarget && setSt("suggest", null)}>
       <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="suggest-h">
         <div class="modal-head">
-          <h2 id="suggest-h">Suggested saturn.toml</h2>
+          <h2 id="suggest-h">saturn.toml</h2>
           <span class="muted small mono">{s.path}</span>
         </div>
-        <p class="hint">Saturn guessed this from the repo. Nothing is written until you save, and you can edit it first.</p>
+        <p class="hint">Optional. Saturn already reads your scripts and compose file; only add what it gets wrong. Nothing is written until you save.</p>
         <textarea class="code" rows={18} value={text()} onInput={(e) => setText(e.currentTarget.value)} spellcheck={false} />
         <div class="modal-actions">
           <button class="btn" onClick={() => setSt("suggest", null)}>

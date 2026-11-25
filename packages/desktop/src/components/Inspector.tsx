@@ -16,6 +16,8 @@ import {
 import { ago, agoText, duration, shortPath } from "../format.ts";
 import { mem, setPickService, stateDot } from "./ServicesView.tsx";
 
+const CHIPS = 8;
+
 function Services(p: { session: Session }) {
   const sv = () => st.services[p.session.cwd];
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -118,6 +120,8 @@ export function Inspector(p: { session: Session }) {
   const [editing, setEditing] = createSignal(false);
   let input!: HTMLInputElement;
   const cfg = () => st.repoCfg[p.session.id];
+  const [allTests, setAllTests] = createSignal(false);
+  const sources = () => [...new Set([...(cfg()?.commands ?? []), ...(cfg()?.tests ?? [])].map((c) => c.source))].join(" · ");
   const runs = () => st.runs[p.session.id] ?? [];
 
   const rename = async (title: string) => {
@@ -214,7 +218,7 @@ export function Inspector(p: { session: Session }) {
       <section>
         <div class="section-head">
           <h2>Tests</h2>
-          <button class="icon-btn small" onClick={() => void loadSessionInfo(p.session.id)} title="Reload saturn.toml">
+          <button class="icon-btn small" onClick={() => void loadSessionInfo(p.session.id)} title="Reload scripts">
             ↻
           </button>
         </div>
@@ -222,21 +226,26 @@ export function Inspector(p: { session: Session }) {
           when={cfg()?.tests.length}
           fallback={
             <div class="hint">
-              No tests in saturn.toml.{" "}
+              No test scripts found.{" "}
               <button class="linkish" onClick={() => void suggest()}>
-                Suggest one
+                Add one
               </button>
             </div>
           }
         >
           <div class="chips">
-            <For each={cfg()!.tests}>
+            <For each={allTests() ? cfg()!.tests : cfg()!.tests.slice(0, CHIPS)}>
               {(t) => (
-                <button class="chip" onClick={() => void runTest(p.session.id, t.name)} title={t.run}>
+                <button class="chip" onClick={() => void runTest(p.session.id, t.name)} title={`${t.run}${t.dir ? ` (in ${t.dir})` : ""}`}>
                   ▶ {t.name}
                 </button>
               )}
             </For>
+            <Show when={cfg()!.tests.length > CHIPS}>
+              <button class="linkish small" onClick={() => setAllTests(!allTests())}>
+                {allTests() ? "Show fewer" : `${cfg()!.tests.length - CHIPS} more`}
+              </button>
+            </Show>
           </div>
         </Show>
         <div class="runs">
@@ -249,7 +258,7 @@ export function Inspector(p: { session: Session }) {
       <section>
         <div class="section-head">
           <h2>Commands</h2>
-          <span class="muted small">{cfg()?.hasConfig ? "saturn.toml" : "detected"}</span>
+          <span class="muted small">{sources()}</span>
         </div>
         <Show when={cfg()?.commands.length} fallback={<div class="hint">No commands found.</div>}>
           <div class="commands">
@@ -263,11 +272,9 @@ export function Inspector(p: { session: Session }) {
             </For>
           </div>
         </Show>
-        <Show when={cfg() && !cfg()!.hasConfig}>
-          <button class="linkish" onClick={() => void suggest()}>
-            Suggest a saturn.toml for this repo
-          </button>
-        </Show>
+        <button class="linkish small" onClick={() => void suggest()}>
+          {cfg()?.hasConfig ? "Edit saturn.toml" : "Override in saturn.toml"}
+        </button>
         <Show when={cfg()?.errors.length}>
           <For each={cfg()!.errors}>{(e) => <div class="error-text">{e}</div>}</For>
         </Show>

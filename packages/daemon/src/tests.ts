@@ -123,6 +123,8 @@ const SUMMARIES: { re: RegExp; map: (m: RegExpMatchArray) => Partial<Parsed> }[]
   { re: /Tests?\s+(?:(\d+) failed\s*\|\s*)?(?:(\d+) passed)?(?:\s*\|\s*(\d+) skipped)?\s*\(\d+\)/g, map: (m) => ({ failed: +(m[1] ?? 0), passed: +(m[2] ?? 0), skipped: +(m[3] ?? 0) }) },
   { re: /Tests:\s+(?:(\d+) failed, )?(?:(\d+) skipped, )?(?:(\d+) passed, )?\d+ total/g, map: (m) => ({ failed: +(m[1] ?? 0), skipped: +(m[2] ?? 0), passed: +(m[3] ?? 0) }) },
   { re: /=+ (?:(\d+) failed)?,? ?(?:(\d+) passed)?,? ?(?:(\d+) skipped)?.* in [\d.]+s/g, map: (m) => ({ failed: +(m[1] ?? 0), passed: +(m[2] ?? 0), skipped: +(m[3] ?? 0) }) },
+  { re: /^[ℹ#] tests \d+\n[ℹ#] suites \d+\n[ℹ#] pass (\d+)\n[ℹ#] fail (\d+)\n(?:[ℹ#] cancelled \d+\n)?[ℹ#] skipped (\d+)/gm, map: (m) => ({ passed: +m[1], failed: +m[2], skipped: +m[3] }) },
+  { re: /^ {2}(\d+) (failed|flaky|skipped|passed)(?: \([\d.]+m?s\))?$/gm, map: (m) => ({ [m[2] === "flaky" ? "passed" : m[2]]: +m[1] }) },
 ];
 
 export function parseOutput(output: string, cwd: string, mustExist = true): Parsed {
@@ -186,6 +188,7 @@ export interface RunOpts {
   run: TestRun;
   shell: string;
   report: string | null;
+  env?: Record<string, string>;
   update(run: TestRun): void;
 }
 
@@ -200,7 +203,7 @@ export function runTest(o: RunOpts): Promise<TestRun> {
     let out = "";
     const child = spawn(o.shell, ["-lc", run.command], {
       cwd: run.cwd,
-      env: { ...process.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
+      env: { ...process.env, ...o.env, CI: "1", FORCE_COLOR: "0", NO_COLOR: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     const add = (b: Buffer): void => {

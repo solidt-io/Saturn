@@ -52,16 +52,39 @@ export interface SettleResult {
   summarizer: string | null;
 }
 
+export type ConfigSource =
+  | "saturn.toml"
+  | "saturn.local.toml"
+  | "package.json"
+  | "justfile"
+  | "Makefile"
+  | "composer.json"
+  | "deno.json"
+  | "Cargo.toml"
+  | "pyproject.toml"
+  | "phpunit.xml"
+  | "go.mod";
+
 export interface CommandDef {
   name: string;
   run: string;
-  source: "saturn.toml" | "saturn.local.toml" | "package.json" | "justfile" | "Makefile" | "composer.json";
+  dir: string | null;
+  source: ConfigSource;
+}
+
+/** Extra args and env that make a runner write JUnit XML; "{report}" is replaced with the file Saturn reads afterwards. */
+export interface Reporter {
+  args: string[];
+  env: Record<string, string>;
 }
 
 export interface TestDef {
   name: string;
   run: string;
+  dir: string | null;
+  source: ConfigSource;
   report: string | null;
+  reporter: Reporter | null;
 }
 
 export interface AgentDef {
