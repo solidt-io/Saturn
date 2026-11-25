@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { Session } from "@saturn/protocol";
-import { addProject, newShell, openSession, setSt, showArchived, st, unarchive } from "../state.ts";
+import { addProject, newShell, openSession, setSt, st } from "../state.ts";
 import { ago } from "../format.ts";
 
 function dot(s: Session): string {
@@ -54,6 +54,9 @@ export function Sidebar() {
         <button classList={{ navlink: true, on: st.view === "terminal" }} onClick={() => setSt("view", "terminal")}>
           Workspace
         </button>
+        <button classList={{ navlink: true, on: st.view === "sessions" }} onClick={() => setSt("view", "sessions")} title="Ctrl+Shift+S">
+          Sessions
+        </button>
         <button classList={{ navlink: true, on: st.view === "usage" }} onClick={() => setSt("view", "usage")}>
           Usage
         </button>
@@ -101,24 +104,6 @@ export function Sidebar() {
         </Show>
       </div>
 
-      <div class="sidebar-foot">
-        <button class="linkish" onClick={() => void showArchived(!st.showArchived)}>
-          {st.showArchived ? "Hide archived" : "Show archived"}
-        </button>
-        <Show when={st.showArchived}>
-          <For each={st.archived} fallback={<div class="hint">Nothing archived</div>}>
-            {(s) => (
-              <button class="session archived" onClick={() => void unarchive(s.id)} title="Restore">
-                <span class="dot dot-off" aria-hidden="true" />
-                <span class="session-body">
-                  <span class="session-title">{s.title}</span>
-                  <span class="session-meta">{ago(s.lastActivity)}</span>
-                </span>
-              </button>
-            )}
-          </For>
-        </Show>
-      </div>
     </nav>
   );
 }

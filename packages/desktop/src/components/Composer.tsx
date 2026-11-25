@@ -1,6 +1,7 @@
-import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import type { Attachment } from "@saturn/protocol";
 import { activeSession, attempt, call, currentProject, openSession, setSt, st } from "../state.ts";
+import type { ComposerSeed } from "../state.ts";
 
 const LAST_KEY = "saturn.composer";
 
@@ -15,12 +16,14 @@ function remembered(): { agent: string; model: string } | null {
 export function Composer() {
   const cur = activeSession();
   const last = remembered();
-  const [projectId, setProjectId] = createSignal(currentProject()?.id ?? "");
-  const [branch, setBranch] = createSignal(cur?.branch ?? "");
+  const seed: ComposerSeed | null = st.seed ? JSON.parse(JSON.stringify(st.seed)) : null;
+  const [projectId, setProjectId] = createSignal(seed?.projectId ?? currentProject()?.id ?? "");
+  const [branch, setBranch] = createSignal(seed ? (seed.branch ?? "") : (cur?.branch ?? ""));
+  const [extra, setExtra] = createSignal<Attachment[]>(seed?.attachments ?? []);
   const [branches, setBranches] = createSignal<string[]>([]);
-  const [agent, setAgent] = createSignal(last?.agent ?? st.agents[0]?.name ?? "claude");
-  const [model, setModel] = createSignal(last?.model ?? "");
-  const [prompt, setPrompt] = createSignal("");
+  const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? st.agents[0]?.name ?? "claude");
+  const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
+  const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
   const [preview, setPreview] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const [attachFails, setAttachFails] = createSignal(false);
@@ -36,16 +39,20 @@ export function Composer() {
 
   const attachments = (): Attachment[] => {
     const r = lastFailed();
-    if (!attachFails() || !r) return [];
+    if (!attachFails() || !r) return extra();
     const lines = r.failures.map((f) => `${f.file ?? "?"}:${f.line ?? ""} ${f.name} — ${f.message}`.trim());
-    return [{ kind: "test", label: `${r.name}: ${r.failed} failed`, value: `${r.command} failed in ${r.cwd}\n${lines.join("\n")}` }];
+    return [...extra(), { kind: "test", label: `${r.name}: ${r.failed} failed`, value: `${r.command} failed in ${r.cwd}\n${lines.join("\n")}` }];
   };
 
   createEffect(
-    on(agent, () => {
+    on(agent, (_, prev) => {
       const def = agentDef();
-      if (def && def.models.length && !def.models.includes(model())) setModel(def.models[0]);
-      if (def && !def.models.length && model() && !last) setModel("");
+      if (!def) return;
+      if (prev === undefined) {
+        if (!model() && def.models.length) setModel(def.models[0]);
+        return;
+      }
+      setModel(def.models[0] ?? "");
     }),
   );
 
@@ -55,7 +62,8 @@ export function Composer() {
       const r = await call("projects.branches", { id: pid }).catch(() => null);
       if (!r) return;
       setBranches(r.branches);
-      if (!branch() || !(cur && cur.projectId === pid)) setBranch(r.current ?? "");
+      const keep = seed ? seed.projectId === pid : cur?.projectId === pid;
+      if (!branch() || !keep) setBranch(r.current ?? "");
     }),
   );
 
@@ -72,7 +80,13 @@ export function Composer() {
     }, 120);
   });
 
-  onMount(() => requestAnimationFrame(() => ta.focus()));
+  onMount(() =>
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.setSelectionRange(ta.value.length, ta.value.length);
+    }),
+  );
+  onCleanup(() => setSt("seed", null));
 
   const start = async () => {
     if (busy() || !prompt().trim() || !projectId()) return;
@@ -181,11 +195,20 @@ export function Composer() {
           />
         </label>
 
-        <Show when={lastFailed()}>
+        <Show when={extra().length || lastFailed()}>
           <div class="chips">
-            <button classList={{ chip: true, on: attachFails() }} onClick={() => setAttachFails(!attachFails())}>
-              {attachFails() ? "✓ " : "+ "}Attach failing {lastFailed()!.name} ({lastFailed()!.failed})
-            </button>
+            <For each={extra()}>
+              {(a) => (
+                <button class="chip on" onClick={() => setExtra(extra().filter((x) => x !== a))} title={`${a.value}\nClick to remove`}>
+                  ✓ {a.label} ×
+                </button>
+              )}
+            </For>
+            <Show when={lastFailed()}>
+              <button classList={{ chip: true, on: attachFails() }} onClick={() => setAttachFails(!attachFails())}>
+                {attachFails() ? "✓ " : "+ "}Attach failing {lastFailed()!.name} ({lastFailed()!.failed})
+              </button>
+            </Show>
           </div>
         </Show>
 

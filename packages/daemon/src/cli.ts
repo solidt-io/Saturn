@@ -15,6 +15,8 @@ usage:
   saturn projects                        list projects
   saturn add <dir...> [--name N]         add a project with one or more repos
   saturn ls [--archived]                 list sessions
+  saturn search <words> [-p project]     search all sessions, including settled ones
+  saturn settle [id] [--notes TEXT]      summary to the project wiki, then archive (default: this session)
   saturn new [-a agent] [-m model] [-p project] [-b branch] <prompt>
   saturn shell [-p project] [-b branch]  open a shell session
   saturn open <file[:line]>              open a file in the editor (inside a session)
@@ -193,6 +195,27 @@ async function main(): Promise<void> {
           const where = `${projects.get(s.projectId) ?? "?"}${s.branch ? `@${s.branch}` : ""}`;
           console.log(`${s.id}  ${s.status.padEnd(7)} ${s.kind.padEnd(7)} ${where.padEnd(28)} ${s.title}`);
         }
+        break;
+      }
+      case "search": {
+        const pname = opt("--project", "-p");
+        const projects = await c.call("projects.list", {});
+        const pid = pname ? findProject(projects, pname).id : undefined;
+        const names = new Map(projects.map((p) => [p.id, p.name]));
+        for (const h of await c.call("sessions.search", { query: argv.join(" "), projectId: pid, limit: 50 })) {
+          const s = h.session;
+          const state = s.settledAt ? "settled" : s.archived ? "archived" : s.status;
+          console.log(`${s.id}  ${state.padEnd(8)} ${`${names.get(s.projectId) ?? "?"}${s.branch ? `@${s.branch}` : ""}`.padEnd(28)} ${s.title}`);
+          if (h.snippet) console.log(`          ${h.snippet.replace(/\s+/g, " ").replace(/\u0001/g, "\x1b[1m").replace(/\u0002/g, "\x1b[0m")}`);
+          if (s.summaryPath) console.log(`          ${s.summaryPath}`);
+        }
+        break;
+      }
+      case "settle": {
+        const notes = opt("--notes");
+        const sid = argv[0] ?? needSession();
+        const r = await c.call("sessions.settle", { id: sid, notes });
+        console.log(`settled to ${r.path}${r.summarizer ? " (summary is being written)" : ""}`);
         break;
       }
       case "new": {

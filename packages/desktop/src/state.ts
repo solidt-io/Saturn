@@ -2,6 +2,7 @@ import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
 import type {
   AgentDef,
+  Attachment,
   Hello,
   Method,
   Params,
@@ -29,7 +30,16 @@ declare global {
   }
 }
 
-export type View = "terminal" | "usage" | "wiki";
+export type View = "terminal" | "usage" | "wiki" | "sessions";
+
+export interface ComposerSeed {
+  projectId: string;
+  branch: string | null;
+  agent: string | null;
+  model: string | null;
+  prompt: string;
+  attachments: Attachment[];
+}
 
 export interface State {
   conn: "connecting" | "open" | "closed";
@@ -47,11 +57,11 @@ export interface State {
   wiki: WikiStatus | null;
   agents: AgentDef[];
   composer: boolean;
+  seed: ComposerSeed | null;
+  settle: string | null;
   palette: boolean;
   suggest: { projectId: string; repo: string; path: string; content: string } | null;
   toast: { text: string; kind: "info" | "error" } | null;
-  showArchived: boolean;
-  archived: Session[];
 }
 
 export const [st, setSt] = createStore<State>({
@@ -70,11 +80,11 @@ export const [st, setSt] = createStore<State>({
   wiki: null,
   agents: [],
   composer: false,
+  seed: null,
+  settle: null,
   palette: false,
   suggest: null,
   toast: null,
-  showArchived: false,
-  archived: [],
 });
 
 let client: SaturnClient | null = null;
@@ -188,6 +198,10 @@ export async function init(): Promise<void> {
   );
   client.on("usage.changed", (u) => setSt("usage", u));
   client.on("wiki.changed", (w) => setSt("wiki", w));
+  client.on("session.settled", (e) => {
+    if (e.error) toast(`Summary failed: ${e.error}`, "error");
+    else if (e.summarized) toast("Settle summary written");
+  });
   await client.connect().catch((e: Error) => setSt("error", e.message));
   setInterval(() => {
     if (st.conn === "open") void refreshUsage(false);
@@ -293,15 +307,27 @@ export async function runCommand(sessionId: string, name: string): Promise<void>
   }
 }
 
-export async function showArchived(on: boolean): Promise<void> {
-  setSt("showArchived", on);
-  if (on) setSt("archived", (await call("sessions.list", { archived: true }).catch(() => [])).reverse());
+export async function reopen(s: Session): Promise<void> {
+  if (s.archived) {
+    const r = await attempt(call("sessions.archive", { id: s.id, archived: false }));
+    if (!r) return;
+    setSt("sessions", r.id, r);
+  } else if (!st.sessions[s.id]) setSt("sessions", s.id, s);
+  openSession(s.id);
 }
 
-export async function unarchive(id: string): Promise<void> {
-  const s = await attempt(call("sessions.archive", { id, archived: false }));
-  if (!s) return;
-  setSt("sessions", s.id, s);
-  setSt("archived", (list) => list.filter((x) => x.id !== id));
-  openSession(s.id);
+export function continueFrom(s: Session): void {
+  if (!s.summaryPath) return;
+  setSt({
+    seed: {
+      projectId: s.projectId,
+      branch: s.branch,
+      agent: s.kind === "agent" && st.agents.some((a) => a.name === s.agent) ? s.agent : null,
+      model: s.kind === "agent" ? s.model : null,
+      prompt: `Continue the work from the settled session "${s.title}". Its summary is attached; read it first.\n\n`,
+      attachments: [{ kind: "file", label: `Settled: ${s.title}`, value: s.summaryPath }],
+    },
+    composer: true,
+    palette: false,
+  });
 }

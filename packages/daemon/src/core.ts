@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { PROTOCOL_VERSION } from "@saturn/protocol";
 import type {
   Attachment,
@@ -14,6 +14,7 @@ import type {
   Result,
   Session,
   SessionKind,
+  SettleResult,
   TestRun,
   Usage,
   WikiStatus,
@@ -30,6 +31,8 @@ import { loadRepoConfig, suggestRepoConfig } from "./repo-config.ts";
 import { runTest } from "./tests.ts";
 import { machine, plans } from "./usage.ts";
 import { dueAt, initWiki, syncWiki } from "./wiki.ts";
+import { PENDING, fillSummary, searchBody, gitFacts, runSummarizer, settleDir, settleFile, settleMarkdown, stripAnsi, summaryPrompt } from "./settle.ts";
+import type { SettleFacts } from "./settle.ts";
 
 export const VERSION = "0.1.0";
 const WIKI_PROJECT = "wiki";
@@ -115,6 +118,7 @@ export class Core {
     const next = { ...s, ...patch };
     if (s.status === "exited" && patch.status && patch.status !== "exited" && !this.pty.has(sid)) return s;
     this.store.saveSession(next);
+    if (patch.title !== undefined && patch.title !== s.title) this.store.index(next);
     this.emit("session.changed", next);
     return next;
   }
@@ -159,6 +163,7 @@ export class Core {
     title: string;
     agent?: string | null;
     model?: string | null;
+    prompt?: string | null;
     cwd?: string;
   }): Session {
     const loc = input.cwd
@@ -183,8 +188,12 @@ export class Core {
       archived: false,
       createdAt: now,
       lastActivity: now,
+      prompt: input.prompt ?? null,
+      settledAt: null,
+      summaryPath: null,
     };
     this.store.saveSession(s);
+    this.store.index(s);
     this.spawn(s);
     this.emit("session.changed", s);
     return s;
@@ -281,6 +290,57 @@ export class Core {
     return p;
   }
 
+  private settle(sid: string, notes: string, dryRun: boolean): SettleResult {
+    const s = this.session(sid);
+    const project = this.project(s.projectId);
+    const cfg = this.config();
+    const dir = settleDir(project, cfg.wiki.path, this.paths.data);
+    const at = Date.now();
+    const path = settleFile(dir, s, at);
+    const summarizer = cfg.settle.run;
+    if (dryRun) return { session: s, path, summarizer };
+
+    const summary = [notes.trim(), summarizer ? PENDING : ""].filter(Boolean).join("\n\n") ||
+      "_No summary. Write notes when you settle, or set `[settle] run` in config.toml to have an agent write one._";
+    const facts: SettleFacts = {
+      session: s,
+      project,
+      settledAt: at,
+      runs: this.store.runs(sid),
+      git: gitFacts(s.cwd, s.createdAt),
+      transcript: stripAnsi(this.pty.scrollback(sid)),
+      summary,
+    };
+    mkdirSync(dirname(path), { recursive: true });
+    const md = settleMarkdown(facts);
+    writeFileSync(path, md);
+    this.pty.kill(sid);
+    const next = this.patch(sid, { archived: true, settledAt: at, summaryPath: path })!;
+    this.store.index(next, searchBody(md));
+
+    if (summarizer) {
+      const cwd = existsSync(s.cwd) ? s.cwd : dirname(path);
+      runSummarizer(summarizer, summaryPrompt(facts), cfg.shell, cwd)
+        .then((text) => {
+          fillSummary(path, text);
+          return null;
+        })
+        .catch((e: Error) => {
+          fillSummary(path, `_Summarizer failed: ${e.message}_`);
+          return e.message;
+        })
+        .then((error) => {
+          if (this.closed) return;
+          const cur = this.store.session(sid);
+          if (cur && existsSync(path)) this.store.index(cur, searchBody(readFileSync(path, "utf8")));
+          this.emit("session.settled", { id: sid, path, summarized: !error, error });
+        });
+    } else {
+      this.emit("session.settled", { id: sid, path, summarized: false, error: null });
+    }
+    return { session: next, path, summarizer };
+  }
+
   private schedule(): void {
     const w = this.config().wiki;
     if (!w.path || !existsSync(w.path)) return;
@@ -360,6 +420,8 @@ export class Core {
         this.spawn(s);
         return this.patch(sid, { status: "running", exitCode: null, lastActivity: Date.now(), archived: false })!;
       },
+      "sessions.search": ({ query, projectId, limit }) => this.store.search(query, projectId ?? null, Math.min(Math.max(limit ?? 100, 1), 500)),
+      "sessions.settle": ({ id: sid, notes, dryRun }) => this.settle(sid, notes ?? "", !!dryRun),
 
       "pty.attach": ({ id: sid, cols, rows }) => {
         this.session(sid);
@@ -403,7 +465,7 @@ export class Core {
       "compose.start": ({ projectId, repo, branch, agent, model, prompt, attachments }) => {
         if (!prompt.trim()) throw new Error("write a prompt first");
         const inner = this.agentArgv(agent, model, prompt, attachments);
-        return this.start({ project: this.project(projectId), repo, branch, kind: "agent", inner, title: titleFrom(prompt), agent, model });
+        return this.start({ project: this.project(projectId), repo, branch, kind: "agent", inner, title: titleFrom(prompt), agent, model, prompt: prompt.trim() });
       },
 
       "editor.open": ({ sessionId, file, line }) => {
@@ -416,7 +478,7 @@ export class Core {
           kind: "editor",
           inner,
           title: `${basename(abs)}${line ? `:${line}` : ""}`,
-          cwd: s.cwd,
+          cwd: existsSync(s.cwd) ? s.cwd : dirname(abs),
         });
       },
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ago, agoText, duration, shortPath, until } from "../src/format.ts";
+import { ago, agoText, duration, shortPath, marked, until } from "../src/format.ts";
 
 describe("format", () => {
   const now = 1_800_000_000_000;
@@ -23,5 +23,18 @@ describe("format", () => {
     expect(shortPath("/home/m/dev/x", "/home/m")).toBe("~/dev/x");
     expect(shortPath("/home/m", "/home/m")).toBe("~");
     expect(shortPath("/home/m2/x", "/home/m")).toBe("/home/m2/x");
+  });
+});
+
+describe("marked", () => {
+  it("splits a search snippet into plain and highlighted parts", () => {
+    expect(marked("…fix the \u0001rate\u0002 \u0001limit\u0002er…")).toEqual([
+      { text: "…fix the ", hit: false },
+      { text: "rate", hit: true },
+      { text: " ", hit: false },
+      { text: "limit", hit: true },
+      { text: "er…", hit: false },
+    ]);
+    expect(marked("plain")).toEqual([{ text: "plain", hit: false }]);
   });
 });

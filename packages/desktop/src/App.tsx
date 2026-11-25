@@ -10,6 +10,8 @@ import { UsageSummary, UsageView } from "./components/UsageView.tsx";
 import { WikiView } from "./components/WikiView.tsx";
 import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
+import { SettleModal } from "./components/SettleModal.tsx";
+import { SessionsView } from "./components/SessionsView.tsx";
 
 function Logo() {
   return (
@@ -119,6 +121,9 @@ export function App() {
             <Match when={st.view === "wiki"}>
               <WikiView />
             </Match>
+            <Match when={st.view === "sessions"}>
+              <SessionsView />
+            </Match>
           </Switch>
           <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
             <Show when={st.tabs.length}>
@@ -144,6 +149,9 @@ export function App() {
       </Show>
       <Show when={st.suggest}>
         <SuggestModal />
+      </Show>
+      <Show when={st.settle}>
+        <SettleModal id={st.settle!} />
       </Show>
       <Show when={st.toast}>
         <div class={`toast toast-${st.toast!.kind}`} role="status">

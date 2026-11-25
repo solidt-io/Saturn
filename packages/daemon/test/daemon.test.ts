@@ -24,7 +24,7 @@ beforeAll(async () => {
   process.env.SATURN_HOME = join(root, "home");
   const p = paths();
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
-  writeFileSync(join(p.config, "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n`);
+  writeFileSync(join(p.config, "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[settle]\nrun = "head -c 33"\n`);
 
   mkdirSync(join(repo, "src"), { recursive: true });
   writeFileSync(join(repo, "src/a.js"), "export const x = 1;\n");
@@ -135,5 +135,30 @@ describe("saturnd", () => {
     const cfg = readFileSync(join(paths().config, "config.toml"), "utf8");
     expect(cfg).toContain("03:30");
     expect(cfg).toContain("[agents.echo]");
+  });
+
+  it("settles a session into the project wiki and finds it again", async () => {
+    const s = await client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "tune the zebra cache" });
+    await new Promise((r) => setTimeout(r, 300));
+    const dry = await client.call("sessions.settle", { id: s.id, dryRun: true });
+    expect(dry.path).toBe(join(root, "wiki", "projects", "demo", "sessions", `${new Date().toISOString().slice(0, 10)}-tune-the-zebra-cache.md`));
+    expect(dry.summarizer).toBe("head -c 33");
+    expect(existsSync(dry.path)).toBe(false);
+    const done = new Promise<{ summarized: boolean }>((resolve) => {
+      client.on("session.settled", (e) => {
+        if (e.id === s.id) resolve(e);
+      });
+    });
+    const r = await client.call("sessions.settle", { id: s.id, notes: "Picked LRU." });
+    expect(r.session).toMatchObject({ archived: true, summaryPath: dry.path });
+    expect(r.session.settledAt).toBeGreaterThan(0);
+    expect((await done).summarized).toBe(true);
+    const md = readFileSync(dry.path, "utf8");
+    expect(md).toContain("Picked LRU.\n\nYou are closing a finished coding");
+    expect(md).toContain("agent: tune the zebra cache");
+    const hits = await client.call("sessions.search", { query: "zebra" });
+    expect(hits.map((h) => h.session.id)).toEqual([s.id]);
+    const byBody = await client.call("sessions.search", { query: "closing finished" });
+    expect(byBody.map((h) => h.session.id)).toContain(s.id);
   });
 });

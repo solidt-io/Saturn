@@ -1,5 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import type { Project, Session, TestRun } from "@saturn/protocol";
+import { MARK_CLOSE, MARK_OPEN } from "@saturn/protocol";
+import type { Project, Session, SessionHit, TestRun } from "@saturn/protocol";
 
 const SCHEMA = `
 create table if not exists projects (
@@ -44,7 +45,19 @@ create table if not exists test_runs (
 );
 create index if not exists test_runs_session on test_runs(session_id, started_at);
 create table if not exists kv (key text primary key, value text not null);
+create virtual table if not exists session_fts using fts5(id unindexed, title, prompt, body, tokenize = 'unicode61 remove_diacritics 2');
 `;
+
+const COLUMNS: [string, string][] = [
+  ["prompt", "text"],
+  ["settled_at", "integer"],
+  ["summary_path", "text"],
+];
+
+export function ftsQuery(text: string): string | null {
+  const words = text.match(/[\p{L}\p{N}_]+/gu);
+  return words?.length ? words.map((w) => `"${w}"*`).join(" ") : null;
+}
 
 type Row = Record<string, unknown>;
 
@@ -74,6 +87,9 @@ function toSession(r: Row): Session {
     archived: n(r.archived) === 1,
     createdAt: n(r.created_at),
     lastActivity: n(r.last_activity),
+    prompt: ns(r.prompt),
+    settledAt: r.settled_at === null || r.settled_at === undefined ? null : n(r.settled_at),
+    summaryPath: ns(r.summary_path),
   };
 }
 
@@ -102,6 +118,11 @@ export class Store {
     this.db = new DatabaseSync(file);
     this.db.exec("pragma journal_mode = wal; pragma busy_timeout = 2000;");
     this.db.exec(SCHEMA);
+    const have = new Set((this.db.prepare("pragma table_info(sessions)").all() as Row[]).map((r) => s(r.name)));
+    for (const [col, type] of COLUMNS) if (!have.has(col)) this.db.exec(`alter table sessions add column ${col} ${type}`);
+    this.db.exec(
+      "insert into session_fts (id, title, prompt, body) select id, title, coalesce(prompt, ''), '' from sessions where id not in (select id from session_fts)",
+    );
   }
 
   close(): void {
@@ -149,11 +170,12 @@ export class Store {
     this.db
       .prepare(
         `insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-           status, exit_code, archived, created_at, last_activity)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
            status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
-           last_activity = excluded.last_activity, command = excluded.command`,
+           last_activity = excluded.last_activity, command = excluded.command,
+           settled_at = excluded.settled_at, summary_path = excluded.summary_path`,
       )
       .run(
         x.id,
@@ -172,7 +194,42 @@ export class Store {
         x.archived ? 1 : 0,
         x.createdAt,
         x.lastActivity,
+        x.prompt,
+        x.settledAt,
+        x.summaryPath,
       );
+  }
+
+  index(x: Session, body?: string): void {
+    const prev = this.db.prepare("select body from session_fts where id = ?").get(x.id) as Row | undefined;
+    this.db.prepare("delete from session_fts where id = ?").run(x.id);
+    this.db
+      .prepare("insert into session_fts (id, title, prompt, body) values (?, ?, ?, ?)")
+      .run(x.id, x.title, x.prompt ?? "", body ?? (prev ? s(prev.body) : ""));
+  }
+
+  search(query: string, projectId: string | null, limit: number): SessionHit[] {
+    const q = ftsQuery(query);
+    const where = projectId ? "and s.project_id = ?" : "";
+    const args: (string | number)[] = [];
+    if (!q) {
+      if (projectId) args.push(projectId);
+      args.push(limit);
+      const rows = this.db.prepare(`select s.* from sessions s where 1 = 1 ${where} order by s.last_activity desc limit ?`).all(...args) as Row[];
+      return rows.map((r) => ({ session: toSession(r), snippet: null }));
+    }
+    args.push(q);
+    if (projectId) args.push(projectId);
+    args.push(limit);
+    const rows = this.db
+      .prepare(
+        `select s.*, snippet(session_fts, -1, '${MARK_OPEN}', '${MARK_CLOSE}', '…', 12) as snip
+         from session_fts f join sessions s on s.id = f.id
+         where session_fts match ? ${where}
+         order by bm25(session_fts, 0, 10, 4, 1), s.last_activity desc limit ?`,
+      )
+      .all(...args) as Row[];
+    return rows.map((r) => ({ session: toSession(r), snippet: ns(r.snip) }));
   }
 
   runs(sessionId: string): TestRun[] {

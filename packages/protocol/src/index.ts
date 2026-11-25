@@ -1,5 +1,7 @@
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 7317;
+export const MARK_OPEN = "\u0001";
+export const MARK_CLOSE = "\u0002";
 
 export type SessionKind = "shell" | "agent" | "editor" | "command";
 export type SessionStatus = "running" | "idle" | "exited";
@@ -34,6 +36,20 @@ export interface Session {
   archived: boolean;
   createdAt: number;
   lastActivity: number;
+  prompt: string | null;
+  settledAt: number | null;
+  summaryPath: string | null;
+}
+
+export interface SessionHit {
+  session: Session;
+  snippet: string | null;
+}
+
+export interface SettleResult {
+  session: Session;
+  path: string;
+  summarizer: string | null;
 }
 
 export interface CommandDef {
@@ -167,6 +183,8 @@ export interface Methods {
   "sessions.archive": { params: { id: string; archived: boolean }; result: Session };
   "sessions.kill": { params: { id: string }; result: null };
   "sessions.restart": { params: { id: string }; result: Session };
+  "sessions.search": { params: { query: string; projectId?: string; limit?: number }; result: SessionHit[] };
+  "sessions.settle": { params: { id: string; notes?: string; dryRun?: boolean }; result: SettleResult };
   "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };
   "pty.detach": { params: { id: string }; result: null };
   "pty.input": { params: { id: string; data: string }; result: null };
@@ -209,6 +227,7 @@ export type Result<M extends Method> = Methods[M]["result"];
 export interface Events {
   "session.changed": Session;
   "session.removed": { id: string };
+  "session.settled": { id: string; path: string; summarized: boolean; error: string | null };
   "project.changed": Project;
   "project.removed": { id: string };
   "pty.data": { id: string; data: string };

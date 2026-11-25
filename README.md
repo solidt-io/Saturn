@@ -34,6 +34,7 @@ pnpm saturn add ~/dev/my-app       # add a project (several folders = several re
 pnpm saturn shell                  # open a shell session
 pnpm saturn new -a claude "fix the flaky login test"
 pnpm saturn ls
+pnpm saturn search rate limit
 pnpm saturn status
 ```
 
@@ -68,6 +69,7 @@ ssh -N -L 7318:127.0.0.1:7317 server &
 ssh server 'node ~/dev/saturn/packages/daemon/src/cli.ts token'
 SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm desktop
 SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm saturn ls
+pnpm saturn search rate limit
 ```
 
 On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
@@ -152,6 +154,27 @@ at = "03:00"
 - Missed runs, for example while the laptop was asleep, catch up within 12 hours. **Sync now** and **Run maintainer now** are on the Wiki page, and also available as `saturn wiki sync` and `saturn wiki maintain`.
 - The wiki also shows up as a project, so you can open a shell or an agent in it.
 
+## Settle and session search
+
+When a session is done, **Settle** (Ctrl+Shift+E, the session panel, or `saturn settle` inside it) writes a markdown file to the project's wiki folder, stops the session and archives it:
+
+```
+~/wiki/projects/<project>/sessions/2026-11-24-add-rate-limiting.md
+```
+
+The file has frontmatter (project, branch, agent, times), your notes, the prompt, commits made during the session and uncommitted changes, the latest result of each test with its failures, and the end of the transcript. A project with its own wiki folder (`projects.update`) uses that instead, and without a wiki the files go to `~/.local/share/saturn/settled/`.
+
+To have an agent write the summary, set a command that reads a prompt and prints markdown. If the template has no `{prompt}`, the prompt arrives on stdin:
+
+```toml
+[settle]
+run = "claude -p --model haiku"
+```
+
+Saturn fills in "What was done", "Decisions" and "Open threads" when it finishes. The daily wiki sync commits the file.
+
+**Sessions** (Ctrl+Shift+S, or `saturn search <words>`) searches every session, live, archived or settled, by title, prompt and settle summary. A settled session has **Continue**, which opens the composer on the same project, branch and agent with the summary attached.
+
 ## Usage
 
 The Usage page and `saturn status` show plan limits for Claude (from `~/.claude/.credentials.json`) and Codex (from `~/.codex/auth.json`), plus CPU, RAM, load and running agents on the machine. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these files and never refreshes the logins. If one has expired, start that CLI once.
@@ -169,6 +192,8 @@ The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the 
 | Alt+1…9 | Jump to tab |
 | Ctrl+Shift+W | Close tab (the session keeps running) |
 | Ctrl+Shift+T | Run the first test of the current session |
+| Ctrl+Shift+S | Sessions: search everything |
+| Ctrl+Shift+E | Settle the current session |
 | Ctrl+Shift+U | Usage |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in the terminal |
 | Ctrl+Enter | Start, in the composer |
@@ -188,7 +213,7 @@ pnpm --filter @saturn/desktop dev            # Electron pointed at it (second te
 
 ## Not built yet
 
-Settle (session summary into the project wiki), the Forge/Repos view (PRs, CI, issues), the Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
+The Forge/Repos view (PRs, CI, issues), the Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
 
 ## License
 

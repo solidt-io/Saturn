@@ -8,11 +8,19 @@ export interface Shortcut {
 
 export const shortcuts: Shortcut[] = [
   { keys: "Ctrl+Shift+P", label: "Command palette", run: () => setSt({ palette: !st.palette, composer: false }) },
-  { keys: "Ctrl+Shift+N", label: "New agent session", run: () => setSt({ composer: !st.composer, palette: false }) },
+  { keys: "Ctrl+Shift+N", label: "New agent session", run: () => setSt({ composer: !st.composer, palette: false, seed: null }) },
   { keys: "Ctrl+`", label: "New shell here", run: () => void newShell() },
   { keys: "Ctrl+Shift+W", label: "Close tab (session keeps running)", run: () => st.active && closeTab(st.active) },
   { keys: "Ctrl+Tab", label: "Next tab", run: () => cycleTab(1) },
   { keys: "Ctrl+Shift+Tab", label: "Previous tab", run: () => cycleTab(-1) },
+  { keys: "Ctrl+Shift+S", label: "Sessions: search all", run: () => setSt("view", st.view === "sessions" ? "terminal" : "sessions") },
+  {
+    keys: "Ctrl+Shift+E",
+    label: "Settle this session",
+    run: () => {
+      if (st.active && st.view === "terminal") setSt("settle", st.active);
+    },
+  },
   { keys: "Ctrl+Shift+U", label: "Usage", run: () => setSt("view", st.view === "usage" ? "terminal" : "usage") },
   {
     keys: "Ctrl+Shift+T",
@@ -51,8 +59,8 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 
 export function handleKey(e: KeyboardEvent): boolean {
   const c = combo(e);
-  if (c === "Escape" && (st.palette || st.composer || st.suggest)) {
-    setSt({ palette: false, composer: false, suggest: null });
+  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle)) {
+    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null });
     return true;
   }
   const idx = tabIndex(c);

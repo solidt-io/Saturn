@@ -131,7 +131,10 @@ export function WikiView() {
       <div class="card">
         <WikiForm />
       </div>
-      <p class="hint">Per-project wikis and Settle writing summaries here come next. The wiki also shows up as a project, so you can open a shell or an agent in it.</p>
+      <p class="hint">
+        Settle writes session summaries to <code>projects/&lt;project&gt;/sessions/</code> in this wiki, unless a project has its own wiki folder. The wiki
+        also shows up as a project, so you can open a shell or an agent in it.
+      </p>
     </div>
   );
 }

@@ -21,6 +21,7 @@ export interface Config {
   editor: string;
   agents: AgentDef[];
   wiki: WikiConfig;
+  settle: { run: string | null };
 }
 
 export const DEFAULT_AGENTS: AgentDef[] = [
@@ -62,6 +63,7 @@ export function parseConfig(raw: Table): Config {
   const wiki = table(raw.wiki);
   const sync = table(wiki.sync);
   const maint = table(wiki.maintainer);
+  const settle = table(raw.settle);
 
   const agents = DEFAULT_AGENTS.map((a) => ({ ...a, models: [...a.models] }));
   for (const [name, v] of Object.entries(table(raw.agents))) {
@@ -93,6 +95,7 @@ export function parseConfig(raw: Table): Config {
         prompt: str(maint.prompt) ?? DEFAULT_MAINTAINER_PROMPT,
       },
     },
+    settle: { run: str(settle.run) },
   };
 }
 

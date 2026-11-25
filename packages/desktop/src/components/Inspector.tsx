@@ -146,13 +146,13 @@ export function Inspector(p: { session: Session }) {
               const ok = await attempt(call("sessions.archive", { id: p.session.id, archived: true }));
               if (ok) {
                 closeTab(p.session.id);
-                toast("Archived. Find it under Show archived.");
+                toast("Archived. Find it under Sessions.");
               }
             }}
           >
             Archive
           </button>
-          <button class="btn" disabled title="Settle comes after the MVP: summary to the project wiki">
+          <button class="btn" onClick={() => setSt("settle", p.session.id)} title="Write a summary to the project wiki and archive">
             Settle
           </button>
         </div>

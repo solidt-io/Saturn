@@ -1,3 +1,5 @@
+import { MARK_CLOSE, MARK_OPEN } from "@saturn/protocol";
+
 export function ago(ms: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
   if (s < 45) return "now";
@@ -28,4 +30,18 @@ export function duration(ms: number): string {
 
 export function shortPath(p: string, home: string | undefined): string {
   return home && (p === home || p.startsWith(home + "/")) ? "~" + p.slice(home.length) : p;
+}
+
+export function marked(snippet: string): { text: string; hit: boolean }[] {
+  const out: { text: string; hit: boolean }[] = [];
+  for (const part of snippet.split(MARK_OPEN)) {
+    const close = part.indexOf(MARK_CLOSE);
+    if (close < 0) {
+      if (part) out.push({ text: part, hit: false });
+      continue;
+    }
+    out.push({ text: part.slice(0, close), hit: true });
+    if (close + 1 < part.length) out.push({ text: part.slice(close + 1), hit: false });
+  }
+  return out;
 }
