@@ -120,7 +120,7 @@ export class Core {
         this.patch(sessionId, { status: busy ? "running" : "idle", lastActivity: Date.now() });
       },
       ref: (sid, ref) => this.patch(sid, { ref }),
-      opts: (s) => ({ bin: this.chatBinary(s), cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s), mcp: this.mcpFor(s) }),
+      opts: (s) => ({ ...this.chatCommand(s), label: s.agent ?? s.driver ?? "agent", cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s), mcp: this.mcpFor(s) }),
     });
     for (const s of this.store.allSessions()) {
       const status = s.view === "chat" ? "idle" : "exited";
@@ -346,6 +346,15 @@ export class Core {
     return (def && agentBinary(def.run)) || s.driver || "";
   }
 
+  /** Claude and Codex are run with their own flags; an ACP agent's server command is configured whole. */
+  private chatCommand(s: Session): { bin: string; args?: string[] } {
+    const def = this.config().agents.find((a) => a.name === s.agent);
+    if (s.driver !== "acp") return { bin: this.chatBinary(s) };
+    const argv = def?.acp ? fillTemplate(def.acp, { model: s.model }) : [];
+    if (!argv.length) throw new Error(`${s.agent ?? "this agent"} has no acp command in config.toml`);
+    return { bin: argv[0], args: argv.slice(1) };
+  }
+
   private fullPrompt(prompt: string, attachments: Attachment[] = []): string {
     const full = prompt.trim();
     return attachments.length ? full + "\n\nContext:\n" + attachments.map((a) => `- ${a.kind}: ${a.value}`).join("\n") : full;
@@ -432,7 +441,7 @@ export class Core {
     await this.chat.stop(sid);
     await this.ptyGone(sid);
     if (!existsSync(s.cwd)) throw new Error(`${s.cwd} no longer exists`);
-    const next = this.patch(sid, { view: "terminal", command: this.wrap("agent", resumeArgv(s, this.chatBinary(s)), []), status: "running", exitCode: null, lastActivity: Date.now() })!;
+    const next = this.patch(sid, { view: "terminal", command: this.wrap("agent", resumeArgv(s, this.chatBinary(s), this.config().agents.find((a) => a.name === s.agent)?.resume), []), status: "running", exitCode: null, lastActivity: Date.now() })!;
     this.spawn(next);
     return next;
   }

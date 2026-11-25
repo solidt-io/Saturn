@@ -11,6 +11,7 @@ import {
   runTest,
   setSt,
   st,
+  canSwitch,
   switchView,
   toast,
 } from "../state.ts";
@@ -186,7 +187,7 @@ export function Inspector(p: { session: Session }) {
           <dt>started</dt>
           <dd>{agoText(p.session.createdAt)}</dd>
         </dl>
-        <Show when={p.session.driver && p.session.ref}>
+        <Show when={canSwitch(p.session)}>
           <div class="seg" role="radiogroup" aria-label="Show as">
             <For each={["chat", "terminal"] as const}>
               {(v) => (

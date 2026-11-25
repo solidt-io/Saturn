@@ -96,7 +96,7 @@ function toSession(r: Row): Session {
     settledAt: r.settled_at === null || r.settled_at === undefined ? null : n(r.settled_at),
     summaryPath: ns(r.summary_path),
     view: r.view === "chat" ? "chat" : "terminal",
-    driver: r.driver === "claude" || r.driver === "codex" ? r.driver : null,
+    driver: r.driver === "claude" || r.driver === "codex" || r.driver === "acp" ? r.driver : null,
     ref: ns(r.ref),
     access: r.access === "full" ? "full" : "ask",
     parentId: ns(r.parent_id),

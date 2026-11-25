@@ -14,6 +14,10 @@ export interface McpServer {
 
 export interface DriverOpts {
   bin: string;
+  /** Arguments after bin, for drivers whose command is configured whole. */
+  args?: string[];
+  /** The agent's name, for messages. */
+  label?: string;
   cwd: string;
   model: string | null;
   /** The agent's session or thread id; null starts a new one. */

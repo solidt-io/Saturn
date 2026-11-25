@@ -143,7 +143,7 @@ The built-in agents follow the providers T3 Code supports: claude, codex, pi, an
 
 ### Chat or terminal
 
-Claude Code and Codex sessions start as a chat by default: messages, streamed answers, collapsed tool calls and thinking, and an Allow / Always / Deny card when the agent asks before acting. **Ctrl+Shift+M**, the toggle in the session panel or "Open in terminal" under the input switches the same session to the agent's own CLI (`claude --resume <id>`, `codex resume <id>`), and back. The chat is rebuilt from the agent's own history each time, so whatever you did in the CLI shows up in the chat. The composer has the choice of view and of access: **Ask first** or **Full access** (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`).
+Claude Code, Codex and the ACP agents below start as a chat by default: messages, streamed answers, collapsed tool calls and thinking, and an Allow / Always / Deny card when the agent asks before acting. **Ctrl+Shift+M**, the toggle in the session panel or "Open in terminal" under the input switches the same session to the agent's own CLI (`claude --resume <id>`, `codex resume <id>`), and back. The chat is rebuilt from the agent's own history each time, so whatever you did in the CLI shows up in the chat. The composer has the choice of view and of access: **Ask first** or **Full access** (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`).
 
 The chat speaks the agents' structured protocols, not their screens. Claude runs as `claude -p --input-format stream-json --output-format stream-json` and the history is read from `~/.claude/projects/*/<id>.jsonl` (or `$CLAUDE_CONFIG_DIR`). Codex runs its threads in a shared app-server daemon that the CLI also uses, so Saturn connects to that (`codex app-server daemon start` prints its socket) rather than starting its own, which could not resume a thread the CLI had written to. An agent process is stopped after 15 idle minutes and started again on the next message.
 
@@ -158,11 +158,21 @@ chat = "codex"            # or "claude"
 chat = false
 ```
 
+Antigravity, Gemini CLI, opencode and Vibe chat over the [Agent Client Protocol](https://agentclientprotocol.com) (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `vibe-acp`). Saturn signs in with the agent's first login method, so log in once in its own CLI first. The conversation is reloaded with `session/load`, the model is set through the session's model option, and with Full access Saturn answers the agent's permission requests itself. The Terminal toggle needs a command that opens a conversation by id, which Saturn knows for Antigravity (`agy --conversation {ref}`) and opencode (`opencode --session {ref}`). Any other ACP agent can be added the same way:
+
+```toml
+[agents.myagent]
+run = "myagent --model {model} {prompt}"
+chat = "acp"
+acp = "myagent acp"                     # default: "<binary> acp"
+resume = "myagent --resume {ref}"       # optional; enables the Terminal toggle
+```
+
 Saturn also notices Claude Code or Codex running in any terminal, including one you typed into a plain shell, and which conversation it is on. Claude Code registers each running CLI in `~/.claude/sessions/<pid>.json`; Codex keeps no such registry, so Saturn takes the thread whose rollout in `~/.codex/sessions` was last written to from the CLI's folder since it started. The chat toggle appears once the agent has a conversation, and settling such a session uses the agent's own history instead of the screen.
 
 ### Delegating to other agents
 
-A chat can hand work to other agents without you opening more windows. Every Claude Code and Codex chat gets Saturn's MCP server (`saturn mcp`) with five tools: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does.
+A chat can hand work to other agents without you opening more windows. Every chat gets Saturn's MCP server (`saturn mcp`) with five tools: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does.
 
 Each task is a chat session of its own, hidden from the sidebar and shown as a card in the chat that started it, with the agent, its status, the latest answer and Stop / Open. When a task's agent asks before acting, the Allow / Deny card shows up in that card, and `wait` tells the calling agent that it waits for you. A task works in the same folder as its caller, or in a worktree of its own when the caller gives a `branch`, and gets the caller's access setting. Tasks can start tasks two levels down, and archiving or settling a session archives its tasks with it. Only `SATURN_URL` and `SATURN_HOME` are passed to the MCP server; it reads the token from the state folder like the CLI does.
 

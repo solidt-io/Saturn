@@ -1,7 +1,9 @@
 import type { ApprovalDecision, ChatApproval, ChatItem, ChatState, Session } from "@saturn/protocol";
+import { AcpDriver } from "./acp.ts";
 import { ClaudeDriver, claudeHistory, claudeResumeArgv, claudeTranscript } from "./claude.ts";
 import { CodexDriver, codexHistory, codexResumeArgv } from "./codex.ts";
 import { codexRollout } from "./detect.ts";
+import { fillTemplate } from "../argv.ts";
 import type { Driver, DriverOpts } from "./driver.ts";
 import { ChatLog } from "./log.ts";
 
@@ -18,11 +20,13 @@ export interface HubHost {
   opts(s: Session): Omit<DriverOpts, "ref">;
 }
 
-export function resumeArgv(s: Session, bin: string): string[] {
+/** The CLI command that opens a session's conversation; ACP agents need a resume template from their config. */
+export function resumeArgv(s: Session, bin: string, template?: string): string[] {
   if (!s.ref) throw new Error("this session has no agent session to resume yet");
   if (s.driver === "claude") return claudeResumeArgv(bin, s.ref, s.model, s.access === "full");
   if (s.driver === "codex") return codexResumeArgv(bin, s.ref, s.model, s.access === "full");
-  throw new Error("this agent cannot be resumed");
+  if (s.driver === "acp" && template) return fillTemplate(template, { ref: s.ref, model: s.model });
+  throw new Error(`${s.agent ?? "this agent"} has no command to open its conversation in a terminal; set resume for it in config.toml`);
 }
 
 /** Keeps one chat log per session and starts the agent's process only while it is needed. */
@@ -68,7 +72,7 @@ export class ChatHub {
         if (error) log.notice(error);
       },
     };
-    const driver: Driver = s.driver === "claude" ? new ClaudeDriver(opts, hooks) : new CodexDriver(opts, hooks);
+    const driver: Driver = s.driver === "claude" ? new ClaudeDriver(opts, hooks) : s.driver === "acp" ? new AcpDriver(opts, hooks) : new CodexDriver(opts, hooks);
     this.drivers.set(s.id, driver);
     this.used.set(s.id, Date.now());
     driver.ready.catch((e: Error) => {
@@ -80,11 +84,11 @@ export class ChatHub {
     return driver;
   }
 
-  /** The conversation so far. Claude's is read from its transcript; Codex has to be asked, so its process starts. */
+  /** The conversation so far. Claude's is read from its transcript; Codex and ACP agents have to be asked, so their process starts. */
   state(s: Session): ChatState {
     const log = this.log(s.id);
     if (!log.ready && !this.drivers.has(s.id)) {
-      if (s.driver === "codex" && s.ref) this.start(s);
+      if ((s.driver === "codex" || s.driver === "acp") && s.ref) this.start(s);
       else {
         const file = s.driver === "claude" && s.ref ? claudeTranscript(s.ref) : null;
         log.reset(file ? claudeHistory(file, s.cwd) : []);

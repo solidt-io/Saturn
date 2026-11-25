@@ -1,7 +1,7 @@
-import { For, Match, Show, Switch, createEffect, createSignal, on, onMount } from "solid-js";
-import { delegatedTask } from "@saturn/protocol";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { delegations } from "@saturn/protocol";
 import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
-import { attempt, call, loadChat, openSession, st, switchView } from "../state.ts";
+import { attempt, call, canSwitch, loadChat, openSession, st, switchView } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
 
@@ -172,6 +172,14 @@ export function Chat(p: { id: string; visible: boolean }) {
     stick = true;
   };
 
+  const tasks = createMemo(() => {
+    const kids = Object.values(st.sessions)
+      .filter((s) => s.parentId === p.id)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((s) => s.id);
+    return delegations(chat()?.items ?? [], kids);
+  });
+
   const lastId = () => {
     const items = chat()?.items ?? [];
     return items.length ? items[items.length - 1].id : null;
@@ -201,7 +209,7 @@ export function Chat(p: { id: string; visible: boolean }) {
                   <Match when={it.kind === "reasoning" && (txt(it) || (chat()!.busy && lastId() === it.id))}>
                     <Reasoning text={txt(it)} live={chat()!.busy && lastId() === it.id} />
                   </Match>
-                  <Match when={delegatedTask(it)}>{(task) => <TaskCard id={task()} />}</Match>
+                  <Match when={tasks().get(it.id)}>{(task) => <TaskCard id={task()} />}</Match>
                   <Match when={it.kind === "tool"}>
                     <ToolRow item={it as Tool} />
                   </Match>
@@ -256,9 +264,11 @@ export function Chat(p: { id: string; visible: boolean }) {
             {[session()?.agent, session()?.model].filter(Boolean).join(" · ")}
             {session()?.access === "full" ? " · full access" : " · asks before acting"}
           </span>
-          <button class="linkish" onClick={() => void switchView(p.id, "terminal")}>
-            Open in terminal{keyOf("session.view") ? ` (${pretty(keyOf("session.view"))})` : ""}
-          </button>
+          <Show when={canSwitch(session())}>
+            <button class="linkish" onClick={() => void switchView(p.id, "terminal")}>
+              Open in terminal{keyOf("session.view") ? ` (${pretty(keyOf("session.view"))})` : ""}
+            </button>
+          </Show>
         </div>
       </div>
     </div>

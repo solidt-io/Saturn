@@ -19,6 +19,7 @@ import { readToken } from "../src/token.ts";
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
 const fake = join(import.meta.dirname, "fake-claude.mjs");
+const fakeAcp = join(import.meta.dirname, "fake-acp.mjs");
 let daemon: Daemon;
 let client: SaturnClient;
 let project: Project;
@@ -43,7 +44,7 @@ beforeAll(async () => {
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
   writeFileSync(
     join(p.config, "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[settle]\nrun = "head -c 33"\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[settle]\nrun = "head -c 33"\n`,
   );
 
   mkdirSync(join(repo, "src"), { recursive: true });
@@ -150,6 +151,46 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("chats with an ACP agent, asks before tools, and reopens its session after a restart", async () => {
+    let sid: string | undefined;
+    const idle = () => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const texts = async (): Promise<string[]> => (await client.call("chat.get", { id: sid! })).items.map((i) => ("text" in i ? i.text : `${i.kind}:${i.status}`));
+    const first = idle();
+    const s = await client.call("compose.start", { projectId: project.id, agent: "acpfake", model: "m2", prompt: "hello", view: "chat" });
+    sid = s.id;
+    expect(s).toMatchObject({ view: "chat", driver: "acp" });
+    await first;
+    expect(await texts()).toEqual(["hello", "echo: hello (m2)"]);
+
+    const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
+    const second = idle();
+    await client.call("chat.send", { id: s.id, text: "use a tool" });
+    const approval = await asked;
+    expect((await client.call("chat.get", { id: s.id })).approvals[0].title).toBe("Shell: touch x");
+    await client.call("chat.approve", { id: s.id, approval, decision: "always" });
+    await second;
+    const third = idle();
+    await client.call("chat.send", { id: s.id, text: "which mcp" });
+    await third;
+    const all = ["hello", "echo: hello (m2)", "use a tool", "tool:done", "ran it (always)", "which mcp", "mcp: saturn"];
+    expect(await texts()).toEqual(all);
+
+    const ref = (await client.call("sessions.list", {})).find((x) => x.id === s.id)!.ref!;
+    const term = await client.call("sessions.view", { id: s.id, view: "terminal" });
+    expect(term.command.join(" ")).toContain(`--resume ${ref}`);
+    await client.call("sessions.view", { id: s.id, view: "chat" });
+    let back: string[] = [];
+    for (let i = 0; i < 40 && back.length < all.length; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      back = await texts();
+    }
+    expect(back).toEqual(all);
+    const fourth = idle();
+    await client.call("chat.send", { id: s.id, text: "again" });
+    await fourth;
+    expect((await texts()).at(-1)).toBe("echo: again (m2)");
   });
 
   it("lets a chat hand tasks to other agents over MCP", async () => {

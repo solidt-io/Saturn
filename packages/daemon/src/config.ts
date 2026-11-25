@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parse, stringify } from "smol-toml";
 import { DEFAULT_PORT } from "@saturn/protocol";
 import type { AgentDef, ForgeKind } from "@saturn/protocol";
+import { agentBinary } from "./agents.ts";
 import { expandHome } from "./paths.ts";
 
 export interface WikiConfig {
@@ -42,16 +43,28 @@ export const DEFAULT_AGENTS: AgentDef[] = [
     name: "antigravity",
     run: "agy --model {model} -i {prompt}",
     models: ["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "claude-opus-5-5", "claude-sonnet-5-5"],
+    chat: "acp",
+    acp: "agy acp",
+    resume: "agy --conversation {ref} --model {model}",
   },
   // vibe's --model only applies to headless runs; the interactive TUI reads active_model, which VIBE_ACTIVE_MODEL overrides.
   {
     name: "vibe",
     run: "env VIBE_ACTIVE_MODEL={model} vibe {prompt}",
     models: ["mistral-large-4-0-3", "mistral-medium-3.5", "glm-5-3", "zai-glm-5-3-flash"],
+    chat: "acp",
+    acp: "env VIBE_ACTIVE_MODEL={model} vibe-acp",
   },
   { name: "cursor", run: "cursor-agent --model {model} {prompt}", models: [] },
-  { name: "gemini", run: "gemini -m {model} -i {prompt}", models: ["gemini-3-pro", "gemini-3-flash"] },
-  { name: "opencode", run: "opencode --model {model} --prompt {prompt}", models: [] },
+  { name: "gemini", run: "gemini -m {model} -i {prompt}", models: ["gemini-3-pro", "gemini-3-flash"], chat: "acp", acp: "gemini --experimental-acp" },
+  {
+    name: "opencode",
+    run: "opencode --model {model} --prompt {prompt}",
+    models: [],
+    chat: "acp",
+    acp: "opencode acp",
+    resume: "opencode --session {ref} --model {model}",
+  },
 ];
 
 export const DEFAULT_MAINTAINER_PROMPT = [
@@ -95,9 +108,14 @@ export function parseConfig(raw: Table): Config {
     const run = str(t.run) ?? def?.run;
     if (!run) continue;
     const models = Array.isArray(t.models) ? strings(t.models) : (def?.models ?? []);
-    const chat = t.chat === "claude" || t.chat === "codex" ? t.chat : t.chat === false ? undefined : def?.chat;
-    if (def) Object.assign(def, { run, models, chat });
-    else agents.push({ name, run, models, ...(chat ? { chat } : {}) });
+    const chat = t.chat === "claude" || t.chat === "codex" || t.chat === "acp" ? t.chat : t.chat === false ? undefined : def?.chat;
+    const acp = str(t.acp) ?? def?.acp ?? (chat === "acp" ? `${agentBinary(run) ?? name} acp` : undefined);
+    const resume = str(t.resume) ?? def?.resume;
+    const extra = { ...(chat ? { chat } : {}), ...(chat === "acp" && acp ? { acp } : {}), ...(chat === "acp" && resume ? { resume } : {}) };
+    if (def) {
+      for (const k of ["chat", "acp", "resume"] as const) delete def[k];
+      Object.assign(def, { run, models, ...extra });
+    } else agents.push({ name, run, models, ...extra });
   }
   const disabled = new Set(strings(raw.disabled_agents));
 

@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { delegations } from "@saturn/protocol";
+import type { ChatItem } from "@saturn/protocol";
+import { acpTool } from "../src/chat/acp.ts";
 import { ClaudeReader, claudeHistory, toolSummary } from "../src/chat/claude.ts";
 import { codexHistory, codexItem, innerCommand } from "../src/chat/codex.ts";
 import { claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
@@ -100,6 +103,32 @@ describe("chat config", () => {
     expect(c.agents.find((a) => a.name === "claude")?.chat).toBeUndefined();
     expect(c.agents.find((a) => a.name === "codex")?.chat).toBe("codex");
     expect(c.agents.find((a) => a.name === "mine")?.chat).toBe("codex");
+  });
+
+  it("gives ACP agents a server command, and a resume command only when one is known", () => {
+    const c = parseConfig({ agents: { gemini: { chat: false }, other: { run: "other --model {model} {prompt}", chat: "acp" } } });
+    expect(c.agents.find((a) => a.name === "antigravity")).toMatchObject({ chat: "acp", acp: "agy acp", resume: "agy --conversation {ref} --model {model}" });
+    expect(c.agents.find((a) => a.name === "gemini")).not.toHaveProperty("acp");
+    expect(c.agents.find((a) => a.name === "other")).toEqual({ name: "other", run: "other --model {model} {prompt}", models: [], chat: "acp", acp: "other acp" });
+  });
+});
+
+describe("acp chat", () => {
+  it("merges tool call updates and recognizes a delegated task", () => {
+    const first = acpTool({ toolCallId: "c1", title: "Edit /r/src/a.ts", kind: "edit", status: "pending", content: [{ type: "diff", path: "/r/src/a.ts", oldText: "a", newText: "b" }] }, undefined, "/r");
+    expect(first).toMatchObject({ kind: "tool", name: "Edit", summary: "Edit src/a.ts", status: "running", output: null });
+    expect(first.kind === "tool" && first.detail).toContain("src/a.ts\n--- before\na\n+++ after\nb");
+    const done = acpTool({ toolCallId: "c1", status: "completed", rawOutput: { output: "ok" } }, first, "/r");
+    expect(done).toMatchObject({ name: "Edit", summary: "Edit src/a.ts", status: "done", output: "ok" });
+
+    const task = acpTool({ toolCallId: "c2", title: "delegate (saturn MCP Server)", kind: "other", status: "completed", content: [{ type: "content", content: { type: "text", text: "Started task Ab_12 with codex." } }] }, undefined, "/r");
+    expect(task).toMatchObject({ name: "saturn.delegate", output: "Started task Ab_12 with codex." });
+  });
+
+  it("matches delegate calls without output to the chat's tasks in order", () => {
+    const call = (id: string, name: string, output: string | null, status: "done" | "error" = "done"): ChatItem => ({ kind: "tool", id, name, summary: "", detail: "", output, status });
+    const items = [call("a", "mcp_saturn_delegate", null), call("b", "mcp_saturn_delegate", null, "error"), call("c", "mcp__saturn__delegate", "Started task T1 with codex."), call("d", "mcp_saturn_delegate", null), call("e", "Shell", null)];
+    expect([...delegations(items, ["T0", "T1", "T2"])]).toEqual([["c", "T1"], ["a", "T0"], ["d", "T2"]]);
   });
 });
 

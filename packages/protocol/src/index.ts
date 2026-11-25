@@ -8,7 +8,7 @@ export type SessionStatus = "running" | "idle" | "exited";
 /** How a session is shown: the agent's own CLI in a terminal, or a chat driven over the agent's structured protocol. */
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
-export type ChatDriver = "claude" | "codex";
+export type ChatDriver = "claude" | "codex" | "acp";
 /** "ask" asks before commands and edits outside the workspace sandbox; "full" never asks. */
 export type Access = "ask" | "full";
 
@@ -81,10 +81,31 @@ export interface ChatState {
 /** The delegate tool answers with this phrase; the chat finds the task's card by it, also in history loaded from the agent. */
 export const TASK_STARTED = /Started task ([\w-]+)/;
 
-/** The task a chat item started, if it is a call to Saturn's delegate tool (`mcp__saturn__delegate` in Claude, `saturn.delegate` in Codex). */
+/** A call to Saturn's delegate tool: `mcp__saturn__delegate` in Claude, `saturn.delegate` in Codex, `mcp_saturn_delegate` in Antigravity. */
+export function isDelegate(item: ChatItem): item is Extract<ChatItem, { kind: "tool" }> {
+  return item.kind === "tool" && /^(mcp__saturn__|saturn\.|mcp_saturn_)delegate$/.test(item.name);
+}
+
+/** The task a chat item started, when its output says so. */
 export function delegatedTask(item: ChatItem): string | null {
-  if (item.kind !== "tool" || !/^(mcp__saturn__|saturn\.)delegate$/.test(item.name)) return null;
-  return TASK_STARTED.exec(item.output ?? "")?.[1] ?? null;
+  return isDelegate(item) ? (TASK_STARTED.exec(item.output ?? "")?.[1] ?? null) : null;
+}
+
+/**
+ * Which task each delegate call in a chat started. Some agents do not pass MCP output on, so a call that names no task
+ * is matched to the chat's other tasks in the order they were started.
+ */
+export function delegations(items: ChatItem[], tasks: string[]): Map<string, string> {
+  const calls = items.filter(isDelegate);
+  const out = new Map<string, string>();
+  for (const c of calls) {
+    const id = delegatedTask(c);
+    if (id) out.set(c.id, id);
+  }
+  const named = new Set(out.values());
+  const rest = tasks.filter((t) => !named.has(t));
+  for (const c of calls) if (!out.has(c.id) && c.status !== "error" && rest.length) out.set(c.id, rest.shift()!);
+  return out;
 }
 
 export type TaskStatus = "running" | "waiting" | "done" | "failed" | "stopped";
@@ -155,6 +176,10 @@ export interface AgentDef {
   installed?: boolean;
   /** Set when Saturn can also run this agent as a chat. */
   chat?: ChatDriver;
+  /** For chat = "acp": the command that starts its Agent Client Protocol server, with {model}. */
+  acp?: string;
+  /** For chat = "acp": the command that opens one of its conversations in its CLI, with {ref} and {model}. */
+  resume?: string;
 }
 
 export interface RepoConfig {

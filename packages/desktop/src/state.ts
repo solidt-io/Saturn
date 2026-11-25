@@ -277,10 +277,15 @@ export async function loadChat(id: string): Promise<void> {
   if (c) setSt("chats", id, reconcile(c));
 }
 
+/** ACP agents can only be opened in their CLI when their config says how. */
+export function canSwitch(s: Session | undefined): boolean {
+  return !!s?.driver && !!s.ref && (s.driver !== "acp" || !!st.agents.find((a) => a.name === s.agent)?.resume);
+}
+
 export async function switchView(id: string, view?: SessionView): Promise<void> {
   const s = st.sessions[id];
-  if (!s || !s.driver || !s.ref) {
-    toast("Switching to chat needs a Claude Code or Codex conversation running in this terminal", "error");
+  if (!canSwitch(s)) {
+    toast(s?.view === "chat" ? "This agent has no command to open its conversation in a terminal" : "Switching to chat needs a Claude Code or Codex conversation running in this terminal", "error");
     return;
   }
   const next = view ?? (s.view === "chat" ? "terminal" : "chat");
