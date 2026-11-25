@@ -1,0 +1,307 @@
+import { createStore, produce, reconcile } from "solid-js/store";
+import { SaturnClient } from "@saturn/protocol/client";
+import type {
+  AgentDef,
+  Hello,
+  Method,
+  Params,
+  Project,
+  RepoConfig,
+  Result,
+  Session,
+  TestRun,
+  Usage,
+  WikiStatus,
+} from "@saturn/protocol";
+
+export interface Host {
+  connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null }>;
+  pickFolder(): Promise<string[]>;
+  openExternal(url: string): Promise<void>;
+  clipboardRead(): Promise<string>;
+  clipboardWrite(text: string): Promise<void>;
+  platform: string;
+}
+
+declare global {
+  interface Window {
+    saturnHost?: Host;
+  }
+}
+
+export type View = "terminal" | "usage" | "wiki";
+
+export interface State {
+  conn: "connecting" | "open" | "closed";
+  error: string | null;
+  hello: Hello | null;
+  projects: Project[];
+  sessions: Record<string, Session>;
+  tabs: string[];
+  active: string | null;
+  focusProject: string | null;
+  view: View;
+  runs: Record<string, TestRun[]>;
+  repoCfg: Record<string, RepoConfig>;
+  usage: Usage | null;
+  wiki: WikiStatus | null;
+  agents: AgentDef[];
+  composer: boolean;
+  palette: boolean;
+  suggest: { projectId: string; repo: string; path: string; content: string } | null;
+  toast: { text: string; kind: "info" | "error" } | null;
+  showArchived: boolean;
+  archived: Session[];
+}
+
+export const [st, setSt] = createStore<State>({
+  conn: "connecting",
+  error: null,
+  hello: null,
+  projects: [],
+  sessions: {},
+  tabs: [],
+  active: null,
+  focusProject: null,
+  view: "terminal",
+  runs: {},
+  repoCfg: {},
+  usage: null,
+  wiki: null,
+  agents: [],
+  composer: false,
+  palette: false,
+  suggest: null,
+  toast: null,
+  showArchived: false,
+  archived: [],
+});
+
+let client: SaturnClient | null = null;
+const ptyListeners = new Map<string, (data: string) => void>();
+const exitListeners = new Map<string, () => void>();
+
+export function onPty(id: string, data: (d: string) => void, exit: () => void): () => void {
+  ptyListeners.set(id, data);
+  exitListeners.set(id, exit);
+  return () => {
+    if (ptyListeners.get(id) === data) ptyListeners.delete(id);
+    if (exitListeners.get(id) === exit) exitListeners.delete(id);
+  };
+}
+
+export function call<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
+  if (!client) return Promise.reject(new Error("not connected"));
+  return client.call(method, params);
+}
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+export function toast(text: string, kind: "info" | "error" = "info"): void {
+  setSt("toast", { text, kind });
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => setSt("toast", null), kind === "error" ? 6000 : 3000);
+}
+
+export async function attempt<T>(p: Promise<T>): Promise<T | undefined> {
+  try {
+    return await p;
+  } catch (e) {
+    toast((e as Error).message, "error");
+    return undefined;
+  }
+}
+
+const TABS_KEY = "saturn.tabs";
+
+function saveTabs(): void {
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: st.tabs, active: st.active }));
+  } catch {}
+}
+
+function restoreTabs(): void {
+  try {
+    const raw = localStorage.getItem(TABS_KEY);
+    if (!raw) return;
+    const v = JSON.parse(raw) as { tabs: string[]; active: string | null };
+    const tabs = v.tabs.filter((id) => st.sessions[id]);
+    setSt({ tabs, active: v.active && tabs.includes(v.active) ? v.active : (tabs[0] ?? null) });
+  } catch {}
+}
+
+async function loadAll(): Promise<void> {
+  const [hello, projects, sessions, agents, wiki] = await Promise.all([
+    call("hello", {}),
+    call("projects.list", {}),
+    call("sessions.list", {}),
+    call("agents.list", {}),
+    call("wiki.status", {}),
+  ]);
+  const map: Record<string, Session> = {};
+  for (const s of sessions) map[s.id] = s;
+  setSt({ hello, projects, agents, wiki, error: null });
+  setSt("sessions", reconcile(map));
+  if (!st.tabs.length) restoreTabs();
+  setSt("tabs", (t) => t.filter((id) => st.sessions[id]));
+  if (st.active && !st.sessions[st.active]) setSt("active", st.tabs[0] ?? null);
+  if (!st.tabs.length) {
+    const latest = sessions.filter((s) => s.status !== "exited").sort((a, b) => b.lastActivity - a.lastActivity)[0];
+    if (latest) openSession(latest.id);
+  }
+  void refreshUsage(false);
+}
+
+export async function refreshUsage(refresh: boolean): Promise<void> {
+  const u = await call("usage.get", { refresh }).catch(() => null);
+  if (u) setSt("usage", u);
+}
+
+export async function init(): Promise<void> {
+  const host = window.saturnHost;
+  if (!host) {
+    setSt({ conn: "closed", error: "Saturn must run inside the desktop app." });
+    return;
+  }
+  const c = await host.connection();
+  if (c.error) setSt("error", c.error);
+  client = new SaturnClient(c.url, c.token, true);
+  client.onState((s) => {
+    setSt("conn", s);
+    if (s === "open") void loadAll().catch((e: Error) => setSt("error", e.message));
+  });
+  client.on("pty.data", ({ id, data }) => ptyListeners.get(id)?.(data));
+  client.on("pty.exit", ({ id }) => exitListeners.get(id)?.());
+  client.on("session.changed", (s) => {
+    if (s.archived) {
+      setSt(produce((d) => delete d.sessions[s.id]));
+      closeTab(s.id);
+      return;
+    }
+    setSt("sessions", s.id, reconcile(s));
+  });
+  client.on("project.changed", (p) =>
+    setSt("projects", (list) => (list.some((x) => x.id === p.id) ? list.map((x) => (x.id === p.id ? p : x)) : [...list, p])),
+  );
+  client.on("project.removed", ({ id }) => setSt("projects", (list) => list.filter((x) => x.id !== id)));
+  client.on("test.changed", (r) =>
+    setSt("runs", r.sessionId, (list = []) => [r, ...list.filter((x) => x.id !== r.id)].slice(0, 50)),
+  );
+  client.on("usage.changed", (u) => setSt("usage", u));
+  client.on("wiki.changed", (w) => setSt("wiki", w));
+  await client.connect().catch((e: Error) => setSt("error", e.message));
+  setInterval(() => {
+    if (st.conn === "open") void refreshUsage(false);
+  }, 60_000);
+}
+
+export function activeSession(): Session | null {
+  return st.active ? (st.sessions[st.active] ?? null) : null;
+}
+
+export function currentProject(): Project | null {
+  const s = activeSession();
+  const id = s?.projectId ?? st.focusProject ?? st.projects.find((p) => p.id !== "wiki")?.id ?? st.projects[0]?.id;
+  return st.projects.find((p) => p.id === id) ?? null;
+}
+
+export function openSession(id: string): void {
+  setSt(
+    produce((d) => {
+      if (!d.tabs.includes(id)) d.tabs.push(id);
+      d.active = id;
+      d.view = "terminal";
+      const s = d.sessions[id];
+      if (s) d.focusProject = s.projectId;
+    }),
+  );
+  saveTabs();
+  void loadSessionInfo(id);
+}
+
+export function closeTab(id: string): void {
+  if (!st.tabs.includes(id)) return;
+  setSt(
+    produce((d) => {
+      const i = d.tabs.indexOf(id);
+      d.tabs.splice(i, 1);
+      if (d.active === id) d.active = d.tabs[Math.min(i, d.tabs.length - 1)] ?? null;
+    }),
+  );
+  void call("pty.detach", { id }).catch(() => {});
+  saveTabs();
+}
+
+export function cycleTab(dir: 1 | -1): void {
+  if (!st.tabs.length) return;
+  const i = st.active ? st.tabs.indexOf(st.active) : -1;
+  openSession(st.tabs[(i + dir + st.tabs.length) % st.tabs.length]);
+}
+
+export async function loadSessionInfo(id: string): Promise<void> {
+  const s = st.sessions[id];
+  if (!s) return;
+  const [runs, cfg] = await Promise.all([
+    call("tests.list", { sessionId: id }).catch(() => []),
+    call("config.repo", { projectId: s.projectId, repo: s.repo, branch: s.branch ?? undefined }).catch(() => null),
+  ]);
+  setSt("runs", id, runs);
+  if (cfg) setSt("repoCfg", id, cfg);
+}
+
+export async function newShell(projectId?: string, branch?: string): Promise<void> {
+  const p = projectId ? st.projects.find((x) => x.id === projectId) : currentProject();
+  if (!p) {
+    toast("Add a project first", "error");
+    return;
+  }
+  const cur = activeSession();
+  const b = branch ?? (cur && cur.projectId === p.id ? (cur.branch ?? undefined) : undefined);
+  const s = await attempt(call("sessions.create", { projectId: p.id, kind: "shell", branch: b, repo: cur?.projectId === p.id ? cur.repo : undefined }));
+  if (s) {
+    setSt("sessions", s.id, s);
+    openSession(s.id);
+  }
+}
+
+export async function addProject(): Promise<void> {
+  const dirs = await window.saturnHost?.pickFolder();
+  if (!dirs?.length) return;
+  const p = await attempt(call("projects.add", { paths: dirs }));
+  if (p) {
+    setSt("focusProject", p.id);
+    toast(`Added ${p.name}`);
+  }
+}
+
+export async function openInEditor(sessionId: string, file: string, line: number | null): Promise<void> {
+  const s = await attempt(call("editor.open", { sessionId, file, line }));
+  if (s) {
+    setSt("sessions", s.id, s);
+    openSession(s.id);
+  }
+}
+
+export async function runTest(sessionId: string, name: string): Promise<void> {
+  await attempt(call("tests.run", { sessionId, name }));
+}
+
+export async function runCommand(sessionId: string, name: string): Promise<void> {
+  const s = await attempt(call("commands.run", { sessionId, name }));
+  if (s) {
+    setSt("sessions", s.id, s);
+    openSession(s.id);
+  }
+}
+
+export async function showArchived(on: boolean): Promise<void> {
+  setSt("showArchived", on);
+  if (on) setSt("archived", (await call("sessions.list", { archived: true }).catch(() => [])).reverse());
+}
+
+export async function unarchive(id: string): Promise<void> {
+  const s = await attempt(call("sessions.archive", { id, archived: false }));
+  if (!s) return;
+  setSt("sessions", s.id, s);
+  setSt("archived", (list) => list.filter((x) => x.id !== id));
+  openSession(s.id);
+}

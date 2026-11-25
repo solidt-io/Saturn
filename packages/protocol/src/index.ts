@@ -1,0 +1,244 @@
+export const PROTOCOL_VERSION = 1;
+export const DEFAULT_PORT = 7317;
+
+export type SessionKind = "shell" | "agent" | "editor" | "command";
+export type SessionStatus = "running" | "idle" | "exited";
+
+export interface Project {
+  id: string;
+  name: string;
+  repos: Repo[];
+  wiki: string | null;
+  createdAt: number;
+}
+
+export interface Repo {
+  name: string;
+  path: string;
+}
+
+export interface Session {
+  id: string;
+  projectId: string;
+  repo: string;
+  branch: string | null;
+  cwd: string;
+  kind: SessionKind;
+  agent: string | null;
+  model: string | null;
+  command: string[];
+  title: string;
+  titleLocked: boolean;
+  status: SessionStatus;
+  exitCode: number | null;
+  archived: boolean;
+  createdAt: number;
+  lastActivity: number;
+}
+
+export interface CommandDef {
+  name: string;
+  run: string;
+  source: "saturn.toml" | "saturn.local.toml" | "package.json" | "justfile" | "Makefile" | "composer.json";
+}
+
+export interface TestDef {
+  name: string;
+  run: string;
+  report: string | null;
+}
+
+export interface AgentDef {
+  name: string;
+  run: string;
+  models: string[];
+}
+
+export interface RepoConfig {
+  path: string;
+  hasConfig: boolean;
+  setup: string[];
+  commands: CommandDef[];
+  tests: TestDef[];
+  services: { compose: string | null };
+  errors: string[];
+}
+
+export type TestStatus = "running" | "passed" | "failed" | "error";
+
+export interface TestFailure {
+  name: string;
+  file: string | null;
+  line: number | null;
+  col: number | null;
+  message: string;
+}
+
+export interface TestRun {
+  id: string;
+  sessionId: string;
+  name: string;
+  command: string;
+  cwd: string;
+  status: TestStatus;
+  startedAt: number;
+  endedAt: number | null;
+  passed: number;
+  failed: number;
+  skipped: number;
+  failures: TestFailure[];
+  output: string;
+}
+
+export interface UsageWindow {
+  label: string;
+  used: number;
+  resetsAt: number | null;
+}
+
+export interface PlanUsage {
+  provider: "claude" | "codex";
+  windows: UsageWindow[];
+  error: string | null;
+  fetchedAt: number;
+}
+
+export interface MachineStats {
+  name: string;
+  platform: string;
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+  load: [number, number, number];
+  agents: number;
+  sessions: number;
+  uptime: number;
+}
+
+export interface Usage {
+  plans: PlanUsage[];
+  machine: MachineStats;
+}
+
+export interface WikiStatus {
+  path: string | null;
+  exists: boolean;
+  isGit: boolean;
+  remote: string | null;
+  projectId: string | null;
+  sync: { at: string | null; lastRun: number | null; lastResult: string | null };
+  maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
+}
+
+export interface Hello {
+  protocol: number;
+  version: string;
+  machine: string;
+  home: string;
+  editor: string;
+}
+
+export interface Attachment {
+  kind: "file" | "test" | "text";
+  label: string;
+  value: string;
+}
+
+export interface Methods {
+  hello: { params: Record<string, never>; result: Hello };
+  "projects.list": { params: Record<string, never>; result: Project[] };
+  "projects.add": { params: { name?: string; paths: string[] }; result: Project };
+  "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[] }; result: Project };
+  "projects.remove": { params: { id: string }; result: null };
+  "projects.branches": { params: { id: string; repo?: string }; result: { current: string | null; branches: string[] } };
+  "sessions.list": { params: { archived?: boolean }; result: Session[] };
+  "sessions.create": {
+    params: {
+      projectId: string;
+      repo?: string;
+      branch?: string;
+      kind: SessionKind;
+      command?: string;
+      title?: string;
+    };
+    result: Session;
+  };
+  "sessions.rename": { params: { id: string; title: string }; result: Session };
+  "sessions.archive": { params: { id: string; archived: boolean }; result: Session };
+  "sessions.kill": { params: { id: string }; result: null };
+  "sessions.restart": { params: { id: string }; result: Session };
+  "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };
+  "pty.detach": { params: { id: string }; result: null };
+  "pty.input": { params: { id: string; data: string }; result: null };
+  "pty.resize": { params: { id: string; cols: number; rows: number }; result: null };
+  "config.repo": { params: { projectId: string; repo?: string; branch?: string }; result: RepoConfig };
+  "config.write": { params: { projectId: string; repo?: string; content: string }; result: RepoConfig };
+  "config.suggest": { params: { projectId: string; repo?: string }; result: { path: string; content: string } };
+  "agents.list": { params: Record<string, never>; result: AgentDef[] };
+  "compose.preview": { params: { agent: string; model: string; prompt: string; attachments?: Attachment[] }; result: { argv: string[]; display: string } };
+  "compose.start": {
+    params: {
+      projectId: string;
+      repo?: string;
+      branch?: string;
+      agent: string;
+      model: string;
+      prompt: string;
+      attachments?: Attachment[];
+    };
+    result: Session;
+  };
+  "editor.open": { params: { sessionId: string; file: string; line?: number | null }; result: Session };
+  "tests.run": { params: { sessionId: string; name: string }; result: TestRun };
+  "tests.list": { params: { sessionId: string }; result: TestRun[] };
+  "commands.run": { params: { sessionId: string; name: string }; result: Session };
+  "usage.get": { params: { refresh?: boolean }; result: Usage };
+  "wiki.status": { params: Record<string, never>; result: WikiStatus };
+  "wiki.setup": {
+    params: { path: string; remote?: string | null; syncAt?: string | null; maintainerRun?: string | null; maintainerAt?: string | null };
+    result: WikiStatus;
+  };
+  "wiki.sync": { params: Record<string, never>; result: WikiStatus };
+  "wiki.maintain": { params: Record<string, never>; result: Session };
+}
+
+export type Method = keyof Methods;
+export type Params<M extends Method> = Methods[M]["params"];
+export type Result<M extends Method> = Methods[M]["result"];
+
+export interface Events {
+  "session.changed": Session;
+  "session.removed": { id: string };
+  "project.changed": Project;
+  "project.removed": { id: string };
+  "pty.data": { id: string; data: string };
+  "pty.exit": { id: string; code: number | null };
+  "test.changed": TestRun;
+  "usage.changed": Usage;
+  "wiki.changed": WikiStatus;
+}
+
+export type EventName = keyof Events;
+
+export interface RpcRequest {
+  id: number;
+  method: string;
+  params?: unknown;
+}
+
+export interface RpcResponse {
+  id: number;
+  result?: unknown;
+  error?: { message: string };
+}
+
+export interface RpcEvent {
+  event: string;
+  data: unknown;
+}
+
+export type ServerMessage = RpcResponse | RpcEvent;
+
+export function isEvent(m: ServerMessage): m is RpcEvent {
+  return "event" in m;
+}

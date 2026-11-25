@@ -1,0 +1,8 @@
+packages:
+  - packages/*
+allowBuilds:
+  node-pty: true
+  electron: false
+  esbuild: true
+minimumReleaseAgeExclude:
+  - electron@43.8.13

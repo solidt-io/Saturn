@@ -1,0 +1,7 @@
+node_modules/
+dist/
+out/
+.saturn/
+saturn.local.toml
+*.log
+dist-electron/

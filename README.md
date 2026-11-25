@@ -1,0 +1,195 @@
+# Saturn
+
+A terminal-first, keyboard-driven workspace for coding agents. Sessions are real terminals running the agent's own CLI (Claude Code, Codex, pi, Gemini, opencode or anything else), grouped by project and branch. Tests and commands come from a `saturn.toml` in each repo, and their failures link straight to `file:line` in your editor.
+
+Saturn has two parts:
+
+- **saturnd** is a small headless daemon. It owns the PTYs, git worktrees, test runs, usage polling and the wiki schedule. Sessions keep running when the window closes. You can run it on a server and connect from elsewhere.
+- **Saturn desktop** is a lean Electron + Solid + xterm.js client. It talks to saturnd over a WebSocket, and so does the `saturn` CLI.
+
+```
+packages/
+  protocol/   shared types, RPC method map, WebSocket client
+  daemon/     saturnd + saturn CLI (Node 24, node-pty, node:sqlite)
+  desktop/    Electron main/preload + Solid renderer
+```
+
+## Running it
+
+Node 24 or newer is required. The TypeScript runs directly through Node's type stripping, so the daemon has no build step.
+
+```sh
+nix develop          # optional on NixOS: node, pnpm, a C toolchain for node-pty, Electron
+pnpm install
+pnpm desktop         # builds the renderer and starts Electron; starts saturnd if it isn't running
+```
+
+On NixOS the npm Electron binary will not run. The flake supplies Electron from nixpkgs and sets `SATURN_ELECTRON`, so `pnpm desktop` works inside `nix develop`. Elsewhere, `pnpm install` downloads Electron as usual.
+
+Only the CLI and daemon:
+
+```sh
+pnpm saturn daemon                 # foreground
+pnpm saturn add ~/dev/my-app       # add a project (several folders = several repos)
+pnpm saturn shell                  # open a shell session
+pnpm saturn new -a claude "fix the flaky login test"
+pnpm saturn ls
+pnpm saturn status
+```
+
+For a short `saturn` command: `alias saturn='node ~/dev/saturn/packages/daemon/src/cli.ts'`.
+
+### Headless on a server
+
+saturnd listens on `127.0.0.1:7317` by default and requires a token, which is generated in `~/.local/state/saturn/token` (mode 0600). A systemd user unit looks like this:
+
+```ini
+# ~/.config/systemd/user/saturnd.service
+[Unit]
+Description=Saturn daemon
+
+[Service]
+ExecStart=/usr/bin/env node %h/dev/saturn/packages/daemon/src/main.ts
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now saturnd
+loginctl enable-linger $USER     # keep it running after you log out
+```
+
+To use it from another machine, keep the daemon on localhost and tunnel to it. The connection is plain `ws://`, protected only by the token.
+
+```sh
+ssh -N -L 7318:127.0.0.1:7317 server &
+ssh server 'node ~/dev/saturn/packages/daemon/src/cli.ts token'
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm desktop
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... pnpm saturn ls
+```
+
+On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
+
+## saturn.toml
+
+Saturn never configures a repo on its own. Without a `saturn.toml` it shows commands it detected (package.json scripts, justfile, Makefile, composer.json), and **Suggest one** in the session panel (or `saturn config suggest`) drafts a file for you to edit and save.
+
+```toml
+setup = ["pnpm install", "cp -n .env.example .env"]   # runs once in each new worktree
+
+[commands]
+dev = "pnpm dev"
+db = "docker compose up db"
+
+[tests.unit]
+run = "pnpm vitest run --reporter=junit --outputFile=.saturn/junit.xml"
+report = ".saturn/junit.xml"      # optional; JUnit gives exact file:line
+
+[tests.e2e]
+run = "pnpm playwright test"
+
+[services]
+compose = "docker-compose.yml"
+```
+
+`saturn.local.toml` overrides `saturn.toml` and is gitignored, which suits personal ports and flags.
+
+Tests run with `CI=1`. If `report` points at a JUnit XML file, Saturn reads it (vitest, jest-junit, node --test, pytest `--junitxml`, phpunit `--log-junit`, cargo nextest). Otherwise it reads the summary line and `file:line` locations from the output. Only files that exist inside the repo are linked, and anything in `node_modules` is skipped. Inside a session, `saturn test unit` runs the same test from the terminal.
+
+## Projects, branches and worktrees
+
+A project is one or more folders, such as an app plus its infra repo. A session on the repo's current branch runs in the folder itself. A session on another branch gets a git worktree under `~/.local/share/saturn/worktrees/…`: Saturn creates the branch if it doesn't exist and runs `setup` there. The worktree path stays out of view, and the UI shows only project and branch.
+
+## Agents
+
+Agents are command templates. `{prompt}` becomes a single argument, so quotes and shell characters are passed through unchanged. An empty `{model}` is dropped together with the flag before it.
+
+```toml
+# ~/.config/saturn/config.toml
+[daemon]
+port = 7317
+name = "laptop"          # shown in usage; defaults to the hostname
+# shell = "/bin/zsh"
+
+[editor]
+command = "nvim +{line} {file}"     # failures and `saturn open` use this, in a new tab
+
+[agents.claude]
+run = "claude --model {model} {prompt}"
+models = ["opus", "sonnet", "haiku"]
+
+[agents.aider]
+run = "aider --model {model} --message {prompt}"
+models = ["sonnet"]
+
+disabled_agents = ["gemini"]
+```
+
+The built-in agents are claude, codex, pi, gemini and opencode. The New session composer (Ctrl+Shift+N) shows the exact command before it runs.
+
+## Wiki
+
+The wiki is a plain markdown folder in a git repo that you and your agents share. You can set it up during onboarding, under **Wiki**, or with `saturn wiki setup`.
+
+```toml
+[wiki]
+path = "~/wiki"
+
+[wiki.sync]
+remote = "git@github.com:you/wiki.git"   # backup and sharing between machines
+at = "03:30"                             # daily commit + pull --rebase + push
+
+[wiki.maintainer]
+run = "claude -p --permission-mode acceptEdits {prompt}"
+at = "03:00"
+# prompt = "..."                         # default: merge duplicates, fix links, keep index.md current
+```
+
+- **Sync** commits as "Saturn", runs `pull --rebase --autostash`, then pushes. Each machine running saturnd does the same, so the remote is how servers share the wiki. If you only want a local history, leave out `remote`.
+- **Maintainer** is any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, so you can open it and read what it did. Saturn syncs when it finishes.
+- Missed runs, for example while the laptop was asleep, catch up within 12 hours. **Sync now** and **Run maintainer now** are on the Wiki page, and also available as `saturn wiki sync` and `saturn wiki maintain`.
+- The wiki also shows up as a project, so you can open a shell or an agent in it.
+
+## Usage
+
+The Usage page and `saturn status` show plan limits for Claude (from `~/.claude/.credentials.json`) and Codex (from `~/.codex/auth.json`), plus CPU, RAM, load and running agents on the machine. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these files and never refreshes the logins. If one has expired, start that CLI once.
+
+## Keys
+
+The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the terminal (Ctrl+C, Ctrl+R, Ctrl+W in a shell or in nvim).
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+Shift+P | Palette: sessions, commands, tests, actions |
+| Ctrl+Shift+N | New agent session |
+| Ctrl+` | New shell in the current project |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Alt+1…9 | Jump to tab |
+| Ctrl+Shift+W | Close tab (the session keeps running) |
+| Ctrl+Shift+T | Run the first test of the current session |
+| Ctrl+Shift+U | Usage |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in the terminal |
+| Ctrl+Enter | Start, in the composer |
+| Esc | Close a dialog |
+| F12 | Developer tools |
+
+## Development
+
+```sh
+pnpm typecheck
+pnpm test                         # unit tests + an integration test that runs a real saturnd
+pnpm --filter @saturn/desktop dev:renderer   # Vite with hot reload on :5199
+pnpm --filter @saturn/desktop dev            # Electron pointed at it (second terminal)
+```
+
+`SATURN_HOME=/tmp/x` puts config, state, data and Electron's profile under one folder, which is useful for trying things without touching your real setup. `SATURN_SNAPSHOT=out.png` makes the desktop app capture itself and quit. Add `SATURN_SNAPSHOT_JS` to run a line of JavaScript in the page first.
+
+## Not built yet
+
+Settle (session summary into the project wiki), the Forge/Repos view (PRs, CI, issues), the Services view (lazydocker-style), browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

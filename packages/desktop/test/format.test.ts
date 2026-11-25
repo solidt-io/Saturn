@@ -1,0 +1,27 @@
+import { describe, expect, it } from "vitest";
+import { ago, agoText, duration, shortPath, until } from "../src/format.ts";
+
+describe("format", () => {
+  const now = 1_800_000_000_000;
+
+  it("shows relative times", () => {
+    expect(ago(now - 10_000, now)).toBe("now");
+    expect(agoText(now - 10_000, now)).toBe("just now");
+    expect(agoText(now - 5 * 60_000, now)).toBe("5m ago");
+    expect(ago(now - 3 * 3600_000, now)).toBe("3h");
+    expect(until(now + 90 * 60_000, now)).toBe("1h 30m");
+    expect(until(now + 26 * 3600_000, now)).toBe("1d 2h");
+  });
+
+  it("formats durations", () => {
+    expect(duration(99)).toBe("99ms");
+    expect(duration(1500)).toBe("1.5s");
+    expect(duration(125_000)).toBe("2m 5s");
+  });
+
+  it("shortens home only on a path boundary", () => {
+    expect(shortPath("/home/m/dev/x", "/home/m")).toBe("~/dev/x");
+    expect(shortPath("/home/m", "/home/m")).toBe("~");
+    expect(shortPath("/home/m2/x", "/home/m")).toBe("/home/m2/x");
+  });
+});

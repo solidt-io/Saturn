@@ -1,0 +1,207 @@
+import { For, Show, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import type { Attachment } from "@saturn/protocol";
+import { activeSession, attempt, call, currentProject, openSession, setSt, st } from "../state.ts";
+
+const LAST_KEY = "saturn.composer";
+
+function remembered(): { agent: string; model: string } | null {
+  try {
+    return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
+  } catch {
+    return null;
+  }
+}
+
+export function Composer() {
+  const cur = activeSession();
+  const last = remembered();
+  const [projectId, setProjectId] = createSignal(currentProject()?.id ?? "");
+  const [branch, setBranch] = createSignal(cur?.branch ?? "");
+  const [branches, setBranches] = createSignal<string[]>([]);
+  const [agent, setAgent] = createSignal(last?.agent ?? st.agents[0]?.name ?? "claude");
+  const [model, setModel] = createSignal(last?.model ?? "");
+  const [prompt, setPrompt] = createSignal("");
+  const [preview, setPreview] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const [attachFails, setAttachFails] = createSignal(false);
+  let ta!: HTMLTextAreaElement;
+
+  const agentDef = createMemo(() => st.agents.find((a) => a.name === agent()));
+  const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
+
+  const lastFailed = createMemo(() => {
+    if (!cur || cur.projectId !== projectId()) return null;
+    return (st.runs[cur.id] ?? []).find((r) => r.status === "failed" || r.status === "error") ?? null;
+  });
+
+  const attachments = (): Attachment[] => {
+    const r = lastFailed();
+    if (!attachFails() || !r) return [];
+    const lines = r.failures.map((f) => `${f.file ?? "?"}:${f.line ?? ""} ${f.name} — ${f.message}`.trim());
+    return [{ kind: "test", label: `${r.name}: ${r.failed} failed`, value: `${r.command} failed in ${r.cwd}\n${lines.join("\n")}` }];
+  };
+
+  createEffect(
+    on(agent, () => {
+      const def = agentDef();
+      if (def && def.models.length && !def.models.includes(model())) setModel(def.models[0]);
+      if (def && !def.models.length && model() && !last) setModel("");
+    }),
+  );
+
+  createEffect(
+    on(projectId, async (pid) => {
+      if (!pid) return;
+      const r = await call("projects.branches", { id: pid }).catch(() => null);
+      if (!r) return;
+      setBranches(r.branches);
+      if (!branch() || !(cur && cur.projectId === pid)) setBranch(r.current ?? "");
+    }),
+  );
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  createEffect(() => {
+    const a = agent();
+    const m = model();
+    const pr = prompt();
+    const att = attachments();
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const r = await call("compose.preview", { agent: a, model: m, prompt: pr, attachments: att }).catch((e: Error) => ({ display: e.message }));
+      setPreview(r.display.length > 400 ? r.display.slice(0, 400) + "…" : r.display);
+    }, 120);
+  });
+
+  onMount(() => requestAnimationFrame(() => ta.focus()));
+
+  const start = async () => {
+    if (busy() || !prompt().trim() || !projectId()) return;
+    setBusy(true);
+    const s = await attempt(
+      call("compose.start", {
+        projectId: projectId(),
+        branch: branch().trim() || undefined,
+        agent: agent(),
+        model: model(),
+        prompt: prompt(),
+        attachments: attachments(),
+      }),
+    );
+    setBusy(false);
+    if (!s) return;
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model() }));
+    } catch {}
+    setSt("sessions", s.id, s);
+    setSt("composer", false);
+    openSession(s.id);
+  };
+
+  return (
+    <div class="overlay" onClick={(e) => e.target === e.currentTarget && setSt("composer", false)}>
+      <div class="modal composer" role="dialog" aria-modal="true" aria-labelledby="composer-h">
+        <div class="modal-head">
+          <h2 id="composer-h">New session</h2>
+          <span class="muted small">Starts the agent's own CLI in a terminal</span>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Project</span>
+            <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)}>
+              <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+            </select>
+          </label>
+          <label class="field grow">
+            <span>Branch</span>
+            <input
+              list="composer-branches"
+              value={branch()}
+              onInput={(e) => setBranch(e.currentTarget.value)}
+              placeholder="current branch, or a new name"
+              spellcheck={false}
+            />
+            <datalist id="composer-branches">
+              <For each={branches()}>{(b) => <option value={b} />}</For>
+            </datalist>
+          </label>
+        </div>
+        <Show when={project() && branch() && !branches().includes(branch())}>
+          <div class="hint">New branch: Saturn creates it in a hidden worktree and runs the repo's setup.</div>
+        </Show>
+
+        <div class="field">
+          <span>Agent</span>
+          <div class="pills" role="radiogroup" aria-label="Agent">
+            <For each={st.agents}>
+              {(a) => (
+                <button role="radio" aria-checked={agent() === a.name} classList={{ pill: true, on: agent() === a.name }} onClick={() => setAgent(a.name)}>
+                  {a.name}
+                </button>
+              )}
+            </For>
+          </div>
+        </div>
+
+        <div class="field">
+          <span>Model</span>
+          <div class="pills" role="radiogroup" aria-label="Model">
+            <For each={agentDef()?.models ?? []}>
+              {(m) => (
+                <button role="radio" aria-checked={model() === m} classList={{ pill: true, on: model() === m }} onClick={() => setModel(m)}>
+                  {m}
+                </button>
+              )}
+            </For>
+            <input
+              class="pill-input"
+              value={agentDef()?.models.includes(model()) ? "" : model()}
+              onInput={(e) => setModel(e.currentTarget.value)}
+              placeholder={agentDef()?.models.length ? "other…" : "default"}
+              aria-label="Other model"
+              spellcheck={false}
+            />
+          </div>
+        </div>
+
+        <label class="field">
+          <span>Prompt</span>
+          <textarea
+            ref={ta}
+            rows={7}
+            value={prompt()}
+            onInput={(e) => setPrompt(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                e.preventDefault();
+                void start();
+              }
+            }}
+            placeholder="What should the agent do?"
+          />
+        </label>
+
+        <Show when={lastFailed()}>
+          <div class="chips">
+            <button classList={{ chip: true, on: attachFails() }} onClick={() => setAttachFails(!attachFails())}>
+              {attachFails() ? "✓ " : "+ "}Attach failing {lastFailed()!.name} ({lastFailed()!.failed})
+            </button>
+          </div>
+        </Show>
+
+        <div class="preview">
+          <span class="muted">runs</span> <code>{preview()}</code>
+        </div>
+
+        <div class="modal-actions">
+          <button class="btn" onClick={() => setSt("composer", false)}>
+            Cancel
+          </button>
+          <button class="btn primary" disabled={busy() || !prompt().trim() || !projectId()} onClick={() => void start()}>
+            Start <kbd>Ctrl ↵</kbd>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,23 @@
+{
+  "name": "saturn",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "daemon": "node packages/daemon/src/main.ts",
+    "saturn": "node packages/daemon/src/cli.ts",
+    "desktop": "pnpm --filter @saturn/desktop start",
+    "build": "pnpm --filter @saturn/desktop build",
+    "typecheck": "tsc -p packages/daemon && tsc -p packages/protocol && tsc -p packages/desktop",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "5.9.3",
+    "vitest": "^5.1.1"
+  }
+}

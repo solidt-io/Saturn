@@ -1,0 +1,21 @@
+{
+  "name": "@saturn/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "saturn": "./src/cli.ts",
+    "saturnd": "./src/main.ts"
+  },
+  "dependencies": {
+    "@saturn/protocol": "workspace:*",
+    "fast-xml-parser": "^5.12.1",
+    "node-pty": "^1.1.0",
+    "smol-toml": "^1.9.1",
+    "ws": "^8.23.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.2"
+  }
+}
