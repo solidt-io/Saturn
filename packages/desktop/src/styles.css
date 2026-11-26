@@ -129,6 +129,10 @@ select option {
 input[type="checkbox"] {
   accent-color: var(--acc);
 }
+::placeholder {
+  color: var(--ter);
+  opacity: 1;
+}
 h1 {
   font-size: 20px;
   font-weight: 600;
@@ -3680,6 +3684,23 @@ button.img-thumb:focus-visible {
   background: var(--fill-2);
   font-family: var(--mono);
   font-size: 12px;
+}
+.chip.warn {
+  background: color-mix(in srgb, var(--orange) 16%, transparent);
+  color: var(--orange);
+  white-space: nowrap;
+}
+.add-machine .form-ctl input {
+  width: 100%;
+}
+.form-row.form-actions {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.form-actions .hint {
+  margin: 0;
+}
+.sync-bad {
+  color: var(--red);
 }
 .foot-row .machine .srow-ic .dot {
   box-shadow: 0 0 0 2px var(--side);

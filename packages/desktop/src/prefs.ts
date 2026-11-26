@@ -1,5 +1,5 @@
-import { createSignal } from "solid-js";
-import type { AppConfig, SessionView } from "@saturn/protocol";
+import { batch, createSignal } from "solid-js";
+import type { AppConfig, SessionView, SyncPart } from "@saturn/protocol";
 
 export type Appearance = "system" | "light" | "dark";
 export type SendKey = "enter" | "mod-enter";
@@ -23,6 +23,9 @@ export const DEFAULTS = {
   default_model: "",
   default_view: "chat" as SessionView,
   confirm_archive: true,
+  sync_parts: ["app", "keys", "plugins"] as SyncPart[],
+  sync_to: [] as string[],
+  sync_auto: false,
 };
 
 export type Prefs = typeof DEFAULTS;
@@ -49,7 +52,14 @@ function clean(raw: AppConfig): Prefs {
   for (const k of Object.keys(DEFAULTS) as (keyof Prefs)[]) {
     const v = raw[k];
     const d = DEFAULTS[k];
-    if (typeof d === "object" ? plain(v) : typeof v === typeof d && (!ONE_OF[k] || ONE_OF[k]!.includes(v as string))) out[k] = v;
+    if (
+      Array.isArray(d)
+        ? Array.isArray(v) && v.every((x) => typeof x === "string")
+        : typeof d === "object"
+          ? plain(v)
+          : typeof v === typeof d && (!ONE_OF[k] || ONE_OF[k]!.includes(v as string))
+    )
+      out[k] = v;
   }
   return out as Prefs;
 }
@@ -83,8 +93,10 @@ function cached(): AppConfig {
 
 let raw: AppConfig = cached();
 const [prefs, setPrefs] = createSignal<Prefs>(clean(raw));
+const [loaded, setLoaded] = createSignal(false);
 
-export { prefs };
+/** prefs() is the cached copy until this machine's daemon has answered. */
+export { prefs, loaded as prefsLoaded };
 
 type Save = (patch: AppConfig) => Promise<AppConfig>;
 let save: Save | null = null;
@@ -103,8 +115,13 @@ const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.str
 /** Called with what the daemon has, first from app.get and then on every app.changed. The first time, settings this
  * machine kept in the browser before they moved to config.toml are handed over once. */
 export function receivePrefs(next: AppConfig, saver?: Save): void {
+  batch(() => take(next, saver));
+}
+
+function take(next: AppConfig, saver?: Save): void {
   if (saver) {
     save = saver;
+    setLoaded(true);
     const old = legacy();
     const fresh = Object.keys(old).filter((k) => !(k in next));
     if (fresh.length) {

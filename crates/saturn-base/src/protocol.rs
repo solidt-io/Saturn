@@ -602,6 +602,63 @@ pub struct PluginCode {
     pub js: Option<String>,
 }
 
+/// Another saturnd from `[machines.<name>]`, with its token read from `token` or `token_file`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineInfo {
+    pub name: String,
+    pub url: String,
+    pub token: Option<String>,
+    pub icon: Option<String>,
+    pub error: Option<String>,
+}
+
+/// What Sync copies between machines.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncPart {
+    /// `[app]` in config.toml, the app's settings.
+    App,
+    /// keys.toml.
+    Keys,
+    /// The plugins folder and `[plugins]`.
+    Plugins,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFile {
+    pub path: String,
+    pub text: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginBundle {
+    pub config: serde_json::Value,
+    pub files: Vec<SyncFile>,
+}
+
+/// One machine's settings, as `sync.export` gives them and `sync.import` takes them.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncBundle {
+    pub machine: String,
+    pub app: Option<serde_json::Value>,
+    pub keys: Option<String>,
+    pub plugins: Option<PluginBundle>,
+}
+
+/// What an import changed, so the result can say "already the same".
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResult {
+    pub app: bool,
+    pub keys: bool,
+    pub plugins: bool,
+    pub files: usize,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginState {

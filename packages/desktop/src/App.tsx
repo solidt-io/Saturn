@@ -45,6 +45,7 @@ import { ConfirmHost } from "./ui/Confirm.tsx";
 import { Segmented } from "./ui/Segmented.tsx";
 import { PluginPage, Slot } from "./components/PluginHost.tsx";
 import { layout, startPlugins } from "./plugins.ts";
+import { startSync } from "./sync.ts";
 
 function TitleBar() {
   const s = () => activeSession();
@@ -183,6 +184,7 @@ export function App() {
   onMount(() => {
     window.addEventListener("keydown", onKey, true);
     startPlugins();
+    startSync();
     void init();
   });
   onCleanup(() => window.removeEventListener("keydown", onKey, true));

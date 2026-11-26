@@ -2,7 +2,7 @@
 // `bun e2e` from the repo root builds saturnd and the UI and runs this; SATURN_E2E_BROWSER=chromium switches engine.
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
@@ -28,6 +28,8 @@ const odinEnv = { ...process.env, SATURN_HOME: odinHome, CLAUDE_CONFIG_DIR: join
 let daemon: Subprocess<"ignore", "pipe", "inherit">;
 let odin: Subprocess<"ignore", "pipe", "inherit">;
 let odinClient: SaturnClient;
+let odinUrl = "";
+let odinToken = "";
 let port = 0;
 let server: ReturnType<typeof Bun.serve>;
 let browser: Browser;
@@ -100,8 +102,8 @@ beforeAll(async () => {
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: odinRepo, stdio: "ignore" });
   const [o, odinPort] = await spawnDaemon(0, odinEnv);
   odin = o;
-  const odinUrl = `ws://127.0.0.1:${odinPort}`;
-  const odinToken = readToken(odinHome);
+  odinUrl = `ws://127.0.0.1:${odinPort}`;
+  odinToken = readToken(odinHome);
   odinClient = new SaturnClient(odinUrl, odinToken, false);
   await odinClient.connect();
 
@@ -221,7 +223,7 @@ describe("Saturn desktop", () => {
     await page.getByRole("radio", { name: "Dark" }).waitFor();
     await nav.getByRole("button", { name: "Providers" }).click();
     await page.locator(".provider-name", { hasText: "fake" }).waitFor();
-    await nav.getByRole("button", { name: "Machines" }).click();
+    await nav.getByRole("button", { name: "Environments" }).click();
     await page.locator(".machine-title", { hasText: "e2e" }).waitFor();
     await nav.getByRole("button", { name: "Keyboard" }).click();
     await page.getByRole("heading", { name: "Shortcuts", exact: true }).waitFor();
@@ -377,6 +379,45 @@ describe("Saturn desktop", () => {
     await sheet.getByRole("button", { name: "🦀" }).click();
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.locator(".srow.on .srow-ic", { hasText: "🦀" }).waitFor();
+  });
+
+  it("adds a machine in Environments and syncs settings to it", async () => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Environments" }).click();
+    const form = page.getByRole("form", { name: "Add a machine" });
+    await form.getByLabel("Machine name").fill("loki");
+    await form.getByLabel("Address").fill(odinUrl);
+    await form.getByLabel("Token").fill(odinToken);
+    await form.getByRole("button", { name: "Add machine" }).click();
+    const row = page.locator(".machine-row", { hasText: "loki" });
+    await row.getByText("Connected").waitFor();
+    await row.getByText(/Saturn \d/).waitFor();
+    const file = join(home, "config", "machines", "loki.token");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain("[machines.loki]");
+
+    await client.call("app.set", { patch: { chat_width: "wide", sync_to: ["nobody"] } });
+    await page.getByRole("switch", { name: "Sync to loki" }).click();
+    await page.getByRole("button", { name: "Sync now" }).click();
+    await page.getByText(/^Copied settings/).waitFor();
+    const there = await odinClient.call("app.get", {});
+    expect(there.chat_width).toBe("wide");
+    expect(there.sync_to).toBeUndefined();
+    await page.getByRole("button", { name: "Sync now" }).click();
+    await page.getByText(/^Already the same/).waitFor();
+
+    await page.getByRole("switch", { name: "Keep in sync" }).click();
+    await client.call("app.set", { patch: { reasoning: "hidden" } });
+    await eventually("the change on odin", async () => (await odinClient.call("app.get", {})).reasoning === "hidden");
+
+    await row.getByRole("button", { name: "Remove loki" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click();
+    await row.waitFor({ state: "detached" });
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).not.toContain("loki");
+    expect(existsSync(file)).toBe(false);
+    await client.call("app.set", { patch: { chat_width: null, reasoning: null, sync_to: null, sync_auto: null } });
+    await odinClient.call("app.set", { patch: { chat_width: null, reasoning: null } });
+    await page.locator(".navlink", { hasText: "Workspace" }).click();
   });
 
   it("edits wiki pages, AGENTS.md and skills", async () => {

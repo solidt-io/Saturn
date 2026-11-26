@@ -86,7 +86,7 @@ SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 
 On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
 
-To see several machines at once, keep the desktop on your own daemon and list the others in its `config.toml`. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. Click the machine in the sidebar footer to see which are connected and to pick another icon.
+To see several machines at once, keep the desktop on your own daemon and add the others under **Settings › Environments**: a name, the address and the token `saturn token` prints there. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. The list shows which are connected and which Saturn version each runs, with a warning when it differs from this one; click the machine in the sidebar footer for a quick look and to pick another icon. Adding one saves its token to `<config>/machines/<name>.token` (mode 0600) and writes the same table you could write by hand:
 
 ```toml
 [machines.odin]
@@ -96,6 +96,10 @@ icon = "🛰️"
 ```
 
 The board, forge, wiki and keys stay on your own daemon.
+
+### Sync
+
+Each machine keeps its own settings, so a machine you sit at now and then does not get in the way of the one you use every day. **Sync** in Environments copies them from this machine to the ones you pick: the app's settings (`[app]`: appearance, Thread, machine icons), shortcuts (`keys.toml`), and plugins and themes (the plugins folder and `[plugins]`). **Sync now** copies once; **Keep in sync** sends each change made here a moment later, and catches up a machine that was offline when it is back. Only changes are sent, so a machine that starts with older settings does not overwrite the others, and a machine that already has the same writes nothing, which keeps two machines that sync to each other from echoing. Plugin files are added or replaced, never deleted, and the sync settings themselves (`sync_*`) stay on each machine. Saturn on the other machine needs the same version or newer.
 
 ## Tests and commands
 

@@ -4,6 +4,7 @@ import { setDefaultIcon } from "./machines.ts";
 import { prefs, receivePrefs } from "./prefs.ts";
 import { confirmSheet } from "./ui/Confirm.tsx";
 import type {
+  MachineInfo,
   AgentDef,
   Attachment,
   BoardTask,
@@ -28,13 +29,7 @@ import type {
   WikiStatus,
 } from "@saturn/protocol";
 
-export interface RemoteInfo {
-  name: string;
-  url: string;
-  token: string | null;
-  icon: string | null;
-  error: string | null;
-}
+export type RemoteInfo = MachineInfo;
 
 export interface Host {
   connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
@@ -112,6 +107,8 @@ export interface State {
   machines: Record<string, Machine>;
   owner: Record<string, string>;
   machinesOpen: boolean;
+  /** Machines listed under [machines] in this machine's config.toml, which Settings › Environments can remove. */
+  configured: string[];
 }
 
 const INSPECTOR_KEY = "saturn.inspector";
@@ -160,6 +157,7 @@ export const [st, setSt] = createStore<State>({
   machines: {},
   owner: {},
   machinesOpen: false,
+  configured: [],
 });
 
 export function toggleInspector(): void {
@@ -310,6 +308,7 @@ async function loadAll(): Promise<void> {
     (p) => setSt("plugins", p),
     () => {},
   );
+  void call("machines.list", {}).then(syncMachines, () => {});
   void call("app.get", {}).then(
     (a) => receivePrefs(a, (patch) => call("app.set", { patch })),
     () => {},
@@ -359,6 +358,7 @@ export async function init(): Promise<void> {
     return;
   }
   const c = await host.connection();
+  localUrl = c.url;
   if (c.error) setSt("error", c.error);
   client = new SaturnClient(c.url, c.token, true);
   client.onState((s) => {
@@ -448,9 +448,58 @@ function wire(c: SaturnClient, machine: string | null): void {
   });
   c.on("keys.changed", (k) => setSt("keys", k));
   c.on("app.changed", (a) => receivePrefs(a));
+  c.on("machines.changed", syncMachines);
+}
+
+let localUrl = "";
+const used = new Map<string, RemoteInfo>();
+const fromConfig = new Set<string>();
+
+/** Brings the connections in line with [machines] in this machine's config.toml: new ones connect, changed ones
+ * reconnect, and removed ones go away with their projects, sessions and tabs. */
+function syncMachines(list: MachineInfo[]): void {
+  const names = new Set(list.map((m) => m.name));
+  for (const name of fromConfig) if (!names.has(name)) dropRemote(name);
+  fromConfig.clear();
+  setSt(
+    "configured",
+    list.map((m) => m.name),
+  );
+  for (const m of list) {
+    if (m.url === localUrl) continue;
+    fromConfig.add(m.name);
+    const was = used.get(m.name);
+    if (was && was.url === m.url && was.token === m.token) {
+      if (m.icon) setDefaultIcon(m.name, m.icon);
+      continue;
+    }
+    if (was) dropRemote(m.name);
+    connectRemote(m);
+  }
+}
+
+function dropRemote(name: string): void {
+  remotes.get(name)?.close();
+  remotes.delete(name);
+  used.delete(name);
+  setSt(
+    produce((d) => {
+      d.projects = d.projects.filter((p) => d.owner[p.id] !== name);
+      for (const [id, m] of Object.entries(d.owner)) {
+        if (m !== name) continue;
+        delete d.owner[id];
+        delete d.sessions[id];
+        delete d.chats[id];
+      }
+      d.tabs = d.tabs.filter((id) => d.sessions[id]);
+      if (d.active && !d.tabs.includes(d.active)) d.active = d.tabs[0] ?? null;
+      delete d.machines[name];
+    }),
+  );
 }
 
 function connectRemote(m: RemoteInfo): void {
+  used.set(m.name, m);
   setSt("machines", m.name, { name: m.name, url: m.url, conn: "connecting", error: m.error, hello: null, usage: null, agents: [] });
   if (m.icon) setDefaultIcon(m.name, m.icon);
   if (!m.token) {
@@ -460,6 +509,7 @@ function connectRemote(m: RemoteInfo): void {
   const c = new SaturnClient(m.url, m.token, true);
   remotes.set(m.name, c);
   c.onState((s) => {
+    if (remotes.get(m.name) !== c) return;
     setSt("machines", m.name, "conn", s);
     if (s === "open") void loadRemote(m.name).catch((e: Error) => setSt("machines", m.name, "error", e.message));
   });

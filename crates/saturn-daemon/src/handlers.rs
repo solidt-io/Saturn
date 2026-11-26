@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use saturn_base::agents::with_installed;
 use saturn_base::argv::{display, fill_template, quote, vars};
-use saturn_base::config::{app_settings, patch_app, read_raw, sub_table, update_config, write_raw};
+use saturn_base::config::{
+    app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
+};
 use saturn_base::git::{branches, current_branch};
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
@@ -326,6 +328,42 @@ struct KeysSet {
     bindings: Value,
     #[serde(default)]
     custom: Value,
+}
+
+#[derive(Deserialize)]
+struct MachineAdd {
+    name: String,
+    url: String,
+    token: String,
+    icon: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Name {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SyncExport {
+    parts: Vec<SyncPart>,
+}
+
+#[derive(Deserialize)]
+struct SyncImport {
+    bundle: SyncBundle,
+}
+
+fn machine_token_file(c: &Core, name: &str) -> std::path::PathBuf {
+    c.paths
+        .config
+        .join("machines")
+        .join(format!("{name}.token"))
+}
+
+fn machines_changed(c: &Core) -> Vec<MachineInfo> {
+    let list = resolve_machines(&c.config().machines);
+    c.emit("machines.changed", &list);
+    list
 }
 
 #[derive(Deserialize)]
@@ -1196,6 +1234,91 @@ impl Core {
                 ok(c.wiki_status())
             }
             "wiki.maintain" => ok(c.maintain()?),
+            "machines.list" => ok(resolve_machines(&c.config().machines)),
+            "machines.add" => {
+                let a: MachineAdd = p(params)?;
+                let name = a.name.trim().to_lowercase();
+                anyhow::ensure!(
+                    saturn_tools::plugins::valid_id(&name),
+                    "a machine name is lowercase letters, digits and dashes"
+                );
+                anyhow::ensure!(name != c.config().machine, "{name} is this machine");
+                let url = a.url.trim();
+                anyhow::ensure!(
+                    url.starts_with("ws://") || url.starts_with("wss://"),
+                    "the address starts with ws:// or wss://"
+                );
+                let token = a.token.trim();
+                anyhow::ensure!(
+                    !token.is_empty(),
+                    "paste the token from `saturn token` on {name}"
+                );
+                let file = machine_token_file(c, &name);
+                std::fs::create_dir_all(file.parent().unwrap())?;
+                {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create(true)
+                        .truncate(true)
+                        .mode(0o600)
+                        .open(&file)?;
+                    f.write_all(format!("{token}\n").as_bytes())?;
+                }
+                update_config(&c.paths.config, |raw| {
+                    let t = sub_table(raw, &["machines", &name]);
+                    t.clear();
+                    t.insert("url".into(), toml::Value::String(url.into()));
+                    t.insert(
+                        "token_file".into(),
+                        toml::Value::String(file.to_string_lossy().into_owned()),
+                    );
+                    set_or_remove(t, "icon", a.icon);
+                })?;
+                ok(machines_changed(c))
+            }
+            "machines.remove" => {
+                let a: Name = p(params)?;
+                let file = machine_token_file(c, &a.name);
+                let ours = c.config().machines.iter().any(|m| {
+                    m.name == a.name && m.token_file.as_deref() == Some(&*file.to_string_lossy())
+                });
+                let mut found = false;
+                update_config(&c.paths.config, |raw| {
+                    found = sub_table(raw, &["machines"]).remove(&a.name).is_some();
+                })?;
+                anyhow::ensure!(found, "no machine named {:?} in config.toml", a.name);
+                if ours {
+                    let _ = std::fs::remove_file(file);
+                }
+                ok(machines_changed(c))
+            }
+            "sync.export" => {
+                let a: SyncExport = p(params)?;
+                ok(saturn_tools::sync::export(
+                    &c.paths.config,
+                    &c.config().machine,
+                    &a.parts,
+                )?)
+            }
+            "sync.import" => {
+                let a: SyncImport = p(params)?;
+                let r = saturn_tools::sync::import(&c.paths.config, &a.bundle)?;
+                if r.app {
+                    c.emit("app.changed", &app_settings(&read_raw(&c.paths.config)?));
+                }
+                if r.keys {
+                    c.emit(
+                        "keys.changed",
+                        &saturn_tools::keys::load_keys(&c.paths.config),
+                    );
+                }
+                if r.plugins {
+                    c.emit("plugins.changed", &c.plugins());
+                }
+                ok(r)
+            }
             "app.get" => ok(app_settings(&read_raw(&c.paths.config)?)),
             "app.set" => {
                 let a: AppSet = p(params)?;

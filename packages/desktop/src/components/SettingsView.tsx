@@ -6,7 +6,7 @@ import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { agoText, shortPath } from "../format.ts";
-import { MachineList } from "./Machines.tsx";
+import { EnvironmentsPane } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
 import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
@@ -378,13 +378,13 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "thread" | "providers" | "machines" | "wiki" | "plugins" | "keyboard";
+export type Pane = "general" | "thread" | "providers" | "environments" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
   { id: "thread", label: "Thread", icon: "chat" },
   { id: "providers", label: "Providers", icon: "sparkle" },
-  { id: "machines", label: "Machines", icon: "laptop" },
+  { id: "environments", label: "Environments", icon: "laptop" },
   { id: "wiki", label: "Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
@@ -425,8 +425,8 @@ export function SettingsView() {
           <Match when={pane() === "providers"}>
             <Providers />
           </Match>
-          <Match when={pane() === "machines"}>
-            <MachineList />
+          <Match when={pane() === "environments"}>
+            <EnvironmentsPane />
           </Match>
           <Match when={pane() === "wiki"}>
             <Wiki />

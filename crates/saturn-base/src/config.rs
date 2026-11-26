@@ -4,7 +4,7 @@ use toml::{Table, Value};
 
 use crate::agents::agent_binary;
 use crate::paths::expand_home;
-use crate::protocol::{AgentDef, ChatDriver, DEFAULT_PORT, ForgeKind};
+use crate::protocol::{AgentDef, ChatDriver, DEFAULT_PORT, ForgeKind, MachineInfo};
 
 #[derive(Clone, Debug)]
 pub struct Maintainer {
@@ -392,6 +392,32 @@ pub fn load_config(dir: &Path) -> anyhow::Result<Config> {
     Ok(parse_config(&read_raw(dir)?))
 }
 
+/// Reads each machine's token, from the config or its token file, so a client can connect to it.
+pub fn resolve_machines(list: &[RemoteMachine]) -> Vec<MachineInfo> {
+    list.iter()
+        .map(|m| {
+            let file = m.token_file.as_ref().map(|f| {
+                std::fs::read_to_string(f)
+                    .map(|t| t.trim().to_string())
+                    .map_err(|e| format!("could not read {f}: {e}"))
+            });
+            let (token, error) = match (&m.token, file) {
+                (Some(t), _) => (Some(t.clone()), None),
+                (None, Some(Ok(t))) => (Some(t), None),
+                (None, Some(Err(e))) => (None, Some(e)),
+                (None, None) => (None, None),
+            };
+            MachineInfo {
+                name: m.name.clone(),
+                url: m.url.clone(),
+                token,
+                icon: m.icon.clone(),
+                error,
+            }
+        })
+        .collect()
+}
+
 pub fn write_raw(dir: &Path, raw: &Table) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(config_file(dir), toml::to_string(raw)? + "\n")?;
@@ -450,6 +476,35 @@ pub fn sub_table<'a>(raw: &'a mut Table, keys: &[&str]) -> &'a mut Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_tokens_come_from_the_config_or_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("odin.token");
+        std::fs::write(&file, "secret\n").unwrap();
+        let m = |token: Option<&str>, token_file: Option<String>| RemoteMachine {
+            name: "odin".into(),
+            url: "ws://odin:7318".into(),
+            token: token.map(Into::into),
+            token_file,
+            icon: None,
+        };
+        let got = resolve_machines(&[
+            m(Some("inline"), None),
+            m(None, Some(file.display().to_string())),
+            m(None, Some(dir.path().join("missing").display().to_string())),
+        ]);
+        assert_eq!(got[0].token.as_deref(), Some("inline"));
+        assert_eq!(got[1].token.as_deref(), Some("secret"));
+        assert_eq!(got[2].token, None);
+        assert!(
+            got[2]
+                .error
+                .as_deref()
+                .unwrap()
+                .starts_with("could not read")
+        );
+    }
 
     #[test]
     fn app_settings_round_trip_and_report_changes() {

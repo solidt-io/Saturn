@@ -1,7 +1,15 @@
 import { For, Show, createSignal } from "solid-js";
+import type { SyncPart } from "@saturn/protocol";
 import type { Conn } from "../state.ts";
-import { setSt, st } from "../state.ts";
+import { attempt, callOn, setSt, st, toast } from "../state.ts";
 import { ICONS, machineIcon, setMachineIcon } from "../machines.ts";
+import { prefs } from "../prefs.ts";
+import { PARTS, syncNow, syncStatus, syncing } from "../sync.ts";
+import { confirmSheet } from "../ui/Confirm.tsx";
+import { agoText } from "../format.ts";
+import { Icon } from "../ui/Icon.tsx";
+import { Row as FormRow, Toggle, set } from "./ThreadPane.tsx";
+import { openSettings } from "./SettingsView.tsx";
 
 interface Row {
   name: string;
@@ -9,6 +17,8 @@ interface Row {
   conn: Conn;
   cpu: number | null;
   error: string | null;
+  version: string | null;
+  here: boolean;
 }
 
 const STATE: Record<Conn, string> = { open: "Connected", connecting: "Connecting…", closed: "Offline" };
@@ -20,6 +30,8 @@ function rows(): Row[] {
     conn: st.conn,
     cpu: st.usage?.machine.cpu ?? null,
     error: null,
+    version: st.hello?.version ?? null,
+    here: true,
   };
   return [
     here,
@@ -29,6 +41,8 @@ function rows(): Row[] {
       conn: m.conn,
       cpu: m.conn === "open" ? (m.usage?.machine.cpu ?? null) : null,
       error: m.error,
+      version: m.hello?.version ?? null,
+      here: false,
     })),
   ];
 }
@@ -64,8 +78,23 @@ function IconPicker(p: { name: string; done: () => void }) {
   );
 }
 
+async function remove(name: string): Promise<void> {
+  const yes = await confirmSheet({
+    title: `Remove ${name}?`,
+    body: `Saturn stops showing ${name} and deletes the token it saved for it. Nothing on ${name} changes.`,
+    ok: "Remove",
+    danger: true,
+  });
+  if (!yes) return;
+  if (await attempt(callOn(null, "machines.remove", { name }))) {
+    if (prefs().sync_to.includes(name)) set({ sync_to: prefs().sync_to.filter((n) => n !== name) });
+    toast(`Removed ${name}`);
+  }
+}
+
 /** Every machine with its state and icon, and how to add one. */
-export function MachineList() {
+export function MachineList(p: { manage?: boolean }) {
+  const other = (v: string | null) => !!v && !!st.hello?.version && v !== st.hello.version;
   const [editing, setEditing] = createSignal<string | null>(null);
   return (
     <>
@@ -84,13 +113,26 @@ export function MachineList() {
                 </button>
                 <div class="grow">
                   <div class="machine-title">{r.name}</div>
-                  <div class="machine-where">{r.where}</div>
+                  <div class="machine-where">
+                    {r.where}
+                    <Show when={r.version}> · Saturn {r.version}</Show>
+                  </div>
                 </div>
+                <Show when={other(r.version)}>
+                  <span class="chip warn" title={`This machine runs Saturn ${st.hello?.version}. Update both to the same version.`}>
+                    Other version
+                  </span>
+                </Show>
                 <span class="machine-state">
                   <span class={`dot conn conn-${r.conn}`} aria-hidden="true" />
                   {STATE[r.conn]}
                   <Show when={r.cpu !== null}> · {r.cpu!.toFixed(0)}% CPU</Show>
                 </span>
+                <Show when={p.manage && !r.here && st.configured.includes(r.name)}>
+                  <button class="icon-btn" onClick={() => void remove(r.name)} aria-label={`Remove ${r.name}`} title="Remove">
+                    <Icon name="trash" size={14} />
+                  </button>
+                </Show>
               </div>
               <Show when={r.error && r.conn !== "open"}>
                 <div class="machine-error">{r.error}</div>
@@ -102,10 +144,110 @@ export function MachineList() {
           )}
         </For>
       </div>
-      <p class="hint">
-        Add a machine to config.toml with a copy of its token, which saturnd keeps in <span class="mono">~/.local/state/saturn/token</span> on that machine.
-      </p>
-      <pre class="machines-example">{`[machines.odin]\nurl = "ws://odin:7318"\ntoken_file = "~/.config/saturn/odin.token"\nicon = "🛰️"`}</pre>
+    </>
+  );
+}
+
+function AddMachine() {
+  const [name, setName] = createSignal("");
+  const [url, setUrl] = createSignal("");
+  const [token, setToken] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+  const add = async (e: SubmitEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    const ok = await attempt(callOn(null, "machines.add", { name: name(), url: url(), token: token() }));
+    setBusy(false);
+    if (!ok) return;
+    toast(`Added ${name().trim().toLowerCase()}`);
+    setName("");
+    setUrl("");
+    setToken("");
+  };
+  return (
+    <form class="group add-machine" onSubmit={(e) => void add(e)} aria-label="Add a machine">
+      <FormRow label="Name" hint="How it shows in the sidebar.">
+        <input value={name()} onInput={(e) => setName(e.currentTarget.value)} placeholder="odin" aria-label="Machine name" required />
+      </FormRow>
+      <FormRow label="Address" hint="Where its saturnd listens.">
+        <input value={url()} onInput={(e) => setUrl(e.currentTarget.value)} placeholder="ws://odin:7318" aria-label="Address" required />
+      </FormRow>
+      <FormRow label="Token" hint="Run saturn token on that machine.">
+        <input type="password" value={token()} onInput={(e) => setToken(e.currentTarget.value)} aria-label="Token" autocomplete="off" required />
+      </FormRow>
+      <div class="form-row form-actions">
+        <span class="hint">The token is saved next to config.toml, readable only by you.</span>
+        <button class="btn primary" type="submit" disabled={busy() || !name().trim() || !url().trim() || !token().trim()}>
+          Add machine
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function SyncSection() {
+  const remotes = () => Object.keys(st.machines).sort();
+  const toggle = <T extends string>(list: T[], v: T, on: boolean): T[] => (on ? [...new Set([...list, v])] : list.filter((x) => x !== v));
+  const can = () => prefs().sync_parts.length && prefs().sync_to.some((n) => st.machines[n]?.conn === "open");
+  return (
+    <>
+      <h2 class="label">Sync</h2>
+      <div class="group">
+        <For each={PARTS}>
+          {(x) => (
+            <FormRow label={x.label} hint={x.hint}>
+              <Toggle
+                label={`Sync ${x.label}`}
+                checked={prefs().sync_parts.includes(x.id)}
+                onChange={(on) => set({ sync_parts: toggle<SyncPart>(prefs().sync_parts, x.id, on) })}
+              />
+            </FormRow>
+          )}
+        </For>
+      </div>
+      <div class="group">
+        <For each={remotes()} fallback={<div class="group-row muted">Add a machine above to sync with it.</div>}>
+          {(n) => (
+            <div class="form-row">
+              <span class="form-label">
+                <span>
+                  {machineIcon(n)} {n}
+                </span>
+                <Show when={syncStatus()[n]}>
+                  {(s) => (
+                    <small classList={{ "sync-bad": !s().ok }}>
+                      {s().text} · {agoText(s().at)}
+                    </small>
+                  )}
+                </Show>
+              </span>
+              <span class="form-ctl">
+                <Toggle label={`Sync to ${n}`} checked={prefs().sync_to.includes(n)} onChange={(on) => set({ sync_to: toggle(prefs().sync_to, n, on) })} />
+              </span>
+            </div>
+          )}
+        </For>
+        <FormRow label="Keep in sync" hint="Send each change here to the machines above a moment later.">
+          <Toggle label="Keep in sync" checked={prefs().sync_auto} onChange={(on) => set({ sync_auto: on })} />
+        </FormRow>
+        <div class="form-row form-actions">
+          <span class="hint">Copies from this machine to the others. Plugin files are added or replaced, never deleted.</span>
+          <button class="btn" disabled={!can() || syncing()} onClick={() => void syncNow()}>
+            <Icon name="sync" size={13} /> {syncing() ? "Syncing…" : "Sync now"}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function EnvironmentsPane() {
+  return (
+    <>
+      <MachineList manage />
+      <h2 class="label">Add a machine</h2>
+      <AddMachine />
+      <SyncSection />
     </>
   );
 }
@@ -119,6 +261,15 @@ export function MachinesSheet() {
         <p class="modal-sub">Sessions from every machine show in the sidebar. Click an icon to change it.</p>
         <MachineList />
         <div class="modal-actions">
+          <button
+            class="btn"
+            onClick={() => {
+              close();
+              openSettings("environments");
+            }}
+          >
+            Environments…
+          </button>
           <button class="btn primary" onClick={close}>
             Done
           </button>

@@ -304,6 +304,33 @@ export interface WikiStatus {
   maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
+/** Another saturnd from [machines.<name>], with its token read from `token` or `token_file`. */
+export interface MachineInfo {
+  name: string;
+  url: string;
+  token: string | null;
+  icon: string | null;
+  error: string | null;
+}
+
+export type SyncPart = "app" | "keys" | "plugins";
+
+/** One machine's settings, as sync.export gives them and sync.import takes them. */
+export interface SyncBundle {
+  machine: string;
+  app: Record<string, unknown> | null;
+  keys: string | null;
+  plugins: { config: Record<string, unknown>; files: { path: string; text: string }[] } | null;
+}
+
+/** What an import changed; all false when the other machine already had the same. */
+export interface SyncResult {
+  app: boolean;
+  keys: boolean;
+  plugins: boolean;
+  files: number;
+}
+
 /** [app] in config.toml: the desktop app's settings. The daemon stores them as they come; the app owns names and defaults. */
 export type AppConfig = Record<string, unknown>;
 
@@ -616,6 +643,13 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "machines.list": { params: Record<string, never>; result: MachineInfo[] };
+  /** Saves the token to <config>/machines/<name>.token (mode 600) and adds [machines.<name>]. */
+  "machines.add": { params: { name: string; url: string; token: string; icon?: string | null }; result: MachineInfo[] };
+  "machines.remove": { params: { name: string }; result: MachineInfo[] };
+  "sync.export": { params: { parts: SyncPart[] }; result: SyncBundle };
+  /** Writes only what differs, and announces only that, so two machines syncing to each other settle at once. */
+  "sync.import": { params: { bundle: SyncBundle }; result: SyncResult };
   "app.get": { params: Record<string, never>; result: AppConfig };
   /** null removes a setting, so it falls back to the app's default. */
   "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
@@ -685,6 +719,7 @@ export interface Events {
   "wiki.changed": WikiStatus;
   "wiki.pages": { path: string };
   "app.changed": AppConfig;
+  "machines.changed": MachineInfo[];
   "plugins.changed": PluginState;
   "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;
