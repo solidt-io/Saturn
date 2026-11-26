@@ -1,4 +1,4 @@
-//! Port of packages/daemon/src/repo-config.ts: saturn.toml and saturn.local.toml on top of what Saturn can
+//! saturn.toml and saturn.local.toml on top of what Saturn can
 //! detect on its own from package.json, justfile, Makefile, composer.json, deno.json, Cargo.toml,
 //! pyproject.toml, phpunit.xml, go.mod and the compose file.
 //!

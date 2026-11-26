@@ -84,4 +84,39 @@ mod tests {
         ));
         assert!(!on_path("definitely-not-a-binary-xyz", None));
     }
+
+    #[test]
+    fn checks_path_for_executables() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let agent = d.path().join("fake-agent");
+        std::fs::write(&agent, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(d.path().join("plain"), "").unwrap();
+        let dir = d.path().to_str().unwrap();
+        assert!(on_path("fake-agent", Some(dir)));
+        assert!(!on_path("plain", Some(dir)));
+        assert!(on_path(agent.to_str().unwrap(), Some("")));
+        let def = |name: &str, run: &str| AgentDef {
+            name: name.into(),
+            run: run.into(),
+            models: vec![],
+            installed: None,
+            chat: None,
+            acp: None,
+            resume: None,
+        };
+        let list = with_installed(
+            &[
+                def("a", "env X={model} fake-agent"),
+                def("b", "missing-agent"),
+            ],
+            Some(dir),
+        );
+        let got: Vec<(&str, Option<bool>)> = list
+            .iter()
+            .map(|a| (a.name.as_str(), a.installed))
+            .collect();
+        assert_eq!(got, [("a", Some(true)), ("b", Some(false))]);
+    }
 }

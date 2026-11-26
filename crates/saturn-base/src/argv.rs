@@ -138,4 +138,17 @@ mod tests {
             r#"'a b' c 'it'\''s'"#
         );
     }
+
+    #[test]
+    fn keeps_prompts_as_one_argument() {
+        let v = vars(&[("prompt", Some(r#"say "hi"; rm -rf /"#))]);
+        let argv = fill_template("codex {prompt}", &v).unwrap();
+        assert_eq!(argv, vec!["codex", r#"say "hi"; rm -rf /"#]);
+        assert_eq!(display(&argv), r#"codex 'say "hi"; rm -rf /'"#);
+        let v = vars(&[("model", Some("opus")), ("prompt", Some("fix it"))]);
+        assert_eq!(
+            fill_template("claude --model {model} {prompt}", &v).unwrap(),
+            vec!["claude", "--model", "opus", "fix it"]
+        );
+    }
 }

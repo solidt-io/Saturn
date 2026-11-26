@@ -50,6 +50,22 @@ fn adds_claudes_per_model_weekly_limits_once() {
 }
 
 #[test]
+fn reads_claude_windows_with_their_reset_times() {
+    let w = claude_windows(&json!({
+      "five_hour": { "utilization": 12.5, "resets_at": "2026-11-25T03:00:00Z" },
+      "seven_day": { "utilization": 40, "resets_at": null },
+      "seven_day_opus": null
+    }));
+    assert_eq!(
+        w,
+        [
+            win("5h", 12.5, Some(ms("2026-11-25T03:00:00Z"))),
+            win("week", 40.0, None)
+        ]
+    );
+}
+
+#[test]
 fn reads_codex_windows() {
     let w = codex_windows(&json!({
       "rate_limit": {

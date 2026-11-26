@@ -430,4 +430,64 @@ mod tests {
             Some("/tmp/w")
         );
     }
+
+    #[test]
+    fn merges_daemon_and_wiki_settings() {
+        let c = parse(
+            "[daemon]\nport = 9000\nname = \"box\"\n[wiki]\npath = \"/w\"\n[wiki.sync]\nremote = \"git@x:y.git\"\nat = \"03:30\"\n[wiki.maintainer]\nrun = \"claude -p {prompt}\"\nat = \"03:00\"\n",
+        );
+        assert_eq!((c.port, c.machine.as_str()), (9000, "box"));
+        assert_eq!(c.wiki.path.as_deref(), Some("/w"));
+        assert_eq!(c.wiki.remote.as_deref(), Some("git@x:y.git"));
+        assert_eq!(c.wiki.sync_at.as_deref(), Some("03:30"));
+        assert_eq!(c.wiki.maintainer.run.as_deref(), Some("claude -p {prompt}"));
+        assert_eq!(c.wiki.maintainer.at.as_deref(), Some("03:00"));
+        assert!(c.wiki.maintainer.prompt.len() > 20);
+        assert_eq!(parse("").wiki.path, None);
+    }
+
+    #[test]
+    fn knows_which_agents_can_chat_and_gives_acp_agents_their_commands() {
+        let c = parse(
+            "[agents.gemini]\nchat = false\n[agents.mine]\nrun = \"mycodex {prompt}\"\nchat = \"codex\"\n",
+        );
+        let agent = |n: &str| c.agents.iter().find(|a| a.name == n).unwrap();
+        assert_eq!(agent("codex").chat, Some(ChatDriver::Codex));
+        assert_eq!(agent("mine").chat, Some(ChatDriver::Codex));
+        let agy = agent("antigravity");
+        assert_eq!(agy.chat, Some(ChatDriver::Acp));
+        assert_eq!(agy.acp.as_deref(), Some("agy acp"));
+        assert_eq!(
+            agy.resume.as_deref(),
+            Some("agy --conversation {ref} --model {model}")
+        );
+        assert_eq!(
+            (agent("gemini").chat, agent("gemini").acp.as_deref()),
+            (None, None)
+        );
+        assert_eq!(agent("mine").acp, None);
+        let other =
+            parse("[agents.other]\nrun = \"other --model {model} {prompt}\"\nchat = \"acp\"\n");
+        let other = other.agents.iter().find(|a| a.name == "other").unwrap();
+        assert_eq!(
+            (other.acp.as_deref(), other.resume.as_deref()),
+            (Some("other acp"), None)
+        );
+    }
+
+    #[test]
+    fn configures_forges() {
+        let c = parse(
+            "[forge]\nclone_dir = \"/src\"\n[forge.github]\nenabled = false\n[forge.home]\nkind = \"forgejo\"\nurl = \"https://code.example/\"\ntoken_file = \"/t\"\n[forge.bad]\nkind = \"forgejo\"\n",
+        );
+        assert_eq!(c.forge.clone_dir, "/src");
+        let ids: Vec<&str> = c.forge.accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["home"]);
+        let a = &c.forge.accounts[0];
+        assert_eq!(
+            (a.token_file.as_deref(), a.token_env.as_deref()),
+            (Some("/t"), None)
+        );
+        assert_eq!(parse("").forge.accounts[0].id, "github");
+    }
 }

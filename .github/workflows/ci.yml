@@ -23,11 +23,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: cargo test --workspace
-      - run: bun test
       - run: cargo build -p saturn-daemon -p saturn-cli
-      - run: bun test packages/daemon/test/daemon.test.ts
-        env:
-          SATURN_DAEMON_BIN: ${{ github.workspace }}/target/debug/saturnd
+      - run: bun test
 
   e2e:
     runs-on: ubuntu-latest
@@ -50,7 +47,6 @@ jobs:
       - run: cargo build -p saturn-daemon
       - run: bun run e2e
         env:
-          SATURN_DAEMON_BIN: ${{ github.workspace }}/target/debug/saturnd
           SATURN_E2E_BROWSER: ${{ matrix.browser }}
           SATURN_E2E_TRACE: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
       - if: failure()

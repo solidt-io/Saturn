@@ -405,3 +405,97 @@ impl Store {
         let _ = self.conn().execute("insert into kv (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str, title: &str, prompt: Option<&str>, project: &str, last: i64) -> Session {
+        Session {
+            id: id.into(),
+            project_id: project.into(),
+            repo: "app".into(),
+            branch: Some("feat/rate-limit".into()),
+            cwd: "/x/app".into(),
+            kind: SessionKind::Agent,
+            agent: Some("claude".into()),
+            model: Some("opus".into()),
+            model_label: None,
+            command: vec!["sh".into()],
+            title: title.into(),
+            title_locked: false,
+            status: SessionStatus::Idle,
+            exit_code: None,
+            archived: false,
+            created_at: 0,
+            last_activity: last,
+            prompt: prompt.map(str::to_string),
+            settled_at: None,
+            summary_path: None,
+            view: SessionView::Terminal,
+            driver: Some(ChatDriver::Claude),
+            ref_: None,
+            access: Access::Ask,
+            parent_id: None,
+        }
+    }
+
+    #[test]
+    fn builds_safe_prefix_queries() {
+        assert_eq!(
+            fts_query(r#"rate "limit" OR x*"#).as_deref(),
+            Some(r#""rate"* "limit"* "OR"* "x"*"#)
+        );
+        assert_eq!(fts_query("  -- "), None);
+        assert_eq!(fts_query("løgin").as_deref(), Some(r#""løgin"*"#));
+    }
+
+    #[test]
+    fn finds_sessions_by_title_prompt_and_settled_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(&dir.path().join("s.db")).unwrap();
+        let a = session(
+            "s1",
+            "Add rate limiting to the API",
+            Some("Add a token bucket rate limiter to /api"),
+            "p1",
+            10,
+        );
+        let b = session("s2", "Fix flaky login test", None, "p2", 5);
+        for s in [&a, &b] {
+            db.save_session(s);
+            db.index(s, None);
+        }
+        let ids = |q: &str, p: Option<&str>| {
+            db.search(q, p, 10)
+                .into_iter()
+                .map(|h| h.session.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids("rate lim", None), ["s1"]);
+        let snip = db.search("token bucket", None, 10)[0]
+            .snippet
+            .clone()
+            .unwrap();
+        assert!(
+            snip.contains(&format!("{MARK_OPEN}token{MARK_CLOSE}")),
+            "{snip}"
+        );
+        db.index(
+            &b,
+            Some("## Summary\nThe redis connection pool was exhausted"),
+        );
+        assert_eq!(ids("redis", None), ["s2"]);
+        assert!(ids("redis", Some("p1")).is_empty());
+        db.index(
+            &Session {
+                title: "Renamed".into(),
+                ..b.clone()
+            },
+            None,
+        );
+        assert_eq!(ids("renamed", None), ["s2"]);
+        assert_eq!(ids("redis", None), ["s2"]);
+        assert_eq!(ids("", None), ["s1", "s2"]);
+    }
+}

@@ -189,4 +189,16 @@ mod tests {
             "the image is 5.0 MB; the limit is 5 MB"
         );
     }
+
+    #[test]
+    fn takes_images_from_files_an_agent_points_at() {
+        let d = tempfile::tempdir().unwrap();
+        let s = ImageStore::new(d.path().join("images"));
+        let id = s.put("image/png", b"png").unwrap().id;
+        assert_eq!(s.file(s.dir.join(&id).to_str().unwrap()), Some(id.clone()));
+        let outside = d.path().join("shot.PNG");
+        std::fs::write(&outside, b"png").unwrap();
+        assert_eq!(s.file(outside.to_str().unwrap()), Some(id));
+        assert_eq!(s.file("/nope/missing.png"), None);
+    }
 }

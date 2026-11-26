@@ -1,5 +1,5 @@
 // Drives the built UI in a real browser against a real saturnd. Only the Electrobun bridge is faked.
-// `bun e2e` from the repo root builds the UI and runs this; SATURN_E2E_BROWSER=chromium switches engine.
+// `bun e2e` from the repo root builds saturnd and the UI and runs this; SATURN_E2E_BROWSER=chromium switches engine.
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -10,13 +10,12 @@ import type { Browser, Page } from "playwright";
 import type { Subprocess } from "bun";
 import { SaturnClient } from "@saturn/protocol/client";
 import type { Session } from "@saturn/protocol";
-import { readToken } from "../../daemon/src/token.ts";
+import { readToken, requireBinaries, saturnd } from "../../../tests/saturnd.ts";
 
 setDefaultTimeout(30_000);
 
 const dist = resolve(import.meta.dirname, "../dist");
-const daemonMain = resolve(import.meta.dirname, "../../daemon/src/main.ts");
-const fake = resolve(import.meta.dirname, "../../daemon/test/fake-claude.mjs");
+const fake = resolve(import.meta.dirname, "../../../tests/fake-claude.mjs");
 const root = mkdtempSync(join(tmpdir(), "saturn-e2e-"));
 const home = join(root, "home");
 const repo = join(root, "demo");
@@ -30,8 +29,7 @@ let page: Page;
 let client: SaturnClient;
 
 async function startDaemon(at: number): Promise<number> {
-  const cmd = process.env.SATURN_DAEMON_BIN ? [process.env.SATURN_DAEMON_BIN] : [process.execPath, daemonMain];
-  daemon = Bun.spawn([...cmd, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
+  daemon = Bun.spawn([saturnd, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
   const reader = daemon.stdout.getReader();
   const utf8 = new TextDecoder();
   let out = "";
@@ -64,6 +62,7 @@ async function scrollback(id: string, text: string): Promise<void> {
 }
 
 beforeAll(async () => {
+  requireBinaries(saturnd);
   if (!existsSync(join(dist, "index.html"))) throw new Error("No built UI. Run `bun run --filter @saturn/desktop build:renderer` first.");
   mkdirSync(join(home, "config"), { recursive: true });
   writeFileSync(join(home, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n`);
@@ -76,7 +75,7 @@ beforeAll(async () => {
   execFileSync("git", ["clone", "-q", "--bare", repo, join(root, "shared.git")], { stdio: "ignore" });
 
   port = await startDaemon(0);
-  const token = readToken({ config: join(home, "config"), state: join(home, "state"), data: join(home, "data") });
+  const token = readToken(home);
   client = new SaturnClient(`ws://127.0.0.1:${port}`, token, false);
   await client.connect();
 
@@ -223,7 +222,7 @@ describe("Saturn desktop", () => {
     expect(existsSync(join(root, "clones", "shared", "saturn.toml"))).toBe(true);
   });
 
-  it.skipIf(!process.env.SATURN_DAEMON_BIN)("tracks a task on the board and sends a subtask to an agent", async () => {
+  it("tracks a task on the board and sends a subtask to an agent", async () => {
     await page.locator(".navlink", { hasText: "Board" }).click();
     await page.getByRole("heading", { name: "Board" }).waitFor();
     await page.getByRole("button", { name: "New task" }).click();

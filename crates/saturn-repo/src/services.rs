@@ -1,4 +1,4 @@
-//! Port of packages/daemon/src/services.ts: docker compose per checkout, with project names and host ports
+//! Docker compose per checkout, with project names and host ports
 //! moved per worktree slot so several checkouts of one repo can run their stacks side by side.
 
 use std::collections::{BTreeMap, HashMap};

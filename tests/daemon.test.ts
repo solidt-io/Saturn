@@ -3,21 +3,19 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { PassThrough, Readable } from "node:stream";
+import { Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
 import { delegatedTask } from "@saturn/protocol";
 import type { ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
-import { serveMcp } from "../src/mcp.ts";
-import { paths } from "../src/paths.ts";
-import { startDaemon } from "../src/server.ts";
-import { readToken } from "../src/token.ts";
-import { spawnDaemon } from "./harness.ts";
+import { readToken, saturn, spawnDaemon } from "./saturnd.ts";
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
+const home = join(root, "home");
+const config = join(home, "config");
 const fake = join(import.meta.dirname, "fake-claude.mjs");
 const fakeAcp = join(import.meta.dirname, "fake-acp.mjs");
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -34,19 +32,39 @@ const hasDocker = (() => {
   }
 })();
 
+/** `saturn mcp --parent <id>` over stdio, the MCP server chats get. */
+function mcpServer(parent: string) {
+  const proc = Bun.spawn([saturn, "mcp", "--parent", parent], {
+    env: { ...process.env, SATURN_URL: `ws://127.0.0.1:${daemon.port}` },
+    stdin: "pipe",
+    stdout: "pipe",
+  });
+  const lines = createInterface({ input: Readable.fromWeb(proc.stdout as never) })[Symbol.asyncIterator]();
+  let n = 0;
+  const rpc = async (method: string, params: object = {}): Promise<Record<string, any>> => {
+    proc.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) + "\n");
+    return JSON.parse((await lines.next()).value as string);
+  };
+  const tool = async (name: string, args: object): Promise<Record<string, any>> => (await rpc("tools/call", { name, arguments: args })).result;
+  const close = async (): Promise<void> => {
+    proc.stdin.end();
+    await proc.exited;
+  };
+  return { rpc, tool, close };
+}
+
 function sh(cwd: string, ...args: string[]): void {
   execFileSync("git", args, { cwd, stdio: "ignore" });
 }
 
 beforeAll(async () => {
-  process.env.SATURN_HOME = join(root, "home");
+  process.env.SATURN_HOME = home;
   process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
   // Set before the daemon starts: a saturnd binary only sees the env it was started with.
   process.env.SATURN_IT_FORGE = "secret";
-  const p = paths();
-  for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
+  mkdirSync(config, { recursive: true });
   writeFileSync(
-    join(p.config, "config.toml"),
+    join(config, "config.toml"),
     `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n`,
   );
 
@@ -60,8 +78,8 @@ beforeAll(async () => {
   sh(repo, "add", "-A");
   sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
 
-  daemon = process.env.SATURN_DAEMON_BIN ? await spawnDaemon(process.env.SATURN_DAEMON_BIN) : await startDaemon(p, "127.0.0.1", 0);
-  client = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(p), false);
+  daemon = await spawnDaemon();
+  client = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(home), false);
   await client.connect();
   project = await client.call("projects.add", { paths: [repo], name: "demo" });
 });
@@ -249,20 +267,12 @@ describe("saturnd", () => {
 
   it("lets a chat hand tasks to other agents over MCP", async () => {
     const parent = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "lead", view: "chat" });
-    const input = new PassThrough();
-    const output = new PassThrough();
-    const served = serveMcp(client, parent.id, input, output);
-    const replies = createInterface({ input: output })[Symbol.asyncIterator]();
-    let n = 0;
-    const rpc = async (method: string, params: object = {}): Promise<Record<string, any>> => {
-      input.write(JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) + "\n");
-      return JSON.parse((await replies.next()).value as string);
-    };
-    const call = async (name: string, args: object): Promise<string> => (await rpc("tools/call", { name, arguments: args })).result.content[0].text;
+    const { rpc, tool, close } = mcpServer(parent.id);
+    const call = async (name: string, args: object): Promise<string> => (await tool(name, args)).content[0].text;
 
     expect((await rpc("initialize", { protocolVersion: "2025-03-26" })).result.protocolVersion).toBe("2025-03-26");
     const tools = (await rpc("tools/list")).result.tools;
-    expect(tools.map((t: { name: string }) => t.name)).toEqual(["delegate", "wait", "status", "send", "stop"]);
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(expect.arrayContaining(["delegate", "wait", "status", "send", "stop"]));
     expect(tools[0].inputSchema.properties.agent.enum).toContain("fake");
     expect(await call("status", {})).toBe("No tasks yet.");
 
@@ -288,8 +298,7 @@ describe("saturnd", () => {
     await client.call("sessions.archive", { id: parent.id, archived: true });
     expect(await call("status", { task: id })).toContain("stopped");
     expect((await client.call("tasks.get", { id: grand.id })).status).toBe("stopped");
-    input.end();
-    await served;
+    await close();
   });
 
   it("finds an agent started inside a shell and opens its conversation as a chat", async () => {
@@ -371,12 +380,12 @@ describe("saturnd", () => {
     expect(synced.sync.lastResult).toBe("committed");
     const projects = await client.call("projects.list", {});
     expect(projects.some((p) => p.id === "wiki")).toBe(true);
-    const cfg = readFileSync(join(paths().config, "config.toml"), "utf8");
+    const cfg = readFileSync(join(config, "config.toml"), "utf8");
     expect(cfg).toContain("03:30");
     expect(cfg).toContain("[agents.echo]");
   });
 
-  it.skipIf(!process.env.SATURN_DAEMON_BIN)("keeps a board of markdown tasks that agents read and update over MCP", async () => {
+  it("keeps a board of markdown tasks that agents read and update over MCP", async () => {
     const tasksDir = join(root, "wiki", "projects", "demo", "tasks");
     const main = await client.call("board.create", {
       project: "demo",
@@ -402,19 +411,7 @@ describe("saturnd", () => {
     expect(sent.session.prompt).toContain("Subtask: PTY adapter");
     await expect(client.call("board.send", { ref: main.ref, index: 0, agent: "fake" })).rejects.toThrow(/already has/);
 
-    const cli = join(process.env.SATURN_DAEMON_BIN!, "..", "saturn");
-    const mcp = Bun.spawn([cli, "mcp", "--parent", sent.session.id], {
-      env: { ...process.env, SATURN_URL: `ws://127.0.0.1:${daemon.port}` },
-      stdin: "pipe",
-      stdout: "pipe",
-    });
-    const lines = createInterface({ input: Readable.fromWeb(mcp.stdout as never) })[Symbol.asyncIterator]();
-    let n = 0;
-    const rpc = async (method: string, params: object = {}): Promise<Record<string, any>> => {
-      mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) + "\n");
-      return JSON.parse((await lines.next()).value as string);
-    };
-    const tool = async (name: string, args: object) => (await rpc("tools/call", { name, arguments: args })).result;
+    const { rpc, tool, close } = mcpServer(sent.session.id);
     await rpc("initialize", { protocolVersion: "2025-06-18" });
     const names = (await rpc("tools/list")).result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual(expect.arrayContaining(["tasks_list", "task_read", "task_create", "task_update", "task_review"]));
@@ -424,8 +421,7 @@ describe("saturnd", () => {
     expect((await tool("task_create", { title: "Dinero webhook", subtasks: "a, b" })).content[0].text).toContain("demo/dinero-webhook");
     expect((await tool("tasks_list", {})).content[0].text).toContain('demo/dinero-webhook "Dinero webhook": backlog');
     expect((await tool("task_review", { note: "adapter in src/pty.ts" })).content[0].text).toContain("Marked for review");
-    mcp.stdin.end();
-    await mcp.exited;
+    await close();
 
     const reviewed = await client.call("board.get", { ref: main.ref });
     expect(reviewed.subtasks[0]).toMatchObject({ review: true, done: false });
@@ -494,7 +490,7 @@ describe("saturnd", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    appendFileSync(join(paths().config, "config.toml"), `\n[forge.github]\nenabled = false\n\n[forge.home]\nkind = "forgejo"\nurl = "${url}"\ntoken_env = "SATURN_IT_FORGE"\n`);
+    appendFileSync(join(config, "config.toml"), `\n[forge.github]\nenabled = false\n\n[forge.home]\nkind = "forgejo"\nurl = "${url}"\ntoken_env = "SATURN_IT_FORGE"\n`);
 
     const bare = join(root, "origin.git");
     execFileSync("git", ["clone", "-q", "--bare", repo, bare]);

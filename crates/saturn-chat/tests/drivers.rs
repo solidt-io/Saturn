@@ -36,7 +36,7 @@ fn env() -> &'static Env {
         std::fs::create_dir_all(&home).unwrap();
         // SAFETY: set inside get_or_init, which every test calls before it starts anything; no other thread reads the environment yet.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &home) };
-        let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/daemon/test");
+        let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
         let wrap = |name: &str, script: &Path, vars: &str| {
             let p = root.join(name);
             std::fs::write(

@@ -22,7 +22,7 @@ crates/
 packages/
   protocol/   shared types, RPC method map, WebSocket client for the UI
   desktop/    Solid renderer (src/) and its e2e tests
-  daemon/     the TypeScript daemon the Rust one was ported from; its tests also run against the Rust saturnd
+tests/        black-box tests that drive the built saturnd and saturn over the wire, and the fake agents they use
 ```
 
 ## Running it
@@ -374,15 +374,17 @@ value = "git pull --rebase"
 
 ```sh
 bun typecheck
-cargo test --workspace            # the Rust unit tests
-bun test:rust                     # those, plus the integration tests against the Rust saturnd
-bun test                          # the TypeScript daemon's tests
-bun e2e                           # the built UI in WebKit against a real saturnd (SATURN_DAEMON_BIN picks the Rust one)
+cargo test --workspace            # the Rust tests
+bun run test                      # builds saturnd and saturn, then runs tests/ against them and the TypeScript unit tests
+bun test:all                      # both
+bun e2e                           # the built UI in WebKit against a real saturnd
 bun --filter @saturn/desktop dev:renderer    # Vite with hot reload on :5199
 bun --filter @saturn/desktop dev             # the app pointed at it (second terminal)
 ```
 
 `SATURN_HOME=/tmp/x` puts config, state and data under one folder, which is useful for trying things without touching your real setup. F12 opens the webview's developer tools.
+
+The tests in `tests/` and the e2e run start `target/debug/saturnd` (under `CARGO_TARGET_DIR` if that is set) in a temporary `SATURN_HOME`, or the binary in `SATURN_DAEMON_BIN`, with the `saturn` CLI next to it. `bun test` on its own skips the build and fails if the binaries are missing.
 
 `bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the host bridge (`window.ipc`) is replaced, by a stub with the same interface. WebKit is the default, since the app renders with WebKitGTK; `SATURN_E2E_BROWSER=chromium` checks the UI in a second engine. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
 

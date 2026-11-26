@@ -1,4 +1,4 @@
-//! Port of packages/daemon/src/tests.ts: runs a test command and reads its result from a JUnit report or,
+//! Runs a test command and reads its result from a JUnit report or,
 //! failing that, from the summary lines and file:line locations in its output.
 
 use std::collections::{BTreeMap, HashSet};
