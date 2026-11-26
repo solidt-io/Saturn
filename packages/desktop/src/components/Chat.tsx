@@ -1,9 +1,11 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
 import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
-import { attempt, call, canSwitch, loadChat, openSession, st, switchView } from "../state.ts";
+import { attempt, call, loadChat, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
+import { ACCESS } from "./Composer.tsx";
+import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
@@ -88,11 +90,18 @@ function TaskCard(p: { id: string }) {
   });
   const answer = () => {
     const items = chat()?.items ?? [];
-    for (let i = items.length - 1; i >= 0; i--) if (items[i].kind === "assistant" || (items[i].kind === "notice" && tone(items[i]) === "error")) return items[i];
+    for (let i = items.length - 1; i >= 0; i--)
+      if (items[i].kind === "assistant" || (items[i].kind === "notice" && tone(items[i]) === "error")) return items[i];
     return null;
   };
   const state = () => (!chat() ? "" : chat()!.approvals.length ? "waiting" : chat()!.busy ? "running" : answer()?.kind === "notice" ? "failed" : "done");
-  const label: Record<string, string> = { waiting: "Waiting for you", running: "Working…", failed: "Failed", done: "Done", "": "" };
+  const label: Record<string, string> = {
+    waiting: "Waiting for you",
+    running: "Working…",
+    failed: "Failed",
+    done: "Done",
+    "": "",
+  };
   return (
     <Show when={session()} fallback={<div class="chat-task muted small">Task {p.id} was archived</div>}>
       <div class={`chat-task task-${state()}`} aria-label={`Task: ${session()!.title}`}>
@@ -135,6 +144,7 @@ export function Chat(p: { id: string; visible: boolean }) {
 
   const chat = () => st.chats[p.id];
   const session = () => st.sessions[p.id];
+  const access = () => ACCESS.find((a) => a.value === (session()?.access ?? "ask"));
 
   createEffect(() => {
     if (st.conn === "open" && p.visible && !chat()) void loadChat(p.id);
@@ -170,7 +180,13 @@ export function Chat(p: { id: string; visible: boolean }) {
     const imgs = images.uploads();
     if ((!t && !imgs.length) || sending() || chat()?.busy) return;
     setSending(true);
-    const ok = await attempt(call("chat.send", { id: p.id, text: t, ...(imgs.length ? { images: imgs } : {}) }));
+    const ok = await attempt(
+      call("chat.send", {
+        id: p.id,
+        text: t,
+        ...(imgs.length ? { images: imgs } : {}),
+      }),
+    );
     setSending(false);
     if (ok === undefined) return;
     images.clear();
@@ -258,33 +274,13 @@ export function Chat(p: { id: string; visible: boolean }) {
         </div>
       </div>
       <div class="chat-input">
-        <div class="chat-box">
+        <div class="capsule">
           <PendingStrip images={images} />
-        </div>
-        <div class="chat-box">
-          <button class="btn icon-only" onClick={() => picker.click()} title="Attach images (or paste or drop them)" aria-label="Attach images">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-              <rect x="3" y="4" width="18" height="16" rx="2" />
-              <circle cx="9" cy="10" r="1.8" />
-              <path d="m21 16-5.5-5.5L5 20" />
-            </svg>
-          </button>
-          <input
-            ref={picker}
-            type="file"
-            accept={IMAGE_ACCEPT}
-            multiple
-            hidden
-            onChange={(e) => {
-              void images.add(imageFiles(e.currentTarget.files));
-              e.currentTarget.value = "";
-              ta.focus();
-            }}
-          />
           <textarea
             ref={ta}
             rows={1}
             value={text()}
+            aria-label="Message"
             placeholder={chat()?.busy ? "The agent is working. Write your next message…" : `Message ${session()?.agent ?? "the agent"}`}
             onInput={(e) => {
               setText(e.currentTarget.value);
@@ -303,29 +299,48 @@ export function Chat(p: { id: string; visible: boolean }) {
               }
             }}
           />
-          <Show
-            when={chat()?.busy}
-            fallback={
-              <button class="btn primary" disabled={(!text().trim() && !images.list().length) || sending()} onClick={() => void send()}>
-                Send
+          <div class="capsule-bar">
+            <button class="icon-btn" onClick={() => picker.click()} title="Attach images (or paste or drop them)" aria-label="Attach images">
+              <Icon name="image" />
+            </button>
+            <input
+              ref={picker}
+              type="file"
+              accept={IMAGE_ACCEPT}
+              multiple
+              hidden
+              onChange={(e) => {
+                void images.add(imageFiles(e.currentTarget.files));
+                e.currentTarget.value = "";
+                ta.focus();
+              }}
+            />
+            <span class="tag" title={[session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ")}>
+              {session()?.modelLabel ?? session()?.model ?? session()?.agent}
+            </span>
+            <span class="tag" title={access()?.title}>
+              {access()?.label}
+            </span>
+            <span class="grow" />
+            <Show
+              when={chat()?.busy}
+              fallback={
+                <button
+                  class="send"
+                  disabled={(!text().trim() && !images.list().length) || sending()}
+                  onClick={() => void send()}
+                  aria-label="Send"
+                  title="Send (Enter)"
+                >
+                  <Icon name="up" size={15} />
+                </button>
+              }
+            >
+              <button class="send stop" onClick={() => void attempt(call("chat.interrupt", { id: p.id }))} aria-label="Stop" title="Stop the agent">
+                <Icon name="stop" size={14} />
               </button>
-            }
-          >
-            <button class="btn" onClick={() => void attempt(call("chat.interrupt", { id: p.id }))}>
-              Stop
-            </button>
-          </Show>
-        </div>
-        <div class="chat-meta small muted">
-          <span>
-            {[session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ")}
-            {({ full: " · full access", auto: " · auto mode", ask: " · asks before acting" } as const)[session()?.access ?? "ask"]}
-          </span>
-          <Show when={canSwitch(session())}>
-            <button class="linkish" onClick={() => void switchView(p.id, "terminal")}>
-              Open in terminal{keyOf("session.view") ? ` (${pretty(keyOf("session.view"))})` : ""}
-            </button>
-          </Show>
+            </Show>
+          </div>
         </div>
       </div>
     </div>

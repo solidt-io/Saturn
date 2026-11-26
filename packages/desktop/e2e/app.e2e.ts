@@ -149,7 +149,7 @@ describe("Saturn desktop", () => {
     await page.keyboard.press("Control+Shift+P");
     const search = page.getByRole("dialog", { name: "Command palette" }).getByLabel("Search");
     await search.fill("hello");
-    await page.getByRole("option", { name: /Command\s*hello/ }).waitFor();
+    await page.getByRole("group", { name: "Commands" }).getByRole("option", { name: /hello/ }).waitFor();
     await search.press("Enter");
     const cmd = await eventually("the command session", async () => (await sessions()).find((s) => s.kind !== "shell" && s.title.includes("hello")));
     await scrollback(cmd.id, "hello-from-42");

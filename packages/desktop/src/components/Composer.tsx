@@ -5,16 +5,33 @@ import type { Access, Attachment, SessionView } from "@saturn/protocol";
 import { activeSession, attempt, call, currentProject, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx";
+import { Segmented } from "../ui/Segmented.tsx";
 
 const LAST_KEY = "saturn.composer";
 
-const ACCESS: { value: Access; label: string; title: string }[] = [
-  { value: "ask", label: "Ask first", title: "Works in the checkout and asks before anything else." },
-  { value: "auto", label: "Auto", title: "The agent's own reviewer approves safe actions and blocks risky ones; you are only asked when it is unsure." },
-  { value: "full", label: "Full access", title: "Runs commands and edits files without asking." },
+export const ACCESS: { value: Access; label: string; title: string }[] = [
+  {
+    value: "ask",
+    label: "Ask first",
+    title: "Works in the checkout and asks before anything else.",
+  },
+  {
+    value: "auto",
+    label: "Auto",
+    title: "The agent's own reviewer approves safe actions and blocks risky ones; you are only asked when it is unsure.",
+  },
+  {
+    value: "full",
+    label: "Full access",
+    title: "Runs commands and edits files without asking.",
+  },
 ];
 
-export function remembered(): { agent: string; model: string; view?: SessionView } | null {
+export function remembered(): {
+  agent: string;
+  model: string;
+  view?: SessionView;
+} | null {
   try {
     return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
   } catch {
@@ -24,7 +41,17 @@ export function remembered(): { agent: string; model: string; view?: SessionView
 
 function Icon(p: { d: string; size?: number }) {
   return (
-    <svg width={p.size ?? 14} height={p.size ?? 14} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg
+      width={p.size ?? 14}
+      height={p.size ?? 14}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.9"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
       <path d={p.d} />
     </svg>
   );
@@ -65,7 +92,14 @@ function Popover(p: { class?: string; label: string; title?: string; face: JSX.E
   });
   return (
     <div class="ns-pop-root" ref={root} data-popover={open() ? "open" : undefined}>
-      <button class={`ns-tool ${p.class ?? ""}`} aria-haspopup="menu" aria-expanded={open()} aria-label={p.label} title={p.title} onClick={() => setOpen(!open())}>
+      <button
+        class={`ns-tool ${p.class ?? ""}`}
+        aria-haspopup="menu"
+        aria-expanded={open()}
+        aria-label={p.label}
+        title={p.title}
+        onClick={() => setOpen(!open())}
+      >
         {p.face}
         <Icon d={ICONS.chevron} size={12} />
       </button>
@@ -123,7 +157,14 @@ export function Composer() {
     const r = lastFailed();
     if (!attachFails() || !r) return extra();
     const lines = r.failures.map((f) => `${f.file ?? "?"}:${f.line ?? ""} ${f.name} — ${f.message}`.trim());
-    return [...extra(), { kind: "test", label: `${r.name}: ${r.failed} failed`, value: `${r.command} failed in ${r.cwd}\n${lines.join("\n")}` }];
+    return [
+      ...extra(),
+      {
+        kind: "test",
+        label: `${r.name}: ${r.failed} failed`,
+        value: `${r.command} failed in ${r.cwd}\n${lines.join("\n")}`,
+      },
+    ];
   };
 
   // Agents load after the composer can open, so the first model is filled in once they arrive.
@@ -152,8 +193,15 @@ export function Composer() {
   const place = () => {
     const b = branch().trim();
     if (!b || b === current()) return { label: "Local", hint: "Works in the project's own checkout" };
-    if (branches().includes(b)) return { label: "Worktree", hint: `Works in a worktree on ${b}, so the checkout stays as it is` };
-    return { label: "New worktree", hint: `Creates ${b} in a hidden worktree and runs the repo's setup` };
+    if (branches().includes(b))
+      return {
+        label: "Worktree",
+        hint: `Works in a worktree on ${b}, so the checkout stays as it is`,
+      };
+    return {
+      label: "New worktree",
+      hint: `Creates ${b} in a hidden worktree and runs the repo's setup`,
+    };
   };
   const shownBranches = createMemo(() => {
     const q = bq().trim().toLowerCase();
@@ -174,7 +222,13 @@ export function Composer() {
     if (asChat()) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      const r = await call("compose.preview", { agent: a, model: m, prompt: pr, attachments: att, access: acc }).catch((e: Error) => ({ display: e.message }));
+      const r = await call("compose.preview", {
+        agent: a,
+        model: m,
+        prompt: pr,
+        attachments: att,
+        access: acc,
+      }).catch((e: Error) => ({ display: e.message }));
       setPreview(r.display);
     }, 120);
   });
@@ -224,277 +278,321 @@ export function Composer() {
   const files = (e: DragEvent) => imageFiles(e.dataTransfer?.files);
 
   return (
-    <section class="new-session" aria-labelledby="composer-h">
-      <button class="icon-btn ns-close" onClick={close} aria-label="Close" title="Close (Esc)">
-        <Icon d={ICONS.close} size={16} />
-      </button>
-      <div class="ns-inner">
-        <div class="ns-hero">
+    <div class="overlay top" onPointerDown={(e) => e.target === e.currentTarget && close()}>
+      <section class="sheet new-session" aria-labelledby="composer-h">
+        <div class="sheet-head">
           <h1 id="composer-h">New session</h1>
-          <p class="muted">
-            {asChat() ? "A chat with the agent. Its own CLI is one switch away." : `Starts ${agent()}'s own CLI in a terminal.`}
-          </p>
+          <p class="muted small">{asChat() ? "A chat with the agent. Its own CLI is one switch away." : `Starts ${agent()}'s own CLI in a terminal.`}</p>
+          <button class="icon-btn sheet-close" onClick={close} aria-label="Close" title="Close (Esc)">
+            <Icon d={ICONS.close} size={14} />
+          </button>
         </div>
-
-        <div
-          classList={{ "ns-card": true, dragging: dragging() }}
-          onDragOver={(e) => {
-            if (!e.dataTransfer?.types.includes("Files")) return;
-            e.preventDefault();
-            setDragging(true);
-          }}
-          onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
-          onDrop={(e) => {
-            setDragging(false);
-            const f = files(e);
-            if (!f.length) return;
-            e.preventDefault();
-            addImages(f);
-          }}
-        >
-          <Show when={images.list().length || extra().length || lastFailed()}>
-            <div class="ns-attached">
-              <PendingStrip images={images} />
-              <Show when={extra().length || lastFailed()}>
-                <div class="chips">
-                  <For each={extra()}>
-                    {(a) => (
-                      <button class="chip on" onClick={() => setExtra(extra().filter((x) => x !== a))} title={`${a.value}\nClick to remove`}>
-                        ✓ {a.label} ×
-                      </button>
-                    )}
-                  </For>
-                  <Show when={lastFailed()}>
-                    <button classList={{ chip: true, on: attachFails() }} onClick={() => setAttachFails(!attachFails())}>
-                      {attachFails() ? "✓ " : "+ "}Attach failing {lastFailed()!.name} ({lastFailed()!.failed})
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-            </div>
-          </Show>
-
-          <textarea
-            ref={ta}
-            class="ns-prompt"
-            rows={3}
-            value={prompt()}
-            aria-label="Prompt"
-            placeholder={asChat() ? "Ask anything, or paste a screenshot" : "Ask anything"}
-            onInput={(e) => {
-              setPrompt(e.currentTarget.value);
-              grow();
-            }}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+        <div class="ns-inner">
+          <div
+            classList={{ "ns-card": true, dragging: dragging() }}
+            onDragOver={(e) => {
+              if (!e.dataTransfer?.types.includes("Files")) return;
               e.preventDefault();
-              void start();
+              setDragging(true);
             }}
-            onPaste={(e) => {
-              const f = imageFiles(e.clipboardData?.files);
+            onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+            onDrop={(e) => {
+              setDragging(false);
+              const f = files(e);
               if (!f.length) return;
               e.preventDefault();
               addImages(f);
             }}
-          />
-
-          <div class="ns-toolbar">
-            <div class="ns-tools">
-              <Popover
-                label="Agent and model"
-                title="Agent and model"
-                face={
-                  <span class="ns-agent">
-                    <b>{agent()}</b>
-                    <span class="muted">{model() || "default"}</span>
-                  </span>
-                }
-              >
-                {(done) => (
-                  <>
-                    <For each={agents()}>
+          >
+            <Show when={images.list().length || extra().length || lastFailed()}>
+              <div class="ns-attached">
+                <PendingStrip images={images} />
+                <Show when={extra().length || lastFailed()}>
+                  <div class="chips">
+                    <For each={extra()}>
                       {(a) => (
-                        <div class="ns-group">
-                          <div class="ns-group-head">
-                            <span>{a.name}</span>
-                            <Show when={a.installed === false}>
-                              <span class="muted" title={`${a.name} was not found on the daemon's PATH`}>
-                                not installed
-                              </span>
-                            </Show>
-                            <Show when={a.chat}>
-                              <span class="muted">chat</span>
-                            </Show>
-                          </div>
-                          <For each={a.models.length ? a.models : [""]}>
-                            {(m) => {
-                              const on = () => agent() === a.name && model() === m;
-                              return (
-                                <button
-                                  role="menuitemradio"
-                                  aria-checked={on()}
-                                  aria-label={`${a.name} ${m || "default"}`}
-                                  classList={{ "ns-item": true, on: on(), muted: a.installed === false }}
-                                  onClick={() => {
-                                    pick(a.name, m);
-                                    done();
-                                  }}
-                                >
-                                  <span>{m || "default model"}</span>
-                                  <Show when={on()}>
-                                    <Icon d={ICONS.check} />
-                                  </Show>
-                                </button>
-                              );
-                            }}
-                          </For>
-                        </div>
+                        <button class="chip on" onClick={() => setExtra(extra().filter((x) => x !== a))} title={`${a.value}\nClick to remove`}>
+                          ✓ {a.label} ×
+                        </button>
                       )}
                     </For>
-                    <label class="ns-other">
-                      <span class="muted small">Other {agent()} model</span>
-                      <input
-                        value={agentDef()?.models.includes(model()) ? "" : model()}
-                        onInput={(e) => setModel(e.currentTarget.value)}
-                        onKeyDown={(e) => e.key === "Enter" && done()}
-                        placeholder={agentDef()?.models.length ? "model id" : "default"}
-                        aria-label="Other model"
-                        spellcheck={false}
-                      />
-                    </label>
-                  </>
-                )}
-              </Popover>
-
-              <Show when={agentDef()?.chat}>
-                <div class="ns-seg" role="radiogroup" aria-label="Show as">
-                  <button role="radio" aria-checked={view() === "chat"} classList={{ on: view() === "chat" }} onClick={() => setView("chat")}>
-                    Chat
-                  </button>
-                  <button role="radio" aria-checked={view() === "terminal"} classList={{ on: view() === "terminal" }} onClick={() => setView("terminal")}>
-                    Terminal
-                  </button>
-                </div>
-                <div class="ns-seg" role="radiogroup" aria-label="Access">
-                  <For each={ACCESS}>
-                    {(a) => (
-                      <button role="radio" aria-checked={access() === a.value} classList={{ on: access() === a.value, warn: a.value === "full" && access() === "full" }} title={a.title} onClick={() => setAccess(a.value)}>
-                        {a.label}
+                    <Show when={lastFailed()}>
+                      <button classList={{ chip: true, on: attachFails() }} onClick={() => setAttachFails(!attachFails())}>
+                        {attachFails() ? "✓ " : "+ "}Attach failing {lastFailed()!.name} ({lastFailed()!.failed})
                       </button>
-                    )}
-                  </For>
-                </div>
-              </Show>
-            </div>
-
-            <div class="ns-tools">
-              <Show when={asChat()}>
-                <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach images" title="Attach images (or paste or drop them)">
-                  <Icon d={ICONS.image} size={16} />
-                </button>
-                <input
-                  ref={picker}
-                  type="file"
-                  accept={IMAGE_ACCEPT}
-                  multiple
-                  hidden
-                  onChange={(e) => {
-                    addImages(imageFiles(e.currentTarget.files));
-                    e.currentTarget.value = "";
-                    ta.focus();
-                  }}
-                />
-              </Show>
-              <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start session" title="Start (Enter)">
-                <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
-                  <span class="ns-spin" aria-hidden="true" />
+                    </Show>
+                  </div>
                 </Show>
-              </button>
-            </div>
-          </div>
-        </div>
+              </div>
+            </Show>
 
-        <div class="ns-context">
-          <label class="ns-tool ns-select" title="Project">
-            <Icon d={ICONS.folder} />
-            <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)} aria-label="Project">
-              <Show when={!st.projects.length}>
-                <option value="">No projects yet</option>
-              </Show>
-              <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
-            </select>
-            <Icon d={ICONS.chevron} size={12} />
-          </label>
+            <textarea
+              ref={ta}
+              class="ns-prompt"
+              rows={3}
+              value={prompt()}
+              aria-label="Prompt"
+              placeholder={asChat() ? "Ask anything, or paste a screenshot" : "Ask anything"}
+              onInput={(e) => {
+                setPrompt(e.currentTarget.value);
+                grow();
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+                e.preventDefault();
+                void start();
+              }}
+              onPaste={(e) => {
+                const f = imageFiles(e.clipboardData?.files);
+                if (!f.length) return;
+                e.preventDefault();
+                addImages(f);
+              }}
+            />
 
-          <Show when={project()}>
-            <Popover
-              label="Branch"
-              title={place().hint}
-              onOpen={() => setBq("")}
-              face={
-                <>
-                  <Icon d={ICONS.branch} />
-                  <span class="mono">{branch() || current() || "no branch"}</span>
-                  <span classList={{ "ns-place": true, fresh: place().label !== "Local" }}>{place().label}</span>
-                </>
-              }
-            >
-              {(done) => {
-                const choose = (b: string) => {
-                  setBranch(b);
-                  done();
-                  ta.focus();
-                };
-                return (
-                  <>
-                    <input
-                      class="ns-branch-search"
-                      ref={(el) => queueMicrotask(() => el.focus())}
-                      value={bq()}
-                      onInput={(e) => setBq(e.currentTarget.value)}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        e.preventDefault();
-                        const b = fresh() ?? shownBranches()[0];
-                        if (b) choose(b);
-                      }}
-                      placeholder="Search branches, or name a new one"
-                      aria-label="Search branches"
-                      spellcheck={false}
-                    />
-                    <div class="ns-branches">
-                      <Show when={fresh()}>
-                        <button role="menuitem" class="ns-item" onClick={() => choose(fresh()!)}>
-                          <span>
-                            Create <b class="mono">{fresh()}</b>
-                          </span>
-                          <span class="muted small">new worktree</span>
-                        </button>
-                      </Show>
-                      <For each={shownBranches()}>
-                        {(b) => (
-                          <button role="menuitemradio" aria-checked={branch() === b} classList={{ "ns-item": true, on: branch() === b }} onClick={() => choose(b)}>
-                            <span class="mono">{b}</span>
-                            <span class="muted small">{b === current() ? "checked out" : "worktree"}</span>
+            <div class="ns-toolbar">
+              <div class="ns-tools">
+                <Popover
+                  label="Agent and model"
+                  title="Agent and model"
+                  face={
+                    <span class="ns-agent">
+                      <b>{agent()}</b>
+                      <span class="muted">{model() || "default"}</span>
+                    </span>
+                  }
+                >
+                  {(done) => (
+                    <>
+                      <For each={agents()}>
+                        {(a) => (
+                          <div class="ns-group">
+                            <div class="ns-group-head">
+                              <span>{a.name}</span>
+                              <Show when={a.installed === false}>
+                                <span class="muted" title={`${a.name} was not found on the daemon's PATH`}>
+                                  not installed
+                                </span>
+                              </Show>
+                              <Show when={a.chat}>
+                                <span class="muted">chat</span>
+                              </Show>
+                            </div>
+                            <For each={a.models.length ? a.models : [""]}>
+                              {(m) => {
+                                const on = () => agent() === a.name && model() === m;
+                                return (
+                                  <button
+                                    role="menuitemradio"
+                                    aria-checked={on()}
+                                    aria-label={`${a.name} ${m || "default"}`}
+                                    classList={{
+                                      "ns-item": true,
+                                      on: on(),
+                                      muted: a.installed === false,
+                                    }}
+                                    onClick={() => {
+                                      pick(a.name, m);
+                                      done();
+                                    }}
+                                  >
+                                    <span>{m || "default model"}</span>
+                                    <Show when={on()}>
+                                      <Icon d={ICONS.check} />
+                                    </Show>
+                                  </button>
+                                );
+                              }}
+                            </For>
+                          </div>
+                        )}
+                      </For>
+                      <label class="ns-other">
+                        <span class="muted small">Other {agent()} model</span>
+                        <input
+                          value={agentDef()?.models.includes(model()) ? "" : model()}
+                          onInput={(e) => setModel(e.currentTarget.value)}
+                          onKeyDown={(e) => e.key === "Enter" && done()}
+                          placeholder={agentDef()?.models.length ? "model id" : "default"}
+                          aria-label="Other model"
+                          spellcheck={false}
+                        />
+                      </label>
+                    </>
+                  )}
+                </Popover>
+
+                <Show when={agentDef()?.chat}>
+                  <Segmented<SessionView>
+                    label="Show as"
+                    value={view()}
+                    onChange={setView}
+                    options={[
+                      { id: "chat", label: "Chat" },
+                      { id: "terminal", label: "Terminal" },
+                    ]}
+                  />
+                  <Popover
+                    label="Access"
+                    class={access() === "full" ? "warn" : ""}
+                    title="What the agent may do without asking"
+                    face={<span>{ACCESS.find((a) => a.value === access())?.label}</span>}
+                  >
+                    {(done) => (
+                      <For each={ACCESS}>
+                        {(a) => (
+                          <button
+                            role="menuitemradio"
+                            aria-checked={access() === a.value}
+                            classList={{
+                              "ns-item": true,
+                              "ns-desc": true,
+                              on: access() === a.value,
+                            }}
+                            onClick={() => {
+                              setAccess(a.value);
+                              done();
+                            }}
+                          >
+                            <span>
+                              <b>{a.label}</b>
+                              <span class="muted small">{a.title}</span>
+                            </span>
+                            <Show when={access() === a.value}>
+                              <Icon d={ICONS.check} />
+                            </Show>
                           </button>
                         )}
                       </For>
-                    </div>
-                  </>
-                );
-              }}
-            </Popover>
-          </Show>
+                    )}
+                  </Popover>
+                </Show>
+              </div>
 
-          <span class="ns-hint muted">
-            <Show when={!asChat() && preview()} fallback={<>Enter to start · Shift+Enter for a new line</>}>
-              <span class="mono ns-preview" title={preview()}>
-                {preview()}
-              </span>
+              <div class="ns-tools">
+                <Show when={asChat()}>
+                  <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach images" title="Attach images (or paste or drop them)">
+                    <Icon d={ICONS.image} size={16} />
+                  </button>
+                  <input
+                    ref={picker}
+                    type="file"
+                    accept={IMAGE_ACCEPT}
+                    multiple
+                    hidden
+                    onChange={(e) => {
+                      addImages(imageFiles(e.currentTarget.files));
+                      e.currentTarget.value = "";
+                      ta.focus();
+                    }}
+                  />
+                </Show>
+                <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start session" title="Start (Enter)">
+                  <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
+                    <span class="ns-spin" aria-hidden="true" />
+                  </Show>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ns-context">
+            <label class="ns-tool ns-select" title="Project">
+              <Icon d={ICONS.folder} />
+              <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)} aria-label="Project">
+                <Show when={!st.projects.length}>
+                  <option value="">No projects yet</option>
+                </Show>
+                <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+              </select>
+              <Icon d={ICONS.chevron} size={12} />
+            </label>
+
+            <Show when={project()}>
+              <Popover
+                label="Branch"
+                title={place().hint}
+                onOpen={() => setBq("")}
+                face={
+                  <>
+                    <Icon d={ICONS.branch} />
+                    <span class="mono">{branch() || current() || "no branch"}</span>
+                    <span
+                      classList={{
+                        "ns-place": true,
+                        fresh: place().label !== "Local",
+                      }}
+                    >
+                      {place().label}
+                    </span>
+                  </>
+                }
+              >
+                {(done) => {
+                  const choose = (b: string) => {
+                    setBranch(b);
+                    done();
+                    ta.focus();
+                  };
+                  return (
+                    <>
+                      <input
+                        class="ns-branch-search"
+                        ref={(el) => queueMicrotask(() => el.focus())}
+                        value={bq()}
+                        onInput={(e) => setBq(e.currentTarget.value)}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter") return;
+                          e.preventDefault();
+                          const b = fresh() ?? shownBranches()[0];
+                          if (b) choose(b);
+                        }}
+                        placeholder="Search branches, or name a new one"
+                        aria-label="Search branches"
+                        spellcheck={false}
+                      />
+                      <div class="ns-branches">
+                        <Show when={fresh()}>
+                          <button role="menuitem" class="ns-item" onClick={() => choose(fresh()!)}>
+                            <span>
+                              Create <b class="mono">{fresh()}</b>
+                            </span>
+                            <span class="muted small">new worktree</span>
+                          </button>
+                        </Show>
+                        <For each={shownBranches()}>
+                          {(b) => (
+                            <button
+                              role="menuitemradio"
+                              aria-checked={branch() === b}
+                              classList={{
+                                "ns-item": true,
+                                on: branch() === b,
+                              }}
+                              onClick={() => choose(b)}
+                            >
+                              <span class="mono">{b}</span>
+                              <span class="muted small">{b === current() ? "checked out" : "worktree"}</span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+                    </>
+                  );
+                }}
+              </Popover>
             </Show>
-          </span>
+
+            <span class="ns-hint muted">
+              <Show when={!asChat() && preview()} fallback={<>Enter to start · Shift+Enter for a new line</>}>
+                <span class="mono ns-preview" title={preview()}>
+                  {preview()}
+                </span>
+              </Show>
+            </span>
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
   );
 }
