@@ -40,7 +40,8 @@ if (!args.includes("--input-format")) {
     const a = { type: "assistant", uuid: `a${n}`, message: { id: mid, role: "assistant", content: [{ type: "text", text }] } };
     out(a);
     log(a);
-    out({ type: "result", subtype: "success", is_error: false, result: text });
+    const used = { inputTokens: 40, outputTokens: text.length, cacheReadInputTokens: 1200, cacheCreationInputTokens: 0, costUSD: 0.01 };
+    out({ type: "result", subtype: "success", is_error: false, result: text, model_usage_since_last_result: { [flag("--model") || "fake-model"]: used } });
   };
   createInterface({ input: process.stdin }).on("line", (line) => {
     const m = JSON.parse(line);

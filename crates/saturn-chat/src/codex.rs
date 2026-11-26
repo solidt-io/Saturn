@@ -14,8 +14,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, exit_message, id_text, js_string, json_process, latch, model_label,
-    obj, stringify, truncate, truthy, write,
+    ProcEvent, Prompt, Ready, codex_usage, exit_message, id_text, js_string, json_process, latch,
+    model_label, obj, stringify, truncate, truthy, write,
 };
 use crate::log::Items;
 
@@ -624,6 +624,12 @@ impl Shared {
             "turn/started" => {
                 st.turn = Some(params.obj("turn").str("id").to_string());
                 log.set_busy(true);
+            }
+            // Sent after each model request; a resumed thread may repeat the last one before any turn runs.
+            "thread/tokenUsage/updated" if st.turn.is_some() => {
+                if let Some(u) = codex_usage(params.obj("tokenUsage").obj("last")) {
+                    (self.hooks.usage)(vec![u]);
+                }
             }
             "turn/completed" => {
                 let turn = params.obj("turn");

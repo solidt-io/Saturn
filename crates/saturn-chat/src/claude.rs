@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use crate::detect::claude_home;
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, exit_message, js_string, json_process, latch, model_label, now_ms,
-    obj, str_, truncate, truthy, user_item, write,
+    ProcEvent, Prompt, Ready, claude_usage, exit_message, js_string, json_process, latch,
+    model_label, now_ms, obj, str_, truncate, truthy, user_item, write,
 };
 use crate::log::{ItemBuffer, Items};
 
@@ -553,6 +553,10 @@ impl Shared {
                     if !why.is_empty() && !INTERRUPT.is_match(&why) {
                         log.notice(&why, Tone::Error);
                     }
+                }
+                let used = claude_usage(m.obj("model_usage_since_last_result"));
+                if !used.is_empty() {
+                    (self.hooks.usage)(used);
                 }
                 st.requests.clear();
                 log.set_busy(false);

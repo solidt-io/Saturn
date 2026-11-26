@@ -10,7 +10,7 @@ use base64::Engine;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use regex::Regex;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
-use saturn_base::protocol::{MachineStats, PlanUsage, UsageWindow};
+use saturn_base::protocol::{Gpu, MachineStats, PlanUsage, Sample, UsageWindow};
 use serde_json::{Value, json};
 
 const HOUR: i64 = 3_600_000;
@@ -1079,5 +1079,206 @@ pub fn machine(name: &str, agents: u32, sessions: u32) -> MachineStats {
         agents,
         sessions,
         uptime: uptime(),
+        gpus: LATEST.lock().map(|l| l.0.clone()).unwrap_or_default(),
+        power: LATEST.lock().ok().and_then(|l| l.1),
+    }
+}
+
+/// The GPUs and power from the last sample, so that machine() does not start nvidia-smi on every call.
+static LATEST: Mutex<(Vec<Gpu>, Option<f64>)> = Mutex::new((Vec::new(), None));
+
+/// Takes the readings the daemon keeps as history. CPU is measured since the previous sample.
+pub struct Sampler {
+    cpu: CpuTimes,
+}
+
+impl Default for Sampler {
+    fn default() -> Self {
+        Self { cpu: cpu_times() }
+    }
+}
+
+impl Sampler {
+    pub async fn sample(&mut self) -> Sample {
+        let now_cpu = cpu_times();
+        let dt = now_cpu.total.saturating_sub(self.cpu.total);
+        let cpu = if dt > 0 {
+            1.0 - now_cpu.idle.saturating_sub(self.cpu.idle) as f64 / dt as f64
+        } else {
+            0.0
+        };
+        self.cpu = now_cpu;
+        let gpus = gpus().await;
+        let power = power();
+        if let Ok(mut l) = LATEST.lock() {
+            *l = (gpus.clone(), power);
+        }
+        let total = totalmem();
+        let some = !gpus.is_empty();
+        let watts: Vec<f64> = gpus.iter().filter_map(|g| g.power).collect();
+        Sample {
+            at: now(),
+            cpu: (cpu * 1000.0).round() / 10.0,
+            mem_used: total.saturating_sub(mem_available(total)),
+            mem_total: total,
+            gpu: some.then(|| gpus.iter().map(|g| g.util).sum::<f64>() / gpus.len() as f64),
+            gpu_mem: some.then(|| gpus.iter().map(|g| g.mem_used).sum()),
+            gpu_mem_total: some.then(|| gpus.iter().map(|g| g.mem_total).sum()),
+            power,
+            gpu_power: (!watts.is_empty()).then(|| watts.iter().sum()),
+        }
+    }
+}
+
+async fn gpus() -> Vec<Gpu> {
+    let mut all = nvidia().await;
+    all.extend(amd());
+    all
+}
+
+/// One line per card: name, utilization %, memory used and total in MiB, power in W.
+fn parse_nvidia(out: &str) -> Vec<Gpu> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(',').map(str::trim).collect();
+            let n = |i: usize| f.get(i).and_then(|x| x.parse::<f64>().ok());
+            Some(Gpu {
+                name: f.first().filter(|n| !n.is_empty())?.to_string(),
+                util: n(1)?,
+                mem_used: (n(2)? * 1_048_576.0) as u64,
+                mem_total: (n(3)? * 1_048_576.0) as u64,
+                power: n(4),
+            })
+        })
+        .collect()
+}
+
+async fn nvidia() -> Vec<Gpu> {
+    let mut cmd = tokio::process::Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total,power.draw",
+        "--format=csv,noheader,nounits",
+    ])
+    .stdin(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .kill_on_drop(true);
+    match tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
+        Ok(Ok(o)) if o.status.success() => parse_nvidia(&String::from_utf8_lossy(&o.stdout)),
+        _ => Vec::new(),
+    }
+}
+
+fn read_num(path: &Path) -> Option<f64> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// AMD cards report through sysfs; power is the hwmon average in microwatts.
+fn amd() -> Vec<Gpu> {
+    let Ok(cards) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    cards
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("card") && !n.contains('-')
+        })
+        .filter_map(|e| {
+            let dev = e.path().join("device");
+            let util = read_num(&dev.join("gpu_busy_percent"))?;
+            let power = std::fs::read_dir(dev.join("hwmon"))
+                .ok()
+                .and_then(|mut d| d.next())
+                .and_then(|h| h.ok())
+                .and_then(|h| {
+                    read_num(&h.path().join("power1_average"))
+                        .or_else(|| read_num(&h.path().join("power1_input")))
+                })
+                .map(|uw| uw / 1e6);
+            Some(Gpu {
+                name: "AMD GPU".into(),
+                util,
+                mem_used: read_num(&dev.join("mem_info_vram_used")).unwrap_or(0.0) as u64,
+                mem_total: read_num(&dev.join("mem_info_vram_total")).unwrap_or(0.0) as u64,
+                power,
+            })
+        })
+        .collect()
+}
+
+/// What the machine draws: a power supply that reports its total (Corsair and similar), else the battery while it discharges.
+fn power() -> Option<f64> {
+    psu(Path::new("/sys/class/hwmon")).or_else(|| battery(Path::new("/sys/class/power_supply")))
+}
+
+fn psu(root: &Path) -> Option<f64> {
+    for h in std::fs::read_dir(root).ok()?.flatten() {
+        for i in 1..=8 {
+            let label = std::fs::read_to_string(h.path().join(format!("power{i}_label")));
+            if label.is_ok_and(|l| l.trim().eq_ignore_ascii_case("power total")) {
+                return read_num(&h.path().join(format!("power{i}_input"))).map(|uw| uw / 1e6);
+            }
+        }
+    }
+    None
+}
+
+fn battery(root: &Path) -> Option<f64> {
+    let mut sum = None;
+    for b in std::fs::read_dir(root).ok()?.flatten() {
+        let p = b.path();
+        let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
+        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+        if kind.trim() != "Battery" || status.trim() != "Discharging" {
+            continue;
+        }
+        let w = read_num(&p.join("power_now"))
+            .map(|uw| uw / 1e6)
+            .or_else(|| {
+                Some(read_num(&p.join("current_now"))? * read_num(&p.join("voltage_now"))? / 1e12)
+            });
+        if let Some(w) = w {
+            sum = Some(sum.unwrap_or(0.0) + w);
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod sensor_tests {
+    use super::*;
+
+    #[test]
+    fn nvidia_lines_become_gpus() {
+        let g = parse_nvidia(
+            "NVIDIA GeForce RTX 3090, 10, 2116, 24576, 124.08\nNVIDIA GeForce RTX 3090, 0, 2, 24576, [N/A]\n",
+        );
+        assert_eq!(g.len(), 2);
+        assert_eq!(g[0].util, 10.0);
+        assert_eq!(g[0].mem_total, 24576 * 1_048_576);
+        assert_eq!(g[0].power, Some(124.08));
+        assert_eq!(g[1].power, None);
+    }
+
+    #[test]
+    fn power_comes_from_the_psu_total_or_a_discharging_battery() {
+        let d = tempfile::tempdir().unwrap();
+        let h = d.path().join("hwmon/hwmon9");
+        std::fs::create_dir_all(&h).unwrap();
+        std::fs::write(h.join("power1_label"), "power +12v\n").unwrap();
+        std::fs::write(h.join("power1_input"), "218000000\n").unwrap();
+        std::fs::write(h.join("power2_label"), "power total\n").unwrap();
+        std::fs::write(h.join("power2_input"), "266000000\n").unwrap();
+        assert_eq!(psu(&d.path().join("hwmon")), Some(266.0));
+
+        let b = d.path().join("ps/BAT0");
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("type"), "Battery\n").unwrap();
+        std::fs::write(b.join("status"), "Charging\n").unwrap();
+        std::fs::write(b.join("power_now"), "9500000\n").unwrap();
+        assert_eq!(battery(&d.path().join("ps")), None);
+        std::fs::write(b.join("status"), "Discharging\n").unwrap();
+        assert_eq!(battery(&d.path().join("ps")), Some(9.5));
     }
 }

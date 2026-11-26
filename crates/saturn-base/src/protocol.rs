@@ -488,6 +488,63 @@ pub struct MachineStats {
     pub agents: u32,
     pub sessions: u32,
     pub uptime: f64,
+    #[serde(default)]
+    pub gpus: Vec<Gpu>,
+    /// Watts the whole machine draws, from the power supply or the battery; None when nothing reports it.
+    #[serde(default)]
+    pub power: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Gpu {
+    pub name: String,
+    pub util: f64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub power: Option<f64>,
+}
+
+/// One reading of the machine, averaged over a bucket when it comes from history.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Sample {
+    pub at: i64,
+    pub cpu: f64,
+    pub mem_used: u64,
+    pub mem_total: u64,
+    pub gpu: Option<f64>,
+    pub gpu_mem: Option<u64>,
+    pub gpu_mem_total: Option<u64>,
+    pub power: Option<f64>,
+    pub gpu_power: Option<f64>,
+}
+
+/// Tokens one agent turn used, as the agent reported them; cost is in US dollars when the agent prices it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUse {
+    pub model: Option<String>,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: Option<f64>,
+}
+
+/// Token use summed per agent, model and hour.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Spend {
+    pub agent: String,
+    pub model: String,
+    pub hour: i64,
+    pub turns: u32,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cost: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

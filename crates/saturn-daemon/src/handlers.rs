@@ -314,6 +314,12 @@ struct Refresh {
 }
 
 #[derive(Deserialize)]
+struct Since {
+    since: i64,
+    points: Option<i64>,
+}
+
+#[derive(Deserialize)]
 struct KeysSet {
     #[serde(default)]
     bindings: Value,
@@ -1087,6 +1093,16 @@ impl Core {
             "usage.get" => {
                 let a: Refresh = p(params)?;
                 ok(c.usage(a.refresh.unwrap_or(false)).await)
+            }
+            "usage.spend" => {
+                let a: Since = p(params)?;
+                ok(c.store.spend(a.since))
+            }
+            "usage.history" => {
+                let a: Since = p(params)?;
+                let points = a.points.unwrap_or(240).clamp(10, 2000);
+                let bucket = ((now() - a.since) / points).max(60_000);
+                ok(c.store.samples(a.since, bucket))
             }
             "keys.get" => ok(saturn_tools::keys::load_keys(&c.paths.config)),
             "keys.set" => {

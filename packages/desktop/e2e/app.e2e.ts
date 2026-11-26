@@ -204,6 +204,17 @@ describe("Saturn desktop", () => {
     expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
   });
 
+  it("counts the chat's turns and tokens on the Usage page", async () => {
+    await page.locator(".navlink", { hasText: "Usage" }).click();
+    const row = page.locator(".spend-table tbody tr", { hasText: "fake" });
+    await row.waitFor();
+    expect((await row.locator("td").allTextContents()).slice(2)).toEqual(["2", "119", "2,400", "$0.020"]);
+    await page.getByRole("radio", { name: "Compute" }).click();
+    await page.locator(".group-title", { hasText: "e2e" }).waitFor();
+    await page.getByRole("radio", { name: "Agents" }).click();
+    await page.locator(".navlink", { hasText: "Workspace" }).click();
+  });
+
   it("sends an image in the chat and shows it in the conversation", async () => {
     const box = page.locator(".chat:not(.hidden) .chat-input");
     const big = await page.evaluate(() => {

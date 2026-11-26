@@ -249,6 +249,44 @@ export interface MachineStats {
   agents: number;
   sessions: number;
   uptime: number;
+  /** Missing from daemons older than the GPU readings. */
+  gpus?: Gpu[];
+  /** Watts the machine draws, from the power supply or a discharging battery. */
+  power?: number | null;
+}
+
+export interface Gpu {
+  name: string;
+  util: number;
+  memUsed: number;
+  memTotal: number;
+  power: number | null;
+}
+
+/** A machine reading, averaged over a bucket of history. */
+export interface Sample {
+  at: number;
+  cpu: number;
+  memUsed: number;
+  memTotal: number;
+  gpu: number | null;
+  gpuMem: number | null;
+  gpuMemTotal: number | null;
+  power: number | null;
+  gpuPower: number | null;
+}
+
+/** Tokens per agent, model and hour; cost is in US dollars and null when the agent does not price it. */
+export interface Spend {
+  agent: string;
+  model: string;
+  hour: number;
+  turns: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  cost: number | null;
 }
 
 export interface Usage {
@@ -472,7 +510,10 @@ export interface Methods {
   "config.write": { params: { projectId: string; repo?: string; content: string }; result: RepoConfig };
   "config.suggest": { params: { projectId: string; repo?: string }; result: { path: string; content: string } };
   "agents.list": { params: Record<string, never>; result: AgentDef[] };
-  "compose.preview": { params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access }; result: { argv: string[]; display: string } };
+  "compose.preview": {
+    params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access };
+    result: { argv: string[]; display: string };
+  };
   "compose.start": {
     params: {
       projectId: string;
@@ -494,6 +535,8 @@ export interface Methods {
   "tests.list": { params: { sessionId: string }; result: TestRun[] };
   "commands.run": { params: { sessionId: string; name: string }; result: Session };
   "usage.get": { params: { refresh?: boolean }; result: Usage };
+  "usage.spend": { params: { since: number }; result: Spend[] };
+  "usage.history": { params: { since: number; points?: number }; result: Sample[] };
   "wiki.status": { params: Record<string, never>; result: WikiStatus };
   "wiki.setup": {
     params: { path: string; remote?: string | null; syncAt?: string | null; maintainerRun?: string | null; maintainerAt?: string | null };

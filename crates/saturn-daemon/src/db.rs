@@ -4,9 +4,12 @@ use std::sync::{LazyLock, Mutex};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use saturn_base::protocol::{
-    Access, ChatDriver, MARK_CLOSE, MARK_OPEN, Project, Session, SessionHit, SessionKind,
-    SessionStatus, SessionView, TestRun, TestStatus,
+    Access, ChatDriver, MARK_CLOSE, MARK_OPEN, Project, Sample, Session, SessionHit, SessionKind,
+    SessionStatus, SessionView, Spend, TestRun, TestStatus, TokenUse,
 };
+
+/// How long machine samples are kept.
+pub const SAMPLE_DAYS: i64 = 30;
 
 const SCHEMA: &str = "
 create table if not exists projects (
@@ -52,6 +55,29 @@ create table if not exists test_runs (
 );
 create index if not exists test_runs_session on test_runs(session_id, started_at);
 create table if not exists kv (key text primary key, value text not null);
+create table if not exists spend (
+  at integer not null,
+  session_id text not null,
+  agent text not null,
+  model text not null,
+  input integer not null,
+  output integer not null,
+  cache_read integer not null,
+  cache_write integer not null,
+  cost real
+);
+create index if not exists spend_at on spend(at);
+create table if not exists samples (
+  at integer primary key,
+  cpu real not null,
+  mem_used integer not null,
+  mem_total integer not null,
+  gpu real,
+  gpu_mem integer,
+  gpu_mem_total integer,
+  power real,
+  gpu_power real
+);
 create virtual table if not exists session_fts using fts5(id unindexed, title, prompt, body, tokenize = 'unicode61 remove_diacritics 2');
 ";
 
@@ -414,6 +440,78 @@ impl Store {
     pub fn set(&self, key: &str, value: &str) {
         let _ = self.conn().execute("insert into kv (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
     }
+
+    pub fn add_spend(&self, at: i64, session_id: &str, agent: &str, model: &str, u: &TokenUse) {
+        let _ = self.conn().execute(
+            "insert into spend (at, session_id, agent, model, input, output, cache_read, cache_write, cost) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![at, session_id, agent, model, u.input as i64, u.output as i64, u.cache_read as i64, u.cache_write as i64, u.cost],
+        );
+    }
+
+    /// Token use since `since`, summed per agent, model and hour. Cost stays None when no turn in the hour was priced.
+    pub fn spend(&self, since: i64) -> Vec<Spend> {
+        let db = self.conn();
+        let Ok(mut st) = db.prepare_cached(
+            "select agent, model, (at / 3600000) * 3600000 as hour, count(*), sum(input), sum(output), sum(cache_read), sum(cache_write), sum(cost)
+             from spend where at >= ? group by agent, model, hour order by hour",
+        ) else {
+            return vec![];
+        };
+        st.query_map([since], |r| {
+            Ok(Spend {
+                agent: r.get(0)?,
+                model: r.get(1)?,
+                hour: r.get(2)?,
+                turns: r.get(3)?,
+                input: r.get::<_, i64>(4)? as u64,
+                output: r.get::<_, i64>(5)? as u64,
+                cache_read: r.get::<_, i64>(6)? as u64,
+                cache_write: r.get::<_, i64>(7)? as u64,
+                cost: r.get(8)?,
+            })
+        })
+        .map(|r| r.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn add_sample(&self, s: &Sample) {
+        let db = self.conn();
+        let _ = db.execute(
+            "insert or replace into samples (at, cpu, mem_used, mem_total, gpu, gpu_mem, gpu_mem_total, power, gpu_power) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params![s.at, s.cpu, s.mem_used as i64, s.mem_total as i64, s.gpu, s.gpu_mem.map(|n| n as i64), s.gpu_mem_total.map(|n| n as i64), s.power, s.gpu_power],
+        );
+        let _ = db.execute(
+            "delete from samples where at < ?",
+            [s.at - SAMPLE_DAYS * 86_400_000],
+        );
+    }
+
+    /// Samples since `since`, averaged over buckets of `bucket` ms.
+    pub fn samples(&self, since: i64, bucket: i64) -> Vec<Sample> {
+        let db = self.conn();
+        let Ok(mut st) = db.prepare_cached(
+            "select (at / ?1) * ?1 as t, avg(cpu), avg(mem_used), max(mem_total), avg(gpu), avg(gpu_mem), max(gpu_mem_total), avg(power), avg(gpu_power)
+             from samples where at >= ?2 group by t order by t",
+        ) else {
+            return vec![];
+        };
+        let n = |v: Option<f64>| v.map(|x| x as u64);
+        st.query_map(params![bucket.max(1), since], |r| {
+            Ok(Sample {
+                at: r.get(0)?,
+                cpu: r.get(1)?,
+                mem_used: r.get::<_, f64>(2)? as u64,
+                mem_total: r.get::<_, i64>(3)? as u64,
+                gpu: r.get(4)?,
+                gpu_mem: n(r.get(5)?),
+                gpu_mem_total: r.get::<_, Option<i64>>(6)?.map(|x| x as u64),
+                power: r.get(7)?,
+                gpu_power: r.get(8)?,
+            })
+        })
+        .map(|r| r.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -507,5 +605,59 @@ mod tests {
         assert_eq!(ids("renamed", None), ["s2"]);
         assert_eq!(ids("redis", None), ["s2"]);
         assert_eq!(ids("", None), ["s1", "s2"]);
+    }
+
+    #[test]
+    fn spend_and_samples_are_summed_per_bucket() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(&dir.path().join("s.db")).unwrap();
+        let hour = 3_600_000;
+        let u = |input, cost| TokenUse {
+            input,
+            output: 10,
+            cost,
+            ..Default::default()
+        };
+        db.add_spend(5 * hour + 1, "s1", "claude", "opus", &u(100, Some(0.5)));
+        db.add_spend(5 * hour + 2, "s1", "claude", "opus", &u(50, Some(0.25)));
+        db.add_spend(5 * hour + 3, "s2", "codex", "gpt", &u(7, None));
+        db.add_spend(6 * hour, "s1", "claude", "opus", &u(1, Some(0.01)));
+        let s = db.spend(5 * hour);
+        assert_eq!(s.len(), 3);
+        let c = s
+            .iter()
+            .find(|x| x.agent == "claude" && x.hour == 5 * hour)
+            .unwrap();
+        assert_eq!(
+            (c.turns, c.input, c.output, c.cost),
+            (2, 150, 20, Some(0.75))
+        );
+        let x = s.iter().find(|x| x.agent == "codex").unwrap();
+        assert_eq!(x.cost, None);
+        assert_eq!(db.spend(6 * hour).len(), 1);
+
+        let at = 100 * 86_400_000;
+        let sample = |at, cpu, gpu| Sample {
+            at,
+            cpu,
+            mem_used: 10,
+            mem_total: 20,
+            gpu,
+            gpu_mem: None,
+            gpu_mem_total: None,
+            power: Some(100.0),
+            gpu_power: None,
+        };
+        db.add_sample(&sample(at, 10.0, Some(50.0)));
+        db.add_sample(&sample(at + 60_000, 30.0, None));
+        db.add_sample(&sample(at + 600_000, 5.0, None));
+        let h = db.samples(at, 300_000);
+        assert_eq!(h.len(), 2);
+        assert_eq!(
+            (h[0].cpu, h[0].gpu, h[0].power),
+            (20.0, Some(50.0), Some(100.0))
+        );
+        db.add_sample(&sample(at + SAMPLE_DAYS * 86_400_000 + 1, 1.0, None));
+        assert_eq!(db.samples(0, 60_000).len(), 3);
     }
 }

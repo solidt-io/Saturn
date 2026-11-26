@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use saturn_base::env::inherited_env;
 use saturn_base::images::{ImageStore, StoredImage};
-use saturn_base::protocol::{Access, ApprovalDecision, ChatItem};
+use saturn_base::protocol::{Access, ApprovalDecision, ChatItem, TokenUse};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -145,6 +145,8 @@ pub struct DriverHooks {
     pub model: Arc<dyn Fn(String) + Send + Sync>,
     /// The process ended; the error is set when it did not end because Saturn stopped it.
     pub exit: Arc<dyn Fn(Option<String>) + Send + Sync>,
+    /// Tokens the agent used since it last reported, one entry per model.
+    pub usage: Arc<dyn Fn(Vec<TokenUse>) + Send + Sync>,
 }
 
 /// A value that is set once and can be awaited by any number of waiters, like a settled promise.
@@ -212,6 +214,45 @@ static NULL: Value = Value::Null;
 
 pub fn obj(v: &Value) -> &Json {
     v.as_object().unwrap_or(&EMPTY)
+}
+
+fn count(v: &Value) -> u64 {
+    v.as_f64().map(|n| n.max(0.0) as u64).unwrap_or(0)
+}
+
+/// Claude's model_usage_since_last_result: what each model used since the previous result.
+pub fn claude_usage(m: &Json) -> Vec<TokenUse> {
+    m.iter()
+        .map(|(model, u)| {
+            let u = obj(u);
+            TokenUse {
+                model: (!model.is_empty()).then(|| model.clone()),
+                input: count(u.val("inputTokens")),
+                output: count(u.val("outputTokens")),
+                cache_read: count(u.val("cacheReadInputTokens")),
+                cache_write: count(u.val("cacheCreationInputTokens")),
+                cost: u.val("costUSD").as_f64(),
+            }
+        })
+        .filter(|t| t.input + t.output + t.cache_read + t.cache_write > 0)
+        .collect()
+}
+
+/// Codex's last token usage, from one model request. Its input count includes the cached parts.
+pub fn codex_usage(u: &Json) -> Option<TokenUse> {
+    let (read, write) = (
+        count(u.val("cachedInputTokens")),
+        count(u.val("cacheWriteInputTokens")),
+    );
+    let t = TokenUse {
+        model: None,
+        input: count(u.val("inputTokens")).saturating_sub(read + write),
+        output: count(u.val("outputTokens")),
+        cache_read: read,
+        cache_write: write,
+        cost: None,
+    };
+    (t.input + t.output + t.cache_read + t.cache_write > 0).then_some(t)
 }
 
 pub fn str_(v: &Value) -> &str {
@@ -519,6 +560,30 @@ pub fn exit_message(name: &str, stopping: bool, code: Option<i32>, stderr: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_use_is_read_from_claude_and_codex() {
+        let c = serde_json::json!({
+            "claude-opus-4-7": { "inputTokens": 12, "outputTokens": 300, "cacheReadInputTokens": 9000, "cacheCreationInputTokens": 400, "costUSD": 0.0712 },
+            "claude-haiku-4-5": { "inputTokens": 0, "outputTokens": 0, "costUSD": 0 }
+        });
+        let u = claude_usage(obj(&c));
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].model.as_deref(), Some("claude-opus-4-7"));
+        assert_eq!(
+            (u[0].input, u[0].output, u[0].cache_read, u[0].cache_write),
+            (12, 300, 9000, 400)
+        );
+        assert_eq!(u[0].cost, Some(0.0712));
+
+        let x = serde_json::json!({ "totalTokens": 1300, "inputTokens": 1000, "cachedInputTokens": 800, "outputTokens": 300 });
+        let u = codex_usage(obj(&x)).unwrap();
+        assert_eq!(
+            (u.input, u.cache_read, u.output, u.cost),
+            (200, 800, 300, None)
+        );
+        assert!(codex_usage(obj(&serde_json::json!({}))).is_none());
+    }
 
     #[test]
     fn last_lines() {

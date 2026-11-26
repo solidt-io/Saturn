@@ -249,6 +249,22 @@ pub fn usage_lines(u: &Usage, now: i64) -> Vec<String> {
         m.agents,
         m.sessions
     ));
+    for g in &m.gpus {
+        let watts = g
+            .power
+            .map(|w| format!(" · {} W", to_fixed(w, 0)))
+            .unwrap_or_default();
+        out.push(format!(
+            "{}: {}% · {} / {}{watts}",
+            g.name,
+            to_fixed(g.util, 0),
+            gb(g.mem_used),
+            gb(g.mem_total)
+        ));
+    }
+    if let Some(w) = m.power {
+        out.push(format!("power: {} W", to_fixed(w, 0)));
+    }
     out
 }
 
@@ -856,7 +872,7 @@ mod tests {
                     { "provider": "claude", "label": "Claude", "source": "api", "windows": [{ "label": "5h", "used": 12.5, "resetsAt": null }], "error": null, "fetchedAt": 0 },
                     { "provider": "codex", "label": "Codex", "source": "api", "windows": [], "error": "not signed in", "fetchedAt": 0 },
                 ],
-                "machine": { "name": "box", "platform": "linux", "cpu": 12.5, "memUsed": 4294967296u64, "memTotal": 17179869184u64, "load": [0.5, 0.0, 0.0], "agents": 2, "sessions": 5, "uptime": 1.0 },
+                "machine": { "name": "box", "platform": "linux", "cpu": 12.5, "memUsed": 4294967296u64, "memTotal": 17179869184u64, "load": [0.5, 0.0, 0.0], "agents": 2, "sessions": 5, "uptime": 1.0, "gpus": [{ "name": "RTX 3090", "util": 41.0, "memUsed": 2147483648u64, "memTotal": 25769803776u64, "power": 124.2 }], "power": 266.0 },
             })),
             _ => Reply::err(format!("unknown method {method}")),
         })
@@ -1123,7 +1139,7 @@ mod tests {
         let (_, out) = saturn(&ctx, &["status"]).await;
         assert_eq!(
             out,
-            "saturnd 0.1.0 on box · editor: nvim\nClaude  5h           ███░░░░░░░░░░░░░░░░░  13%\nCodex   not signed in\nbox: cpu 13% · ram 4.0 GB / 16.0 GB · load 0.50 · 2 agents, 5 sessions\n"
+            "saturnd 0.1.0 on box · editor: nvim\nClaude  5h           ███░░░░░░░░░░░░░░░░░  13%\nCodex   not signed in\nbox: cpu 13% · ram 4.0 GB / 16.0 GB · load 0.50 · 2 agents, 5 sessions\nRTX 3090: 41% · 2.0 GB / 24.0 GB · 124 W\npower: 266 W\n"
         );
         saturn(&ctx, &["usage", "--refresh"]).await.0.unwrap();
         assert_eq!(

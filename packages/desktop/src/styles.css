@@ -1398,6 +1398,144 @@ textarea.code {
   gap: 12px;
   max-width: 760px;
 }
+/* usage */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.stale {
+  opacity: 0.6;
+  transition: opacity 0.2s;
+}
+.spend-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 14px;
+}
+.tile {
+  background: var(--elev);
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tile-label {
+  color: var(--sec);
+  font-size: 12px;
+}
+.tile-value {
+  font-size: 22px;
+  font-weight: 600;
+}
+.tile-sub {
+  color: var(--ter);
+  font-size: 11px;
+}
+.chart-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+  gap: 14px;
+}
+.chart-card {
+  overflow: visible;
+}
+.chart {
+  position: relative;
+}
+.chart svg {
+  display: block;
+  outline: none;
+}
+.chart svg:focus-visible {
+  box-shadow: 0 0 0 2px var(--acc-line);
+  border-radius: 4px;
+}
+.chart text {
+  fill: var(--ter);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-grid {
+  stroke: var(--sep);
+  stroke-width: 1;
+}
+.chart-line {
+  fill: none;
+  stroke: var(--acc);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.chart-area {
+  fill: var(--acc);
+  opacity: 0.1;
+}
+.chart-cross {
+  stroke: var(--sep-2);
+  stroke-width: 1;
+}
+.chart-dot {
+  fill: var(--acc);
+  stroke: var(--elev);
+  stroke-width: 2;
+}
+.chart-col {
+  fill: var(--acc);
+}
+.chart-col.on {
+  fill: color-mix(in srgb, var(--acc) 75%, var(--text));
+}
+.chart-tip {
+  position: absolute;
+  top: -6px;
+  transform: translate(-50%, -100%);
+  pointer-events: none;
+  background: var(--elev-2);
+  border: 1px solid var(--sep-2);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  padding: 4px 8px;
+  display: flex;
+  flex-direction: column;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--sec);
+  z-index: 2;
+}
+.chart-tip b {
+  color: var(--text);
+  font-size: 12px;
+}
+.spend-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.spend-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--sec);
+}
+.spend-table th,
+.spend-table td {
+  padding: 8px 14px;
+}
+.spend-table tr + tr td,
+.spend-table tbody tr:first-child td {
+  border-top: 1px solid var(--sep);
+}
+.spend-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 .usage-meter {
   display: flex;
   flex-direction: column;

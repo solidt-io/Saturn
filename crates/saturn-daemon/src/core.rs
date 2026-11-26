@@ -169,6 +169,22 @@ impl Core {
         });
         let weak = Arc::downgrade(&core);
         tokio::spawn(async move {
+            let mut sampler = saturn_forge::usage::Sampler::default();
+            // The first sample comes soon so that GPUs and power show without a minute's wait.
+            let start = tokio::time::Instant::now() + Duration::from_secs(5);
+            let mut t = tokio::time::interval_at(start, Duration::from_secs(60));
+            loop {
+                t.tick().await;
+                let s = sampler.sample().await;
+                let Some(c) = weak.upgrade() else { return };
+                if c.is_closed() {
+                    return;
+                }
+                c.store.add_sample(&s);
+            }
+        });
+        let weak = Arc::downgrade(&core);
+        tokio::spawn(async move {
             let mut t = tokio::time::interval(Duration::from_secs(3));
             t.tick().await;
             loop {

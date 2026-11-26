@@ -30,6 +30,24 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
                     c.patch(session_id, |s| s.model_label = Some(l));
                 }
             }
+            ChatEvent::Usage { session_id, used } => {
+                let Some(s) = c.store.session(session_id) else {
+                    return;
+                };
+                let agent = s
+                    .agent
+                    .clone()
+                    .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+                    .unwrap_or_else(|| "agent".into());
+                for u in used {
+                    let model = u
+                        .model
+                        .clone()
+                        .or_else(|| s.model.clone())
+                        .unwrap_or_else(|| "default".into());
+                    c.store.add_spend(now(), session_id, &agent, &model, u);
+                }
+            }
             ChatEvent::Status {
                 session_id, busy, ..
             } => {

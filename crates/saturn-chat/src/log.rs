@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use saturn_base::protocol::{ChatApproval, ChatItem, ChatState, Tone};
+use saturn_base::protocol::{ChatApproval, ChatItem, ChatState, TokenUse, Tone};
 use serde_json::{Value, json};
 
 use crate::driver::now_ms;
@@ -35,6 +35,10 @@ pub enum ChatEvent {
         session_id: String,
         label: String,
     },
+    Usage {
+        session_id: String,
+        used: Vec<TokenUse>,
+    },
 }
 
 impl ChatEvent {
@@ -62,7 +66,7 @@ impl ChatEvent {
                 "chat.status",
                 json!({ "sessionId": session_id, "busy": busy, "approvals": approvals }),
             ),
-            Self::Ref { .. } | Self::Model { .. } => return None,
+            Self::Ref { .. } | Self::Model { .. } | Self::Usage { .. } => return None,
         })
     }
 
@@ -73,7 +77,8 @@ impl ChatEvent {
             | Self::Delta { session_id, .. }
             | Self::Status { session_id, .. }
             | Self::Ref { session_id, .. }
-            | Self::Model { session_id, .. } => session_id,
+            | Self::Model { session_id, .. }
+            | Self::Usage { session_id, .. } => session_id,
         }
     }
 }
