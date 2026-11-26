@@ -68,6 +68,7 @@ struct BoardUpdate {
     blocked_by: Option<Vec<String>>,
     #[serde(default)]
     add_subtasks: Vec<String>,
+    pr: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -837,6 +838,7 @@ impl Core {
                         body: a.body,
                         blocked_by: a.blocked_by,
                         add_subtasks: a.add_subtasks,
+                        pr: a.pr,
                     },
                     a.session.is_some(),
                 )?)

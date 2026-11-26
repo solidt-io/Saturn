@@ -3065,8 +3065,8 @@ button.img-thumb:focus-visible {
   min-height: 0;
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: minmax(220px, 1fr);
-  gap: 12px;
+  grid-auto-columns: minmax(200px, 1fr);
+  gap: 10px;
   overflow-x: auto;
   padding-bottom: 4px;
 }
@@ -3150,6 +3150,20 @@ button.img-thumb:focus-visible {
 .board-wait {
   font-size: 11.5px;
   color: var(--orange);
+}
+.board-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.board-pr-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.board-pr-input {
+  width: 180px;
 }
 .board-modal {
   gap: 14px;

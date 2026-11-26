@@ -514,6 +514,13 @@ describe("saturnd", () => {
     expect(st.repos[0]).toMatchObject({ name: "o/demo", projectId: project.id, attention: 4, ci: "success" });
     expect(st.items.map((i) => `${i.kind}#${i.number}`)).toEqual(["review#7", "issue#3"]);
 
+    const task = await client.call("board.create", { project: project.id, title: "Speed up cache", status: "doing" });
+    const linked = await client.call("board.update", { ref: task.ref, pr: "#7" });
+    expect(linked).toMatchObject({ status: "doing", column: "ci", pr: { repo: "o/demo", number: 7, ci: "pending" } });
+    expect(readFileSync(linked.path, "utf8")).toContain("pr: 7\n");
+    expect(await client.call("board.update", { ref: task.ref, pr: "" })).toMatchObject({ column: "doing", pr: null });
+    await client.call("board.remove", { ref: task.ref });
+
     const opened = await client.call("forge.open", { forge: "home", repo: "o/demo", number: 7, mode: "review" });
     expect(opened).toMatchObject({ projectId: project.id, branch: "feat/cache" });
     expect(opened.session.cwd.startsWith(join(root, "home", "data", "worktrees"))).toBe(true);

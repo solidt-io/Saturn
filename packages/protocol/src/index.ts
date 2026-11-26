@@ -305,6 +305,7 @@ export interface WikiStatus {
 }
 
 export type CiState = "success" | "failure" | "pending" | null;
+export type ReviewState = "approved" | "changes" | "required" | null;
 export type ForgeKind = "github" | "forgejo";
 
 export interface ForgeAccount {
@@ -331,7 +332,7 @@ export interface ForgeItem {
   additions: number | null;
   deletions: number | null;
   ci: CiState;
-  review: "approved" | "changes" | "required" | null;
+  review: ReviewState;
   labels: string[];
 }
 
@@ -427,9 +428,9 @@ export interface Attachment {
   value: string;
 }
 
-/** A column on the project board. Only the user moves a task to done; an agent stops at review. */
-export type BoardStatus = "backlog" | "ready" | "doing" | "blocked" | "review" | "done";
-export const BOARD_COLUMNS: BoardStatus[] = ["backlog", "ready", "doing", "blocked", "review", "done"];
+/** A column on the project board. Only the user moves a task to done; an agent stops at review. Ci and mergeable follow the checks of the task's pull request. */
+export type BoardStatus = "backlog" | "ready" | "doing" | "blocked" | "review" | "ci" | "mergeable" | "done";
+export const BOARD_COLUMNS: BoardStatus[] = ["backlog", "ready", "doing", "blocked", "review", "ci", "mergeable", "done"];
 
 /** A checklist line in a task's markdown. */
 export interface Subtask {
@@ -451,7 +452,7 @@ export interface BoardTask {
   projectId: string;
   title: string;
   status: BoardStatus;
-  /** Where it shows: blocked while a task it waits for is not done, otherwise its status. */
+  /** Where it shows: blocked while a task it waits for is not done, ci or mergeable while its pull request is open, otherwise its status. */
   column: BoardStatus;
   blockedBy: string[];
   /** The tasks in blockedBy that are not done, or that Saturn cannot find. */
@@ -462,6 +463,19 @@ export interface BoardTask {
   created: string | null;
   updatedAt: number;
   path: string;
+  /** The open pull request for it: the one its "pr" line names, or one from the branch of a session sent a subtask. */
+  pr: TaskPr | null;
+}
+
+export interface TaskPr {
+  forge: string;
+  repo: string;
+  number: number;
+  title: string;
+  url: string;
+  draft: boolean;
+  ci: CiState;
+  review: ReviewState;
 }
 
 export interface Methods {
@@ -563,7 +577,7 @@ export interface Methods {
   };
   /** With `session` (an agent's MCP call) the task can reach review, not done. */
   "board.update": {
-    params: { ref?: string; session?: string; title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[] };
+    params: { ref?: string; session?: string; title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[]; pr?: string };
     result: BoardTask;
   };
   "board.subtask": { params: { ref: string; index: number; text?: string; done?: boolean; remove?: boolean }; result: BoardTask };

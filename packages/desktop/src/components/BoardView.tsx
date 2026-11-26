@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { BOARD_COLUMNS } from "@saturn/protocol";
-import type { BoardStatus, BoardTask, Subtask } from "@saturn/protocol";
+import type { BoardStatus, BoardTask, Subtask, TaskPr } from "@saturn/protocol";
 import { attempt, call, currentProject, loadBoard, localProjects, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { ago, shortPath } from "../format.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -12,6 +12,8 @@ const LABEL: Record<BoardStatus, string> = {
   doing: "Doing",
   blocked: "Blocked",
   review: "Review",
+  ci: "CI",
+  mergeable: "Mergeable",
   done: "Done",
 };
 const DONE_SHOWN = 12;
@@ -32,6 +34,25 @@ function onEscape(f: () => void): void {
   };
   window.addEventListener("keydown", key, true);
   onCleanup(() => window.removeEventListener("keydown", key, true));
+}
+
+/** What the pull request waits for, in the words a card has room for. */
+function prState(pr: TaskPr): { dot: string; text: string } {
+  if (pr.draft) return { dot: "dot-off", text: "draft" };
+  if (pr.ci === "failure") return { dot: "dot-bad", text: "checks failed" };
+  if (pr.ci === "pending") return { dot: "dot-busy", text: "checks running" };
+  if (pr.review === "changes") return { dot: "dot-bad", text: "changes requested" };
+  if (pr.review === "required") return { dot: "", text: "needs review" };
+  return { dot: "dot-ok", text: pr.review === "approved" ? "approved" : "checks passed" };
+}
+
+function PrChip(p: { pr: TaskPr }) {
+  const s = () => prState(p.pr);
+  return (
+    <span class="board-pr" title={`${p.pr.repo}#${p.pr.number}: ${p.pr.title}`}>
+      <span class={`dot ${s().dot}`} aria-hidden="true" />#{p.pr.number} {s().text}
+    </span>
+  );
 }
 
 function working(t: BoardTask): number {
@@ -97,6 +118,7 @@ function Card(p: { task: BoardTask; all: boolean; onOpen: () => void }) {
         <Show when={review()}>
           <span class="board-review">{review()} to review</span>
         </Show>
+        <Show when={t().pr}>{(pr) => <PrChip pr={pr()} />}</Show>
       </span>
       <Show when={t().waitingOn.length}>
         <span class="board-wait">waits for {t().waitingOn.join(", ")}</span>
@@ -216,7 +238,7 @@ function TaskModal(p: { at: string; close: () => void }) {
   const [draft, setDraft] = createSignal("");
   const [adding, setAdding] = createSignal("");
   const [deleting, setDeleting] = createSignal(false);
-  const update = (patch: { title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[] }) =>
+  const update = (patch: { title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[]; pr?: string }) =>
     attempt(call("board.update", { ref: p.at, ...patch }));
   const refs = createMemo(() => st.board.map((x) => x.ref).filter((r) => r !== p.at));
   onEscape(() => (editing() ? setEditing(false) : p.close()));
@@ -269,6 +291,40 @@ function TaskModal(p: { at: string; close: () => void }) {
           <Show when={t()!.waitingOn.length}>
             <div class="board-wait">Waiting for {t()!.waitingOn.join(", ")} to be done.</div>
           </Show>
+          <div class="board-facts">
+            <label class="field">
+              <span>Pull request</span>
+              <input
+                class="board-pr-input"
+                value=""
+                placeholder={t()!.pr ? "Another number or URL" : "Number or URL"}
+                spellcheck={false}
+                onChange={(e) => {
+                  const el = e.currentTarget;
+                  if (el.value.trim()) void update({ pr: el.value.trim() }).then((r) => r && (el.value = ""));
+                }}
+              />
+            </label>
+            <div class="field grow">
+              <span>&nbsp;</span>
+              <Show
+                when={t()!.pr}
+                fallback={<span class="board-fact muted small">None open. Saturn finds it from the branch an agent worked on, or the one named here.</span>}
+              >
+                {(pr) => (
+                  <span class="board-fact board-pr-line">
+                    <PrChip pr={pr()} />
+                    <button class="linkish small" onClick={() => void window.saturnHost?.openExternal(pr().url)}>
+                      Open {pr().repo}#{pr().number}
+                    </button>
+                    <button class="linkish small" onClick={() => void update({ pr: "" })} title="Find it from the branch again">
+                      Unlink
+                    </button>
+                  </span>
+                )}
+              </Show>
+            </div>
+          </div>
 
           <div class="label">Subtasks</div>
           <ul class="board-subs">

@@ -223,7 +223,8 @@ What it is and why.
   > codex: client written, tests pass
 ```
 
-- **Columns** are Backlog, Ready, Doing, Blocked, Review and Done. A task shows under Blocked while anything in `blocked_by` is not done; refs are `<project>/<task>`, or just `<task>` in the same project. Drag a card to move it.
+- **Columns** are Backlog, Ready, Doing, Blocked, Review, CI, Mergeable and Done. A task shows under Blocked while anything in `blocked_by` is not done; refs are `<project>/<task>`, or just `<task>` in the same project. Drag a card to move it.
+- **Pull requests** move a task on by themselves. Saturn finds the open pull request from the branch a subtask's agent worked on, or from a `pr:` line (a number or URL; set it under **Pull request** in the task). While its checks run or fail the task shows under CI, while it waits for a review under Review, and once checks pass and nobody has asked for changes under Mergeable. A draft leaves the task where it is. Pull requests come from [Forge](#forge), so this needs a forge account.
 - **Subtasks** are the checklist in the file. **Send to agent** starts a chat on one, in the project's folder or a worktree branch, and links the session in the file. The agent marks it for review when it is done and leaves a note; you tick it off with **Approve**. When every subtask is done or in review, the task moves to Review. Only you move a task to Done.
 - **Agents** get five MCP tools for the board: `tasks_list`, `task_read`, `task_create`, `task_update` and `task_review`. An agent working on a subtask finds its task without a ref, and can file new tasks it runs into, also in other projects.
 

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use saturn_base::protocol::{AgentDef, BoardTask, Task, TaskStatus};
+use saturn_base::protocol::{AgentDef, BoardStatus, BoardTask, Task, TaskStatus};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -235,7 +235,16 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
     ])
 }
 
-const BOARD_STATUSES: [&str; 6] = ["backlog", "ready", "doing", "blocked", "review", "done"];
+const BOARD_STATUSES: [&str; 8] = [
+    "backlog",
+    "ready",
+    "doing",
+    "blocked",
+    "review",
+    "ci",
+    "mergeable",
+    "done",
+];
 
 fn strings(v: Option<&Value>) -> Option<Vec<String>> {
     match v? {
@@ -255,10 +264,14 @@ fn strings(v: Option<&Value>) -> Option<Vec<String>> {
 }
 
 pub fn board_text(t: &BoardTask, full: bool) -> String {
-    let column = if t.column != t.status {
-        format!("{} (blocked)", t.status.as_str())
-    } else {
-        t.status.as_str().to_string()
+    let column = match t.column {
+        c if c == t.status => c.as_str().to_string(),
+        BoardStatus::Blocked => format!("{} (blocked)", t.status.as_str()),
+        c => format!(
+            "{}, shown in {} by its pull request",
+            t.status.as_str(),
+            c.as_str()
+        ),
     };
     let done = t.subtasks.iter().filter(|s| s.done).count();
     let mut head = format!("{} \"{}\": {column}", t.ref_, t.title);
@@ -267,6 +280,12 @@ pub fn board_text(t: &BoardTask, full: bool) -> String {
     }
     if !t.waiting_on.is_empty() {
         head.push_str(&format!(", waits for {}", t.waiting_on.join(", ")));
+    }
+    if let Some(pr) = &t.pr {
+        head.push_str(&format!(
+            ", pull request {}#{} {}",
+            pr.repo, pr.number, pr.url
+        ));
     }
     if !full {
         return head;

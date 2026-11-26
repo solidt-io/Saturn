@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use saturn_base::protocol::{
-    Access, BoardStatus, BoardTask, Project, Session, SessionKind, Subtask,
+    Access, BoardStatus, BoardTask, CiState, ForgeItemKind, ForgeState, Project, ReviewState,
+    Session, SessionKind, Subtask, TaskPr,
 };
 use saturn_tools::board::{self, Doc, Loaded};
 use saturn_tools::settle::{settle_dir, slug};
@@ -21,6 +22,8 @@ pub struct Patch {
     pub body: Option<String>,
     pub blocked_by: Option<Vec<String>>,
     pub add_subtasks: Vec<String>,
+    /// A pull request number or URL; empty to go back to finding it by branch.
+    pub pr: Option<String>,
 }
 
 #[derive(Default)]
@@ -60,6 +63,58 @@ fn full_ref(home: &str, r: &str) -> String {
 
 fn now_date() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// The open pull request in this project's repos that `named` points at ("12" or its URL), or else the newest one
+/// from one of the branches.
+fn find_pr(
+    forge: &ForgeState,
+    project_id: &str,
+    named: Option<&str>,
+    branches: &[String],
+) -> Option<TaskPr> {
+    let ours = |forge_id: &str, repo: &str| {
+        forge.repos.iter().any(|r| {
+            r.forge == forge_id && r.name == repo && r.project_id.as_deref() == Some(project_id)
+        })
+    };
+    let named = named.map(|n| n.trim().trim_start_matches('#').trim_end_matches('/'));
+    forge
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ForgeItemKind::Pr | ForgeItemKind::Review))
+        .filter(|i| match named {
+            Some(n) if n.contains("://") => i.url.trim_end_matches('/') == n,
+            Some(n) => ours(&i.forge, &i.repo) && i.number.to_string() == n,
+            None => {
+                ours(&i.forge, &i.repo) && i.branch.as_ref().is_some_and(|b| branches.contains(b))
+            }
+        })
+        .max_by_key(|i| i.updated_at)
+        .map(|i| TaskPr {
+            forge: i.forge.clone(),
+            repo: i.repo.clone(),
+            number: i.number,
+            title: i.title.clone(),
+            url: i.url.clone(),
+            draft: i.draft,
+            ci: i.ci,
+            review: i.review,
+        })
+}
+
+/// Where a task stands once the work is up as a pull request: its checks run (ci), it waits for a review, or it can
+/// be merged. A draft, or a task not started yet, keeps its own status.
+fn pr_column(status: BoardStatus, pr: &TaskPr) -> BoardStatus {
+    use BoardStatus::*;
+    if pr.draft || !matches!(status, Doing | Review | Ci | Mergeable) {
+        return status;
+    }
+    match (pr.ci, pr.review) {
+        (Some(CiState::Pending | CiState::Failure), _) => Ci,
+        (_, Some(ReviewState::Changes | ReviewState::Required)) => Review,
+        _ => Mergeable,
+    }
 }
 
 impl Core {
@@ -135,8 +190,21 @@ impl Core {
             .collect()
     }
 
-    fn to_task(&self, pl: &Place, l: &Loaded, done: &HashSet<String>) -> BoardTask {
+    fn to_task(
+        &self,
+        pl: &Place,
+        l: &Loaded,
+        done: &HashSet<String>,
+        forge: &ForgeState,
+    ) -> BoardTask {
         let status = l.doc.status();
+        let subtasks = l.doc.subtasks();
+        let branches: Vec<String> = subtasks
+            .iter()
+            .filter_map(|s| s.session_id.as_deref())
+            .filter_map(|sid| self.session(sid).ok()?.branch)
+            .collect();
+        let pr = find_pr(forge, &pl.project.id, l.doc.get("pr").as_deref(), &branches);
         let blocked_by: Vec<String> = l
             .doc
             .get_list("blocked_by")
@@ -149,9 +217,16 @@ impl Core {
             .cloned()
             .collect();
         let column = match status {
-            BoardStatus::Review | BoardStatus::Done => status,
-            _ if !waiting_on.is_empty() => BoardStatus::Blocked,
-            _ => status,
+            BoardStatus::Done => status,
+            BoardStatus::Backlog
+            | BoardStatus::Ready
+            | BoardStatus::Doing
+            | BoardStatus::Blocked
+                if !waiting_on.is_empty() =>
+            {
+                BoardStatus::Blocked
+            }
+            _ => pr.as_ref().map_or(status, |p| pr_column(status, p)),
         };
         BoardTask {
             ref_: fmt_ref(&pl.slug, &l.id),
@@ -163,16 +238,18 @@ impl Core {
             blocked_by,
             waiting_on,
             body: l.doc.body.clone(),
-            subtasks: l.doc.subtasks(),
+            subtasks,
             created: l.doc.get("created"),
             updated_at: l.modified,
             path: l.path.to_string_lossy().into_owned(),
+            pr,
         }
     }
 
     fn task_at(&self, pl: &Place, id: &str) -> R<BoardTask> {
         let done = self.done_refs(&self.places());
-        Ok(self.to_task(pl, &board::load_one(&pl.dir, id)?, &done))
+        let forge = self.m().forge.clone();
+        Ok(self.to_task(pl, &board::load_one(&pl.dir, id)?, &done, &forge))
     }
 
     pub fn board_list(&self, project: Option<&str>) -> R<Vec<BoardTask>> {
@@ -182,13 +259,14 @@ impl Core {
         };
         let places = self.places();
         let done = self.done_refs(&places);
+        let forge = self.m().forge.clone();
         Ok(places
             .iter()
             .filter(|pl| only.as_ref().is_none_or(|id| &pl.project.id == id))
             .flat_map(|pl| {
                 board::load_all(&pl.dir)
                     .into_iter()
-                    .map(|l| self.to_task(pl, &l, &done))
+                    .map(|l| self.to_task(pl, &l, &done, &forge))
                     .collect::<Vec<_>>()
             })
             .collect())
@@ -298,6 +376,10 @@ impl Core {
             }
             if let Some(refs) = &blockers {
                 d.set_list("blocked_by", refs);
+            }
+            if let Some(pr) = &p.pr {
+                let pr = pr.trim().trim_start_matches('#');
+                d.set("pr", Some(pr).filter(|v| !v.is_empty()));
             }
             d.add_subtasks(&p.add_subtasks);
             Ok(())
@@ -422,5 +504,94 @@ impl Core {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use saturn_base::protocol::{ForgeItem, ForgeRepo};
+
+    fn item(number: u64, repo: &str, branch: &str, updated_at: i64) -> ForgeItem {
+        ForgeItem {
+            kind: ForgeItemKind::Pr,
+            forge: "gh".into(),
+            repo: repo.into(),
+            number,
+            title: format!("PR {number}"),
+            url: format!("https://github.com/{repo}/pull/{number}"),
+            author: None,
+            updated_at,
+            draft: false,
+            branch: Some(branch.into()),
+            base: Some("main".into()),
+            fork: false,
+            additions: None,
+            deletions: None,
+            ci: Some(CiState::Pending),
+            review: None,
+            labels: vec![],
+        }
+    }
+
+    fn forge() -> ForgeState {
+        let repo = |name: &str, project: Option<&str>| ForgeRepo {
+            forge: "gh".into(),
+            name: name.into(),
+            url: String::new(),
+            clone_url: String::new(),
+            ci: None,
+            pushed_at: 0,
+            project_id: project.map(String::from),
+            attention: 0,
+        };
+        ForgeState {
+            repos: vec![repo("me/app", Some("p1")), repo("me/other", None)],
+            items: vec![
+                item(3, "me/app", "feat", 10),
+                item(4, "me/app", "feat", 20),
+                item(5, "me/other", "feat", 30),
+                item(6, "me/app", "fix", 5),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_task_finds_its_pull_request_by_branch_number_or_url() {
+        let f = forge();
+        let b = |x: &str| vec![x.to_string()];
+        assert_eq!(
+            find_pr(&f, "p1", None, &b("feat")).map(|p| p.number),
+            Some(4)
+        );
+        assert_eq!(find_pr(&f, "p1", None, &b("nope")), None);
+        assert_eq!(find_pr(&f, "p2", None, &b("feat")), None);
+        assert_eq!(
+            find_pr(&f, "p1", Some("#6"), &b("feat")).map(|p| p.number),
+            Some(6)
+        );
+        assert_eq!(find_pr(&f, "p1", Some("5"), &[]), None);
+        let url = Some("https://github.com/me/other/pull/5/");
+        assert_eq!(find_pr(&f, "p1", url, &[]).map(|p| p.number), Some(5));
+    }
+
+    #[test]
+    fn checks_and_reviews_move_a_task_from_ci_to_mergeable() {
+        use BoardStatus::*;
+        let mut pr = find_pr(&forge(), "p1", Some("3"), &[]).unwrap();
+        assert_eq!(pr_column(Doing, &pr), Ci);
+        assert_eq!(pr_column(Backlog, &pr), Backlog);
+        pr.ci = Some(CiState::Failure);
+        assert_eq!(pr_column(Review, &pr), Ci);
+        pr.ci = Some(CiState::Success);
+        assert_eq!(pr_column(Doing, &pr), Mergeable);
+        pr.review = Some(ReviewState::Required);
+        assert_eq!(pr_column(Mergeable, &pr), Review);
+        pr.review = Some(ReviewState::Approved);
+        pr.ci = None;
+        assert_eq!(pr_column(Ci, &pr), Mergeable);
+        pr.draft = true;
+        assert_eq!(pr_column(Doing, &pr), Doing);
     }
 }

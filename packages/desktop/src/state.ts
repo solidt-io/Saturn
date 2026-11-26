@@ -417,7 +417,10 @@ function wire(c: SaturnClient, machine: string | null): void {
   c.on("usage.changed", (u) => setSt("usage", u));
   c.on("wiki.changed", (w) => setSt("wiki", w));
   c.on("board.changed", () => loadBoard());
-  c.on("forge.changed", (f) => setSt("forge", reconcile(f)));
+  c.on("forge.changed", (f) => {
+    setSt("forge", reconcile(f));
+    if (!f.loading) loadBoard();
+  });
   c.on("keys.changed", (k) => setSt("keys", k));
 }
 

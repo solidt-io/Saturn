@@ -827,6 +827,7 @@ pub struct RpcRequest {
 }
 
 /// A column on the project board. Only the user moves a task to done; an agent stops at review.
+/// Ci and mergeable follow the checks of the task's pull request.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum BoardStatus {
@@ -836,16 +837,20 @@ pub enum BoardStatus {
     Doing,
     Blocked,
     Review,
+    Ci,
+    Mergeable,
     Done,
 }
 
 impl BoardStatus {
-    pub const ALL: [BoardStatus; 6] = [
+    pub const ALL: [BoardStatus; 8] = [
         Self::Backlog,
         Self::Ready,
         Self::Doing,
         Self::Blocked,
         Self::Review,
+        Self::Ci,
+        Self::Mergeable,
         Self::Done,
     ];
 
@@ -856,6 +861,8 @@ impl BoardStatus {
             Self::Doing => "doing",
             Self::Blocked => "blocked",
             Self::Review => "review",
+            Self::Ci => "ci",
+            Self::Mergeable => "mergeable",
             Self::Done => "done",
         }
     }
@@ -890,7 +897,8 @@ pub struct BoardTask {
     pub project_id: String,
     pub title: String,
     pub status: BoardStatus,
-    /// Where it shows: blocked while a task it waits for is not done, otherwise its status.
+    /// Where it shows: blocked while a task it waits for is not done, ci or mergeable while its pull request is open,
+    /// otherwise its status.
     pub column: BoardStatus,
     pub blocked_by: Vec<String>,
     /// The tasks in blocked_by that are not done, or that Saturn cannot find.
@@ -901,4 +909,20 @@ pub struct BoardTask {
     pub created: Option<String>,
     pub updated_at: i64,
     pub path: String,
+    /// The open pull request for it: the one its "pr" line names, or one from the branch of a session sent a subtask.
+    #[serde(default)]
+    pub pr: Option<TaskPr>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskPr {
+    pub forge: String,
+    pub repo: String,
+    pub number: u64,
+    pub title: String,
+    pub url: String,
+    pub draft: bool,
+    pub ci: Option<CiState>,
+    pub review: Option<ReviewState>,
 }
