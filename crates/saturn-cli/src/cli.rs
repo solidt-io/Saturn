@@ -35,7 +35,7 @@ usage:
   saturn wiki status|sync|maintain
   saturn wiki setup <dir> [--remote URL] [--sync-at HH:MM] [--maintainer CMD] [--maintainer-at HH:MM]
   saturn token                           print the URL and token for remote clients
-  saturn mcp [--parent id]               MCP server that lets an agent delegate to other agents (default: this session)
+  saturn mcp [--parent id]               MCP server for delegating to other agents and for the board (default: this session)
 
 env: SATURN_URL and SATURN_TOKEN point the CLI at another machine.";
 
