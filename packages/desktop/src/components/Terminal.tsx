@@ -6,37 +6,14 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
 import { call, onPty, st } from "../state.ts";
 import { combo, isAppShortcut, keyOf } from "../keys.ts";
-
-const theme = {
-  background: "#0F1115",
-  foreground: "#E6E8EB",
-  cursor: "#E0A458",
-  cursorAccent: "#0F1115",
-  selectionBackground: "#5A432580",
-  black: "#1B1F26",
-  red: "#F47067",
-  green: "#57C785",
-  yellow: "#E0A458",
-  blue: "#6CB6FF",
-  magenta: "#DCBDFB",
-  cyan: "#56D4DD",
-  white: "#C9CED6",
-  brightBlack: "#5C6470",
-  brightRed: "#FF938A",
-  brightGreen: "#7EE2A8",
-  brightYellow: "#F2C287",
-  brightBlue: "#96D0FF",
-  brightMagenta: "#E6CCFF",
-  brightCyan: "#7EE6EC",
-  brightWhite: "#F0F2F4",
-};
+import { termTheme } from "../theme.ts";
 
 export function Terminal(p: { id: string; visible: boolean }) {
   let el!: HTMLDivElement;
 
   onMount(() => {
     const term = new XTerm({
-      theme,
+      theme: termTheme(),
       fontFamily: "'JetBrains Mono', 'Symbols Nerd Font Mono', monospace",
       fontSize: 13,
       lineHeight: 1.15,
@@ -109,6 +86,8 @@ export function Terminal(p: { id: string; visible: boolean }) {
       } catch {}
     });
     ro.observe(el);
+
+    createEffect(() => (term.options.theme = termTheme()));
 
     let first = true;
     createEffect(() => {

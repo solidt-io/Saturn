@@ -2,6 +2,8 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { CustomBinding } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
 import { activeSession, setSt, st, toast } from "../state.ts";
+import { type Appearance, appearance, setAppearance } from "../theme.ts";
+import { Segmented } from "../ui/Segmented.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -116,6 +118,22 @@ export function SettingsView() {
       <Show when={st.keys?.error}>
         <div class="error-text">{st.keys!.error}</div>
       </Show>
+
+      <section class="settings-section">
+        <div class="section-head">
+          <h2>Appearance</h2>
+        </div>
+        <Segmented<Appearance>
+          label="Appearance"
+          value={appearance()}
+          onChange={setAppearance}
+          options={[
+            { id: "system", label: "System" },
+            { id: "light", label: "Light" },
+            { id: "dark", label: "Dark" },
+          ]}
+        />
+      </section>
 
       <section class="settings-section">
         <div class="section-head">
