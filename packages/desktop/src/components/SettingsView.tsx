@@ -11,6 +11,7 @@ import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
 import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
 import { ThreadPane } from "./ThreadPane.tsx";
+import { BrowserSettings } from "./BrowserSettings.tsx";
 import { SnapshotsPane } from "./SnapshotsPane.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
@@ -379,11 +380,12 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "thread" | "snapshots" | "providers" | "environments" | "wiki" | "plugins" | "keyboard";
+export type Pane = "general" | "thread" | "browser" | "snapshots" | "providers" | "environments" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
   { id: "thread", label: "Thread", icon: "chat" },
+  { id: "browser", label: "Browser", icon: "globe" },
   { id: "snapshots", label: "Snapshots", icon: "camera" },
   { id: "providers", label: "Providers", icon: "sparkle" },
   { id: "environments", label: "Environments", icon: "laptop" },
@@ -423,6 +425,9 @@ export function SettingsView() {
           </Match>
           <Match when={pane() === "thread"}>
             <ThreadPane />
+          </Match>
+          <Match when={pane() === "browser"}>
+            <BrowserSettings />
           </Match>
           <Match when={pane() === "snapshots"}>
             <SnapshotsPane />

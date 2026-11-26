@@ -1,4 +1,5 @@
 import type { JSX } from "solid-js";
+import { openLink } from "../browser.ts";
 
 type Block =
   | { t: "code"; lang: string; text: string }
@@ -89,7 +90,7 @@ function link(href: string, label: JSX.Element): JSX.Element {
       href={href}
       onClick={(e) => {
         e.preventDefault();
-        if (/^https?:/.test(href)) void window.saturnHost?.openExternal(href);
+        if (/^https?:/.test(href)) openLink(href);
       }}
       title={href}
     >

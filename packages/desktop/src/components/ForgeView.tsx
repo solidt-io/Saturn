@@ -5,6 +5,7 @@ import { ago, slugify } from "../format.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
+import { openLink } from "../browser.ts";
 
 type Filter = "needs" | "all" | string;
 
@@ -22,9 +23,7 @@ const CI: Record<string, { dot: string; label: string }> = {
   pending: { dot: "dot-busy", label: "CI running" },
 };
 
-function external(url: string): void {
-  void window.saturnHost?.openExternal(url);
-}
+const external = openLink;
 
 export function forgeBadge(): number {
   return (st.forge?.items ?? []).filter((i) => i.kind === "review" || (i.kind === "pr" && (i.ci === "failure" || i.review === "changes"))).length;

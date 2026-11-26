@@ -5,6 +5,7 @@ import { attempt, call, currentProject, loadBoard, localProjects, machineOf, ope
 import { ago, shortPath } from "../format.ts";
 import { Markdown } from "./Markdown.tsx";
 import { remembered } from "./Composer.tsx";
+import { openLink } from "../browser.ts";
 
 const LABEL: Record<BoardStatus, string> = {
   backlog: "Backlog",
@@ -314,7 +315,7 @@ function TaskModal(p: { at: string; close: () => void }) {
                 {(pr) => (
                   <span class="board-fact board-pr-line">
                     <PrChip pr={pr()} />
-                    <button class="linkish small" onClick={() => void window.saturnHost?.openExternal(pr().url)}>
+                    <button class="linkish small" onClick={() => openLink(pr().url)}>
                       Open {pr().repo}#{pr().number}
                     </button>
                     <button class="linkish small" onClick={() => void update({ pr: "" })} title="Find it from the branch again">

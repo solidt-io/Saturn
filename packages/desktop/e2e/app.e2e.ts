@@ -133,13 +133,29 @@ beforeAll(async () => {
         clipboardWrite: async (t: string) => void (clip = t),
         openExternal: async (u: string) => void (w.__opened as string[]).push(u),
         capture: fakeCapture(w),
+        browser: fakeBrowser(w),
       };
+      // Stands in for the desktop's browser: requests are written down, and the test plays the page's events.
+      function fakeBrowser(w: Record<string, unknown>) {
+        const ops: unknown[] = [];
+        const listeners = new Set<(e: unknown) => void>();
+        w.__browser = ops;
+        w.__browserEmit = (e: unknown) => listeners.forEach((f) => f(e));
+        return {
+          send: async (op: unknown) => void ops.push(op),
+          on(f: (e: unknown) => void) {
+            listeners.add(f);
+            return () => listeners.delete(f);
+          },
+        };
+      }
       // Stands in for Hyprland, grim and wf-recorder: a 1x1 PNG and a few bytes of video, with every call written down.
       function fakeCapture(w: Record<string, unknown>) {
         const log: unknown[][] = [];
         w.__capture = log;
         const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
         const files = new Map<string, string>();
+        w.__captured = (file: string) => files.set(file, png);
         let n = 0;
         const made = (kind: "image" | "video", data: string) => {
           const file = `${kind === "image" ? "shot" : "rec"}-${++n}.${kind === "image" ? "png" : "mp4"}`;
@@ -410,6 +426,66 @@ describe("Saturn desktop", () => {
     await o.keyboard.press("Escape");
     expect(await o.evaluate(() => (window as unknown as { told: string[] }).told)).toEqual(["ready", "escape"]);
     await o.close();
+  });
+
+  it("browses beside a session, and hands a picked element to its chat with a picture", async () => {
+    type Op = { op: string; url?: string; bounds?: number[]; on?: boolean };
+    const ops = () => page.evaluate(() => (window as unknown as { __browser: Op[] }).__browser);
+    const emit = (e: unknown) => page.evaluate((e) => (window as unknown as { __browserEmit(e: unknown): void }).__browserEmit(e), e);
+    const chat = await eventually("the chat", async () => (await sessions()).find((s) => s.view === "chat" && !s.archived));
+    await page.getByRole("tab").filter({ hasText: chat.title }).locator(".tab-main").click();
+    await page.getByRole("button", { name: "Browser", exact: true }).click();
+    const pane = page.getByRole("region", { name: "Browser" });
+    await pane.getByText("Type an address or search above.").waitFor();
+    expect(await ops()).toEqual([]);
+
+    const address = pane.getByLabel("Address");
+    await address.fill("localhost:5173");
+    await address.press("Enter");
+    const shown = await eventually("the page shown", async () => (await ops()).find((o) => o.op === "show"));
+    expect(shown.url).toBe("http://localhost:5173");
+    const [x, , w, h] = shown.bounds!;
+    const spot = (await pane.locator(".browser-spot").boundingBox())!;
+    expect([x, w, h]).toEqual([spot.x, spot.width, spot.height]);
+    await emit({ event: "state", url: "http://localhost:5173/", title: "Demo", loading: false, progress: 1, back: true, forward: false });
+    await eventually("the address", async () => (await address.inputValue()) === "http://localhost:5173/");
+    expect(await pane.getByRole("button", { name: "Back" }).isEnabled()).toBe(true);
+
+    // A menu floats over the workspace, so the native page steps aside while it is open.
+    await pane.getByRole("button", { name: "Browser actions" }).click();
+    await eventually("hidden for the menu", async () => (await ops()).at(-1)?.op === "hide");
+    await page.keyboard.press("Escape");
+    await eventually("back after the menu", async () => (await ops()).at(-1)?.op === "show");
+
+    await pane.getByRole("button", { name: "Pick an element" }).click();
+    expect((await ops()).at(-1)).toEqual({ op: "pick", on: true });
+    await pane.getByText(/^Click an element/).waitFor();
+    await page.evaluate(() => (window as unknown as { __captured(f: string): void }).__captured("pick-1.png"));
+    const pick = {
+      url: "http://localhost:5173/",
+      title: "Demo",
+      selector: "#buy > button",
+      tag: "button",
+      text: "Buy",
+      html: "<button>Buy</button>",
+      rect: [10, 10, 80, 30],
+      size: [800, 600],
+    };
+    await emit({ event: "pick", pick, file: { file: "pick-1.png", size: 70, kind: "image" } });
+    const box = page.locator(".chat:not(.hidden) .chat-input");
+    await eventually("the element's picture in the message", async () => (await box.locator(".img-thumb img").count()) === 1);
+    const draft = await box.locator("textarea").inputValue();
+    expect(draft).toContain("`#buy > button` on Demo (http://localhost:5173/)");
+    expect(draft).toContain("<button>Buy</button>");
+    expect((await client.call("snapshots.list", { session: chat.id })).map((s) => s.name)).toContain("pick-1.png");
+    expect(await pane.getByText(/^Click an element/).count()).toBe(0);
+    await box.getByRole("button", { name: "Remove pick-1.png" }).click();
+    await box.locator("textarea").fill("");
+
+    // Shortcuts pressed inside the page come back as events.
+    await emit({ event: "key", key: "toggle" });
+    await pane.waitFor({ state: "hidden" });
+    expect((await ops()).at(-1)?.op).toBe("close");
   });
 
   it("clones a git repo from the Add project dialog", async () => {

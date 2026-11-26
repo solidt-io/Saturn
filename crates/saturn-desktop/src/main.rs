@@ -1,6 +1,7 @@
 #[cfg(not(target_os = "linux"))]
 compile_error!("saturn-desktop is built on WebKitGTK and runs on Linux only");
 
+mod browser;
 mod capture;
 mod conn;
 mod env;
@@ -31,6 +32,13 @@ enum UserEvent {
     OverlayClose,
     OverlayScript(String),
     OverlayInput(bool),
+    /// A request for the browser pane, which lives on the main thread with the window.
+    Browser(Value, u64),
+    /// A page in the browser asked to open another; it opens in the same view.
+    BrowserLoad(String),
+    BrowserPick(Value),
+    /// One of Saturn's shortcuts, pressed while the browser had the keyboard.
+    BrowserKey(&'static str),
 }
 
 /// The see-through window over the window being captured, where you draw.
@@ -116,6 +124,11 @@ fn main() -> anyhow::Result<()> {
     let nav = origins.clone();
     let ipc = origins.clone();
     let parent = window.gtk_window().clone();
+    let mut browser = browser::Browser::new(
+        window
+            .default_vbox()
+            .ok_or_else(|| anyhow::anyhow!("the window has no GTK box for the webview"))?,
+    );
     let webview = WebViewBuilder::new()
         .with_background_color((15, 17, 21, 255))
         .with_devtools(true)
@@ -142,11 +155,8 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .with_url(url)
-        .build_gtk(
-            window
-                .default_vbox()
-                .ok_or_else(|| anyhow::anyhow!("the window has no GTK box for the webview"))?,
-        )?;
+        .build_gtk(browser.stack())?;
+    browser.ready();
 
     let mut overlay: Option<Overlay> = None;
     event_loop.run(move |event, target, flow| {
@@ -180,6 +190,21 @@ fn main() -> anyhow::Result<()> {
                 }
             }
             Event::UserEvent(UserEvent::OverlayClose) => close_overlay(&mut overlay),
+            Event::UserEvent(UserEvent::Browser(params, id)) => {
+                let p = main_proxy.clone();
+                browser.handle(&params, &main_proxy, move |r| {
+                    let _ = p.send_event(UserEvent::Reply(id, r));
+                });
+            }
+            Event::UserEvent(UserEvent::BrowserLoad(url)) => browser.load(&url),
+            Event::UserEvent(UserEvent::BrowserPick(pick)) => browser.picked(pick, &main_proxy),
+            Event::UserEvent(UserEvent::BrowserKey(key)) => {
+                let _ = webview.focus();
+                let _ = webview.evaluate_script(&format!(
+                    "window.__saturnEvent?.(\"browser\", {})",
+                    serde_json::json!({ "event": "key", "key": key })
+                ));
+            }
             Event::UserEvent(UserEvent::OverlayScript(js)) => {
                 if let Some(o) = &overlay {
                     let _ = o.webview.evaluate_script(&js);
@@ -353,6 +378,9 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
             std::thread::spawn(move || reply(capture::read(&file, offset, len)));
         }
         "captureDiscard" => reply(capture::discard(&param("file")).map(|_| Value::Null)),
+        "browser" => {
+            let _ = proxy.send_event(UserEvent::Browser(call.params, id));
+        }
         "devtools" => {
             let _ = proxy.send_event(UserEvent::Devtools);
             reply(Ok(Value::Null));

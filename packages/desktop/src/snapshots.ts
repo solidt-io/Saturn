@@ -52,7 +52,7 @@ const fail = (e: unknown) => toast(e instanceof Error ? e.message : String(e), "
 let unlisten: (() => void) | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;
 
-async function refreshList(): Promise<void> {
+export async function refreshList(): Promise<void> {
   const sid = snap.sid;
   if (!sid) return;
   const list = await callOn(machineOf(sid), "snapshots.list", { session: sid });
@@ -141,7 +141,7 @@ function bytesOf(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Sends a capture from the desktop to the session's machine in pieces, then drops the desktop's copy. */
-async function upload(sid: string, f: CaptureFile): Promise<Snapshot> {
+export async function upload(sid: string, f: CaptureFile): Promise<Snapshot> {
   const h = host()!;
   const m = machineOf(sid);
   let made: Snapshot | null = null;
@@ -222,19 +222,21 @@ const quote = (path: string): string => (/^[\w@%+=:,./-]+$/.test(path) ? path : 
 export const [handoff, setHandoff] = createSignal<{ sid: string; files: File[]; text: string } | null>(null);
 
 /** A picture goes into a chat message as an image; anything else, or any snapshot for a terminal, goes as its path. */
-export async function attach(sid: string, s: Snapshot): Promise<void> {
+export async function attach(sid: string, s: Snapshot, note?: { chat: string; line: string }): Promise<void> {
   const chat = st.sessions[sid]?.view === "chat";
   if (chat && s.kind === "image") {
     const img = await callOn(machineOf(sid), "snapshots.read", { session: sid, name: s.name });
-    setHandoff({ sid, files: [new File([bytesOf(img.data)], s.name, { type: img.mediaType })], text: "" });
+    setHandoff({ sid, files: [new File([bytesOf(img.data)], s.name, { type: img.mediaType })], text: note?.chat ?? "" });
     return;
   }
-  await pastePath(sid, s);
+  await pastePath(sid, s, note?.line);
 }
 
-export async function pastePath(sid: string, s: Snapshot): Promise<void> {
-  if (st.sessions[sid]?.view === "chat") setHandoff({ sid, files: [], text: s.path });
-  else await callOn(machineOf(sid), "pty.input", { id: sid, data: `${quote(s.path)} ` });
+/** A terminal gets one line, so the agent in it doesn't take a newline as Enter. */
+export async function pastePath(sid: string, s: Snapshot, note?: string): Promise<void> {
+  const lead = note ? `${note.replace(/\s+/g, " ").trim()} ` : "";
+  if (st.sessions[sid]?.view === "chat") setHandoff({ sid, files: [], text: `${lead}${s.path}` });
+  else await callOn(machineOf(sid), "pty.input", { id: sid, data: `${lead}${quote(s.path)} ` });
 }
 
 export async function removeSnapshot(s: Snapshot): Promise<void> {

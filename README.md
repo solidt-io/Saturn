@@ -300,6 +300,14 @@ Everything goes to the session's tmp folder on the session's machine, `~/.local/
 
 **Settings › Snapshots** sets what happens after a screenshot (add it to the message, or only keep it), a countdown before it is taken, the recording's frame rate and length limit, and the pen. Snapshots need Hyprland, with `grim` for screenshots and `wf-recorder` for recordings; the Nix package brings both. Hyprland sends `wf-recorder` frames only when something on the screen changes, so a window that stays still gives an empty recording.
 
+## Browser
+
+**Browser** (Ctrl+Shift+O, or the globe in the session's title bar) opens a page beside the session, so you can watch the dev server the agent works on without leaving Saturn. Type an address, or words to search for. Local links from chats, terminals and Forge, such as `localhost:3000` or an address on your private network, open there too; **Settings › Browser** can send every link there, or none.
+
+**Pick** (the arrow in the browser's bar) outlines the element under the pointer. Click one and it goes to the session in front of you: a chat gets a picture of the element with its selector and HTML in the message, a terminal session gets the picture's path. The picture is kept with the session's snapshots. Esc stops picking.
+
+The browser is WebKitGTK in the desktop app, with its own cookies and storage under `~/.local/share/saturn/browser`, apart from Saturn and from your other browser. Pages in it don't get Saturn's host or its connection to saturnd. Ctrl+L in a page goes to the address field. Downloads go to your Downloads folder. **Settings › Browser** sets the home page, the search engine and the starting zoom, and clears the site data. In the web UI, links open in a new tab instead.
+
 ## Forge
 
 **Forge** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Repos are sorted by how much needs you, and a repo you have cloned is linked to its Saturn project by its remote URL.
@@ -437,6 +445,7 @@ Every call returns a function that undoes it. Everything a plugin registered is 
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |
 | Ctrl+Alt+S | Snapshots: capture a window for the session |
+| Ctrl+Shift+O | Browser: open or close |
 | Ctrl+Shift+B | Board: tasks per project |
 | Ctrl+Shift+G | Forge: reviews, pull requests, issues |
 | Ctrl+Shift+D | Services for the current checkout |
@@ -482,7 +491,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun t
 
 ## Not built yet
 
-Browser annotation, connecting one window to several daemons, and per-session token counts. They are drawn in the design canvas.
+Per-session token counts. They are drawn in the design canvas.
 
 ## License
 

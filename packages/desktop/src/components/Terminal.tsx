@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import { call, connOf, onPty, st } from "../state.ts";
 import { combo, isAppShortcut, keyOf } from "../keys.ts";
 import { termTheme } from "../theme.ts";
+import { openLink } from "../browser.ts";
 
 export function Terminal(p: { id: string; visible: boolean }) {
   let el!: HTMLDivElement;
@@ -24,7 +25,7 @@ export function Terminal(p: { id: string; visible: boolean }) {
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
-    term.loadAddon(new WebLinksAddon((_e, uri) => void window.saturnHost?.openExternal(uri)));
+    term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
     term.open(el);
     try {
       const gl = new WebglAddon();

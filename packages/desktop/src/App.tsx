@@ -48,6 +48,8 @@ import { layout, startPlugins } from "./plugins.ts";
 import { startSync } from "./sync.ts";
 import { canCapture, snap, toggleSnapshots } from "./snapshots.ts";
 import { SnapBar } from "./components/SnapBar.tsx";
+import { BrowserPane } from "./components/BrowserPane.tsx";
+import { browser, canBrowse, toggleBrowser } from "./browser.ts";
 
 function TitleBar() {
   const s = () => activeSession();
@@ -120,6 +122,17 @@ function TitleBar() {
         <Show when={s()}>
           <button class="icon-btn" onClick={more} title="More" aria-label="Session actions">
             <Icon name="more" />
+          </button>
+        </Show>
+        <Show when={canBrowse()}>
+          <button
+            classList={{ "icon-btn": true, on: browser.open }}
+            onClick={toggleBrowser}
+            title={title(browser.open ? "Close the browser" : "Browser", "browser")}
+            aria-label="Browser"
+            aria-pressed={browser.open}
+          >
+            <Icon name="globe" />
           </button>
         </Show>
         <Show when={canCapture()}>
@@ -262,6 +275,9 @@ export function App() {
                 <Welcome />
               </Show>
             </div>
+            <Show when={browser.open}>
+              <BrowserPane />
+            </Show>
             <Show when={st.inspector && st.view === "terminal" && activeSession()}>
               <Inspector session={activeSession()!} />
             </Show>

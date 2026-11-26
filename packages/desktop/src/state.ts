@@ -80,7 +80,55 @@ export interface CaptureHost {
   on(f: (e: { event: string }) => void): () => void;
 }
 
+export interface BrowserState {
+  url: string;
+  title: string;
+  loading: boolean;
+  progress: number;
+  back: boolean;
+  forward: boolean;
+}
+
+/** The element you clicked while picking in the browser, in the page's CSS pixels. */
+export interface BrowserPick {
+  url: string;
+  title: string;
+  selector: string;
+  tag: string;
+  text: string;
+  html: string;
+  rect: number[];
+  size: number[];
+}
+
+export type BrowserEvent =
+  | ({ event: "state" } & BrowserState)
+  | { event: "pick"; pick: BrowserPick; file?: CaptureFile; error?: string }
+  | { event: "pickEnd" }
+  | { event: "key"; key: "url" | "toggle" }
+  | { event: "download"; name: string | null }
+  | { event: "downloaded"; path: string | null; ok: boolean };
+
+/** Where the browser's page goes in the window, in CSS pixels: x, y, width, height. */
+export type Bounds = [number, number, number, number];
+
+export type BrowserOp =
+  | { op: "show"; bounds: Bounds; url?: string }
+  | { op: "bounds"; bounds: Bounds }
+  | { op: "navigate"; url: string }
+  | { op: "zoom"; level: number }
+  | { op: "pick"; on: boolean }
+  | { op: "hide" | "close" | "back" | "forward" | "reload" | "stop" | "focus" | "inspect" | "clear" };
+
+/** Saturn's browser: a native page the desktop lays over a spot the UI keeps free. Picked elements come as a picture
+ * read through the capture host, like a screenshot. */
+export interface BrowserHost {
+  send(op: BrowserOp): Promise<void>;
+  on(f: (e: BrowserEvent) => void): () => void;
+}
+
 export interface Host {
+  browser?: BrowserHost;
   capture?: CaptureHost;
   connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
   pickFolder(): Promise<string[]>;

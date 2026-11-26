@@ -17,6 +17,7 @@ import {
 } from "./state.ts";
 import type { View } from "./state.ts";
 import { toggleSnapshots } from "./snapshots.ts";
+import { toggleBrowser } from "./browser.ts";
 
 export interface Action {
   id: string;
@@ -100,6 +101,7 @@ export const ACTIONS: Action[] = [
     },
   },
   { id: "inspector", group: "Session", label: "Show or hide the inspector", keys: "Ctrl+Alt+I", run: toggleInspector },
+  { id: "browser", group: "Session", label: "Browser: open or close", keys: "Ctrl+Shift+O", run: toggleBrowser },
   { id: "snapshots", group: "Session", label: "Snapshots: capture a window", keys: "Ctrl+Alt+S", run: () => void toggleSnapshots(st.active) },
   {
     id: "test.first",

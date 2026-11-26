@@ -1,4 +1,4 @@
-import type { CaptureCheck, CaptureFile, CaptureWindow, DrawSettings, Host } from "./state.ts";
+import type { BrowserEvent, BrowserOp, CaptureCheck, CaptureFile, CaptureWindow, DrawSettings, Host } from "./state.ts";
 
 type Connection = Awaited<ReturnType<Host["connection"]>>;
 type None = Record<string, never>;
@@ -22,6 +22,7 @@ interface Requests {
   captureStop: { params: None; response: CaptureFile };
   captureRead: { params: { file: string; offset: number; length: number }; response: { data: string; eof: boolean } };
   captureDiscard: { params: { file: string }; response: void };
+  browser: { params: BrowserOp; response: void };
 }
 
 declare global {
@@ -57,8 +58,10 @@ if (ipc) {
       ipc.postMessage(JSON.stringify({ id, method, params }));
     });
   const listeners = new Set<(e: { event: string }) => void>();
+  const browsing = new Set<(e: BrowserEvent) => void>();
   window.__saturnEvent = (name, value) => {
     if (name === "capture") listeners.forEach((f) => f(value as { event: string }));
+    if (name === "browser") browsing.forEach((f) => f(value as BrowserEvent));
   };
   const host: Host = {
     connection: () => request("connection", {}),
@@ -67,6 +70,13 @@ if (ipc) {
     clipboardWrite: (text) => request("clipboardWrite", { text }),
     openExternal: (url) => request("openExternal", { url }),
     platform: platform(),
+    browser: {
+      send: (op) => request("browser", op),
+      on(f) {
+        browsing.add(f);
+        return () => browsing.delete(f);
+      },
+    },
     capture: {
       check: () => request("captureCheck", {}),
       windows: () => request("captureWindows", {}),

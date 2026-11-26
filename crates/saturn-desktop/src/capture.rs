@@ -250,14 +250,14 @@ pub fn dir() -> PathBuf {
     std::env::temp_dir().join(format!("saturn-capture-{}", std::process::id()))
 }
 
-fn stamp() -> String {
+pub fn stamp() -> String {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
     format!("{ms}")
 }
 
-fn captured(path: &std::path::Path, kind: &'static str) -> Result<Captured, String> {
+pub fn captured(path: &std::path::Path, kind: &'static str) -> Result<Captured, String> {
     let size = std::fs::metadata(path)
         .map_err(|e| format!("the capture is missing: {e}"))?
         .len();
