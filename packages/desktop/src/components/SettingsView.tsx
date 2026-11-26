@@ -1,10 +1,14 @@
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type { CustomBinding } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
-import { activeSession, setSt, st, toast } from "../state.ts";
+import { activeSession, refreshUsage, setSt, st, toast } from "../state.ts";
 import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, type IconName } from "../ui/Icon.tsx";
+import { agoText, shortPath } from "../format.ts";
+import { MachineList } from "./Machines.tsx";
+import { Plans } from "./UsageView.tsx";
+import { WikiForm } from "./WikiView.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -53,7 +57,7 @@ function KeyCapture(p: { value: string; onKeys(keys: string): void; label: strin
   );
 }
 
-export function SettingsView() {
+function Keyboard() {
   const overrides = (): Record<string, string> => ({ ...(st.keys?.bindings ?? {}) });
   const custom = (): CustomBinding[] => (st.keys?.custom ?? []).map((c) => ({ ...c }));
 
@@ -121,35 +125,12 @@ export function SettingsView() {
   const changed = () => Object.keys(st.keys?.bindings ?? {}).length;
 
   return (
-    <div class="page settings narrow-page">
-      <div class="page-head">
-        <h1>Settings</h1>
-      </div>
+    <>
       <Show when={st.keys?.error}>
         <div class="notice bad">{st.keys!.error}</div>
       </Show>
-
-      <h2 class="label">General</h2>
-      <div class="group">
-        <div class="form-row">
-          <span class="form-label">Appearance</span>
-          <span class="form-ctl">
-            <Segmented<Appearance>
-              label="Appearance"
-              value={appearance()}
-              onChange={setAppearance}
-              options={[
-                { id: "system", label: "System" },
-                { id: "light", label: "Light" },
-                { id: "dark", label: "Dark" },
-              ]}
-            />
-          </span>
-        </div>
-      </div>
-
       <div class="section-head">
-        <h2 class="label">Keyboard shortcuts</h2>
+        <h2 class="label">Shortcuts</h2>
         <Show when={changed()}>
           <button class="btn plain small" onClick={() => void saveKeys({}, custom())}>
             Reset {changed()} changed
@@ -259,6 +240,186 @@ export function SettingsView() {
       <p class="page-foot">
         Saved in <span class="mono">{st.keys?.path ?? "keys.toml"}</span>, which you can also edit by hand.
       </p>
+    </>
+  );
+}
+
+function Fact(p: { label: string; value: JSX.Element }) {
+  return (
+    <div class="group-row fact-row">
+      <span>{p.label}</span>
+      <span class="fact-v">{p.value}</span>
+    </div>
+  );
+}
+
+function General() {
+  return (
+    <>
+      <div class="group">
+        <div class="form-row">
+          <span class="form-label">Appearance</span>
+          <span class="form-ctl">
+            <Segmented<Appearance>
+              label="Appearance"
+              value={appearance()}
+              onChange={setAppearance}
+              options={[
+                { id: "system", label: "System" },
+                { id: "light", label: "Light" },
+                { id: "dark", label: "Dark" },
+              ]}
+            />
+          </span>
+        </div>
+      </div>
+      <h2 class="label">This machine</h2>
+      <div class="group">
+        <Fact label="Name" value={st.hello?.machine ?? "…"} />
+        <Fact label="Saturn" value={st.hello?.version ?? "…"} />
+        <Fact label="Editor" value={<span class="mono">{st.hello?.editor ?? "…"}</span>} />
+        <Fact label="Home" value={<span class="mono">{st.hello?.home ?? "…"}</span>} />
+      </div>
+      <p class="hint">
+        The rest lives in <span class="mono">config.toml</span> next to <span class="mono">{shortPath(st.keys?.path ?? "keys.toml", st.hello?.home)}</span>, and
+        saturnd reads it again when it changes.
+      </p>
+    </>
+  );
+}
+
+function Providers() {
+  onMount(() => !st.usage && void refreshUsage(false));
+  const agents = () => [...st.agents].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false) || a.name.localeCompare(b.name));
+  return (
+    <>
+      <h2 class="label">Agents</h2>
+      <div class="group">
+        <For each={agents()} fallback={<div class="group-row muted">No agents configured.</div>}>
+          {(a) => (
+            <div class="group-row provider-row">
+              <span class={`dot ${a.installed === false ? "dot-off" : "dot-ok"}`} aria-hidden="true" />
+              <div class="grow">
+                <div class="provider-name">{a.name}</div>
+                <div class="provider-sub mono" title={a.run}>
+                  {a.run}
+                </div>
+              </div>
+              <span class="provider-tags">
+                <Show when={a.installed === false}>
+                  <span class="muted">Not installed</span>
+                </Show>
+                <Show when={a.chat}>
+                  <span class="chip">chat · {a.chat}</span>
+                </Show>
+                <Show when={a.models.length}>
+                  <span class="chip" title={a.models.join(", ")}>
+                    {a.models.length} {a.models.length === 1 ? "model" : "models"}
+                  </span>
+                </Show>
+              </span>
+            </div>
+          )}
+        </For>
+      </div>
+      <p class="hint">
+        Add one under <span class="mono">[agents.&lt;name&gt;]</span> in config.toml with the command that starts it; <span class="mono">{"{model}"}</span> and{" "}
+        <span class="mono">{"{prompt}"}</span> are filled in.
+      </p>
+      <Plans />
+      <h2 class="label">Forge accounts</h2>
+      <div class="group">
+        <For
+          each={st.forge?.accounts ?? []}
+          fallback={<div class="group-row muted">None. Add a GitHub or Forgejo account under [forge.&lt;name&gt;] in config.toml.</div>}
+        >
+          {(f) => (
+            <div class="group-row provider-row">
+              <span class={`dot ${f.error ? "dot-bad" : "dot-ok"}`} aria-hidden="true" />
+              <div class="grow">
+                <div class="provider-name">{f.host}</div>
+                <div class="provider-sub">{f.error ?? (f.user ? `Signed in as ${f.user}` : "Not signed in")}</div>
+              </div>
+              <span class="chip">{f.kind === "github" ? "GitHub" : "Forgejo"}</span>
+            </div>
+          )}
+        </For>
+      </div>
+    </>
+  );
+}
+
+function Wiki() {
+  const w = () => st.wiki;
+  return (
+    <>
+      <Show when={w()?.path}>
+        <div class="group">
+          <Fact label="Last sync" value={w()!.sync.lastRun ? `${agoText(w()!.sync.lastRun!)} · ${w()!.sync.lastResult}` : "Never"} />
+          <Fact label="Maintainer" value={w()!.maintainer.lastRun ? agoText(w()!.maintainer.lastRun!) : "Never run"} />
+        </div>
+      </Show>
+      <WikiForm />
+      <p class="hint">
+        Settle writes session summaries to <code>projects/&lt;project&gt;/sessions/</code> in this wiki, unless a project has its own wiki folder.
+      </p>
+    </>
+  );
+}
+
+export type Pane = "general" | "providers" | "machines" | "wiki" | "keyboard";
+
+const PANES: { id: Pane; label: string; icon: IconName }[] = [
+  { id: "general", label: "General", icon: "gear" },
+  { id: "providers", label: "Providers", icon: "sparkle" },
+  { id: "machines", label: "Machines", icon: "laptop" },
+  { id: "wiki", label: "Wiki", icon: "wiki" },
+  { id: "keyboard", label: "Keyboard", icon: "keyboard" },
+];
+
+const [pane, setPane] = createSignal<Pane>("general");
+
+export function openSettings(p: Pane): void {
+  setPane(p);
+  setSt("view", "settings");
+}
+
+export function SettingsView() {
+  const current = () => PANES.find((p) => p.id === pane())!;
+  return (
+    <div class="settings-split">
+      <nav class="settings-nav" aria-label="Settings">
+        <For each={PANES}>
+          {(p) => (
+            <button classList={{ "settings-tab": true, on: pane() === p.id }} aria-current={pane() === p.id ? "page" : undefined} onClick={() => setPane(p.id)}>
+              <Icon name={p.icon} size={15} />
+              {p.label}
+            </button>
+          )}
+        </For>
+      </nav>
+      <div class="page settings narrow-page">
+        <div class="page-head">
+          <h1>{current().label}</h1>
+        </div>
+        <Switch>
+          <Match when={pane() === "general"}>
+            <General />
+          </Match>
+          <Match when={pane() === "providers"}>
+            <Providers />
+          </Match>
+          <Match when={pane() === "machines"}>
+            <MachineList />
+          </Match>
+          <Match when={pane() === "wiki"}>
+            <Wiki />
+          </Match>
+          <Match when={pane() === "keyboard"}>
+            <Keyboard />
+          </Match>
+        </Switch>
+      </div>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { Show, createSignal } from "solid-js";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { agoText, shortPath } from "../format.ts";
+import { openSettings } from "./SettingsView.tsx";
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
@@ -148,11 +149,15 @@ export function WikiView() {
           </div>
         </div>
       </Show>
-      <h2 class="label">Settings</h2>
-      <WikiForm />
+      <Show when={!w()?.path}>
+        <WikiForm />
+      </Show>
       <p class="hint">
-        Settle writes session summaries to <code>projects/&lt;project&gt;/sessions/</code> in this wiki, unless a project has its own wiki folder. The wiki also
-        shows up as a project, so you can open a shell or an agent in it.
+        The wiki also shows up as a project, so you can open a shell or an agent in it. Its folder, remote and schedule are under{" "}
+        <button class="linkish" onClick={() => openSettings("wiki")}>
+          Settings › Wiki
+        </button>
+        .
       </p>
     </div>
   );

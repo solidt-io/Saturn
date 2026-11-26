@@ -166,7 +166,7 @@ function Tile(p: { label: string; value: string; sub?: string }) {
   );
 }
 
-function Plans() {
+export function Plans() {
   return (
     <>
       <h2 class="label">Plan limits</h2>

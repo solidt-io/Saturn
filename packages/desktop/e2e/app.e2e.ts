@@ -215,6 +215,20 @@ describe("Saturn desktop", () => {
     await page.locator(".navlink", { hasText: "Workspace" }).click();
   });
 
+  it("shows settings in panes", async () => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    const nav = page.getByRole("navigation", { name: "Settings" });
+    await page.getByRole("radio", { name: "Dark" }).waitFor();
+    await nav.getByRole("button", { name: "Providers" }).click();
+    await page.locator(".provider-name", { hasText: "fake" }).waitFor();
+    await nav.getByRole("button", { name: "Machines" }).click();
+    await page.locator(".machine-title", { hasText: "e2e" }).waitFor();
+    await nav.getByRole("button", { name: "Keyboard" }).click();
+    await page.getByRole("heading", { name: "Shortcuts", exact: true }).waitFor();
+    await nav.getByRole("button", { name: "General" }).click();
+    await page.locator(".navlink", { hasText: "Workspace" }).click();
+  });
+
   it("sends an image in the chat and shows it in the conversation", async () => {
     const box = page.locator(".chat:not(.hidden) .chat-input");
     const big = await page.evaluate(() => {
