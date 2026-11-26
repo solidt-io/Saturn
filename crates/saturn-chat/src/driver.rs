@@ -1,0 +1,516 @@
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
+
+use saturn_base::env::inherited_env;
+use saturn_base::images::{ImageStore, StoredImage};
+use saturn_base::protocol::{Access, ApprovalDecision, ChatItem};
+use serde_json::{Map, Value};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::sync::{mpsc, watch};
+
+use crate::log::SharedLog;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpServer {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+}
+
+/// How to start the agent for a session, as the daemon knows it; the hub adds the ref and the image store.
+#[derive(Clone, Debug, Default)]
+pub struct AgentOpts {
+    pub bin: String,
+    /// Arguments after bin, for drivers whose command is configured whole.
+    pub args: Vec<String>,
+    /// The agent's name, for messages.
+    pub label: Option<String>,
+    pub cwd: String,
+    pub model: Option<String>,
+    pub access: Access,
+    pub env: BTreeMap<String, String>,
+    /// An MCP server the agent gets for this session only, with its tools allowed without asking.
+    pub mcp: Option<McpServer>,
+}
+
+impl AgentOpts {
+    pub fn into_driver(self, ref_: Option<String>, images: ImageStore) -> DriverOpts {
+        DriverOpts {
+            bin: self.bin,
+            args: self.args,
+            label: self.label,
+            cwd: self.cwd,
+            model: self.model,
+            ref_,
+            access: self.access,
+            env: self.env,
+            mcp: self.mcp,
+            images,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DriverOpts {
+    pub bin: String,
+    /// Arguments after bin, for drivers whose command is configured whole.
+    pub args: Vec<String>,
+    /// The agent's name, for messages.
+    pub label: Option<String>,
+    pub cwd: String,
+    pub model: Option<String>,
+    /// The agent's session or thread id; None starts a new one.
+    pub ref_: Option<String>,
+    pub access: Access,
+    pub env: BTreeMap<String, String>,
+    /// An MCP server the agent gets for this session only, with its tools allowed without asking.
+    pub mcp: Option<McpServer>,
+    /// Where images in messages are kept, both those sent and those found in the agent's history.
+    pub images: ImageStore,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Prompt {
+    pub text: String,
+    pub images: Vec<StoredImage>,
+}
+
+impl From<&str> for Prompt {
+    fn from(text: &str) -> Self {
+        Prompt {
+            text: text.into(),
+            images: Vec::new(),
+        }
+    }
+}
+
+impl From<String> for Prompt {
+    fn from(text: String) -> Self {
+        Prompt {
+            text,
+            images: Vec::new(),
+        }
+    }
+}
+
+/// The chat item for a message as sent, before the agent confirms it.
+pub fn user_item(id: &str, p: &Prompt) -> ChatItem {
+    let images = (!p.images.is_empty()).then(|| p.images.iter().map(|i| i.id.clone()).collect());
+    ChatItem::User {
+        id: id.into(),
+        text: p.text.clone(),
+        images,
+    }
+}
+
+#[derive(Clone)]
+pub struct DriverHooks {
+    pub log: SharedLog,
+    /// The agent assigned or confirmed its session id.
+    pub ref_: Arc<dyn Fn(String) + Send + Sync>,
+    /// The process ended; the error is set when it did not end because Saturn stopped it.
+    pub exit: Arc<dyn Fn(Option<String>) + Send + Sync>,
+}
+
+/// A value that is set once and can be awaited by any number of waiters, like a settled promise.
+#[derive(Clone)]
+pub struct Latch<T: Clone>(watch::Receiver<Option<T>>);
+
+pub struct LatchSet<T: Clone>(watch::Sender<Option<T>>);
+
+pub fn latch<T: Clone>() -> (LatchSet<T>, Latch<T>) {
+    let (tx, rx) = watch::channel(None);
+    (LatchSet(tx), Latch(rx))
+}
+
+impl<T: Clone> LatchSet<T> {
+    /// Only the first value counts.
+    pub fn set(&self, v: T) {
+        self.0.send_if_modified(|cur| {
+            if cur.is_some() {
+                return false;
+            }
+            *cur = Some(v);
+            true
+        });
+    }
+}
+
+impl<T: Clone> Latch<T> {
+    /// The value, or None when it can no longer be set.
+    pub async fn wait(&self) -> Option<T> {
+        let mut rx = self.0.clone();
+        loop {
+            if let Some(v) = rx.borrow_and_update().clone() {
+                return Some(v);
+            }
+            if rx.changed().await.is_err() {
+                return rx.borrow().clone();
+            }
+        }
+    }
+
+    pub fn get(&self) -> Option<T> {
+        self.0.borrow().clone()
+    }
+}
+
+/// Settles once history is loaded and the agent accepts messages; Err carries the message to show.
+pub type Ready = Latch<Result<(), String>>;
+/// Settles when the process has exited.
+pub type Done = Latch<()>;
+
+pub trait Driver: Send + Sync {
+    fn ready(&self) -> Ready;
+    fn done(&self) -> Done;
+    fn send(&self, p: Prompt) -> anyhow::Result<()>;
+    fn interrupt(&self);
+    fn approve(&self, id: &str, decision: ApprovalDecision);
+    fn stop(&self);
+    fn alive(&self) -> bool;
+}
+
+pub type Json = Map<String, Value>;
+
+static EMPTY: LazyLock<Json> = LazyLock::new(Map::new);
+static NULL: Value = Value::Null;
+
+pub fn obj(v: &Value) -> &Json {
+    v.as_object().unwrap_or(&EMPTY)
+}
+
+pub fn str_(v: &Value) -> &str {
+    v.as_str().unwrap_or("")
+}
+
+/// Reads fields of agent messages the way the TS port did with obj()/str(): missing or mistyped is empty.
+pub trait JsonExt {
+    fn val(&self, k: &str) -> &Value;
+    fn str(&self, k: &str) -> &str {
+        str_(self.val(k))
+    }
+    fn obj(&self, k: &str) -> &Json {
+        obj(self.val(k))
+    }
+    fn arr(&self, k: &str) -> &[Value] {
+        self.val(k).as_array().map(|a| a.as_slice()).unwrap_or(&[])
+    }
+    fn is_arr(&self, k: &str) -> bool {
+        self.val(k).is_array()
+    }
+    fn has(&self, k: &str) -> bool;
+}
+
+impl JsonExt for Json {
+    fn val(&self, k: &str) -> &Value {
+        self.get(k).unwrap_or(&NULL)
+    }
+    fn has(&self, k: &str) -> bool {
+        self.contains_key(k)
+    }
+}
+
+/// JavaScript truthiness, for fields the agents send as flags of any type.
+pub fn truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|f| f != 0.0),
+        Value::String(s) => !s.is_empty(),
+        _ => true,
+    }
+}
+
+/// String(v) for values agents send where text is expected.
+pub fn js_string(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Null => "null".into(),
+        Value::Object(_) => "[object Object]".into(),
+        Value::Array(a) => a
+            .iter()
+            .map(|x| {
+                if x.is_null() {
+                    String::new()
+                } else {
+                    js_string(x)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        other => other.to_string(),
+    }
+}
+
+/// JSON.stringify(v, null, 2), and strings as they are.
+pub fn stringify(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    }
+}
+
+/// The text of a JSON-RPC id as an approval id.
+pub fn id_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+pub fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub fn truncate(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+pub enum ProcEvent {
+    Message(Json),
+    /// The last event; code is None when the process was killed by a signal or did not start.
+    Exit {
+        code: Option<i32>,
+        stderr: String,
+    },
+}
+
+enum Input {
+    Line(String),
+    End,
+}
+
+/// A JSON-lines child process. Writes go through a channel, so they never block and keep their order.
+pub struct JsonProcess {
+    tx: mpsc::UnboundedSender<Input>,
+    pid: Option<u32>,
+    exited: Arc<AtomicBool>,
+}
+
+const STDERR_KEEP: usize = 4000;
+
+fn keep_tail(s: &mut String) {
+    let n = s.chars().count();
+    if n > STDERR_KEEP {
+        *s = s.chars().skip(n - STDERR_KEEP).collect();
+    }
+}
+
+/// Spawns a JSON-lines child process and keeps the end of its stderr for error messages.
+pub fn json_process(
+    o: &DriverOpts,
+    args: &[String],
+) -> (JsonProcess, mpsc::UnboundedReceiver<ProcEvent>) {
+    let (events, rx) = mpsc::unbounded_channel();
+    let (tx, mut input) = mpsc::unbounded_channel::<Input>();
+    let exited = Arc::new(AtomicBool::new(false));
+    let mut cmd = Command::new(&o.bin);
+    cmd.args(args)
+        .current_dir(&o.cwd)
+        .env_clear()
+        .envs(inherited_env())
+        .envs(&o.env)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            exited.store(true, Ordering::SeqCst);
+            let _ = events.send(ProcEvent::Exit {
+                code: None,
+                stderr: format!("spawn {}: {e}", o.bin),
+            });
+            return (
+                JsonProcess {
+                    tx,
+                    pid: None,
+                    exited,
+                },
+                rx,
+            );
+        }
+    };
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    tokio::spawn(async move {
+        let Some(mut stdin) = stdin else { return };
+        while let Some(m) = input.recv().await {
+            match m {
+                Input::Line(l) => {
+                    if stdin.write_all(l.as_bytes()).await.is_err() || stdin.flush().await.is_err()
+                    {
+                        break;
+                    }
+                }
+                Input::End => break,
+            }
+        }
+    });
+
+    let err_buf = Arc::new(Mutex::new(String::new()));
+    let err_task = {
+        let buf = err_buf.clone();
+        tokio::spawn(async move {
+            let Some(mut stderr) = stderr else { return };
+            let mut chunk = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut chunk).await {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut b) = buf.lock() {
+                    b.push_str(&String::from_utf8_lossy(&chunk[..n]));
+                    keep_tail(&mut b);
+                }
+            }
+        })
+    };
+
+    let out_task = {
+        let events = events.clone();
+        tokio::spawn(async move {
+            let Some(stdout) = stdout else { return };
+            let mut r = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                match r.read_until(b'\n', &mut line).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                let text = String::from_utf8_lossy(&line);
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<Value>(text.trim_end_matches(['\n', '\r'])) {
+                    let _ = events.send(ProcEvent::Message(match v {
+                        Value::Object(m) => m,
+                        _ => Map::new(),
+                    }));
+                }
+            }
+        })
+    };
+
+    let done = exited.clone();
+    tokio::spawn(async move {
+        let status = child.wait().await;
+        done.store(true, Ordering::SeqCst);
+        // Lines written just before exit still count; a grandchild holding the pipe open must not hold up the exit.
+        for mut t in [out_task, err_task] {
+            if tokio::time::timeout(Duration::from_secs(1), &mut t)
+                .await
+                .is_err()
+            {
+                t.abort();
+            }
+        }
+        let mut stderr = err_buf.lock().map(|b| b.clone()).unwrap_or_default();
+        let code = match status {
+            Ok(s) => s.code(),
+            Err(e) => {
+                stderr.push('\n');
+                stderr.push_str(&e.to_string());
+                None
+            }
+        };
+        let _ = events.send(ProcEvent::Exit {
+            code,
+            stderr: stderr.trim().to_string(),
+        });
+    });
+
+    (JsonProcess { tx, pid, exited }, rx)
+}
+
+impl JsonProcess {
+    pub fn write(&self, m: &Value) {
+        if self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = self.tx.send(Input::Line(format!("{m}\n")));
+    }
+
+    /// Closes the child's stdin.
+    pub fn end(&self) {
+        let _ = self.tx.send(Input::End);
+    }
+
+    pub fn kill(&self) {
+        if self.exited.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok()) {
+            // SAFETY: kill(2) on our own child's pid, which is not reaped yet.
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+}
+
+pub fn write(p: &JsonProcess, m: &Value) {
+    p.write(m);
+}
+
+pub fn last_line(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().is_empty()).collect();
+    let tail = &lines[lines.len().saturating_sub(3)..];
+    truncate(&tail.join(" "), 400)
+}
+
+/// "<name> stopped with code N: <stderr>", or None when Saturn stopped it or it ended cleanly.
+pub fn exit_message(name: &str, stopping: bool, code: Option<i32>, stderr: &str) -> Option<String> {
+    if stopping || code == Some(0) {
+        return None;
+    }
+    let code = code.map(|c| format!(" with code {c}")).unwrap_or_default();
+    let why = if stderr.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", last_line(stderr))
+    };
+    Some(format!("{name} stopped{code}{why}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn last_lines() {
+        assert_eq!(last_line("a\n\nb\nc\n  \nd\n"), "b c d");
+        assert_eq!(
+            exit_message("claude", false, Some(2), "boom"),
+            Some("claude stopped with code 2: boom".into())
+        );
+        assert_eq!(
+            exit_message("claude", false, None, ""),
+            Some("claude stopped".into())
+        );
+        assert_eq!(exit_message("claude", true, Some(2), "x"), None);
+    }
+
+    #[tokio::test]
+    async fn latch_settles_once() {
+        let (set, l) = latch::<i32>();
+        let w = l.clone();
+        let h = tokio::spawn(async move { w.wait().await });
+        set.set(1);
+        set.set(2);
+        assert_eq!(h.await.ok().flatten(), Some(1));
+        assert_eq!(l.get(), Some(1));
+    }
+}

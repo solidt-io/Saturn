@@ -1,0 +1,1321 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
+
+use saturn_base::agents::agent_binary;
+use saturn_base::argv::{display, fill_template, quote, vars};
+use saturn_base::config::{Config, load_config};
+use saturn_base::git::{current_branch, is_repo, remote_urls, worktree_for};
+use saturn_base::images::{ImageStore, StoredImage};
+use saturn_base::paths::{Paths, basename, dirname, join};
+use saturn_base::protocol::*;
+
+use crate::db::Store;
+use crate::emit::Emitter;
+use crate::pty::{PtyEvents, PtyManager, SpawnOpts};
+use crate::util::{exists, id, now, title_from};
+
+pub const VERSION: &str = "0.1.0";
+pub const WIKI_PROJECT: &str = "wiki";
+pub const MAX_IMAGES: usize = 10;
+
+pub type R<T> = anyhow::Result<T>;
+
+#[derive(Default, Clone)]
+pub struct StartInput {
+    pub repo: Option<String>,
+    pub branch: Option<String>,
+    pub kind: Option<SessionKind>,
+    pub inner: Option<Vec<String>>,
+    pub raw: Option<Vec<String>>,
+    pub title: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub prompt: Option<String>,
+    pub cwd: Option<String>,
+    pub env: BTreeMap<String, String>,
+    pub view: Option<SessionView>,
+    pub ref_: Option<String>,
+    pub access: Option<Access>,
+    pub parent_id: Option<String>,
+}
+
+pub struct Loc {
+    pub repo: String,
+    pub cwd: String,
+    pub branch: Option<String>,
+}
+
+#[derive(Default)]
+pub struct Mutable {
+    pub usage: Option<(Usage, i64)>,
+    pub forge: ForgeState,
+    pub svc_busy: HashMap<String, String>,
+    pub svc_error: HashMap<String, String>,
+    pub stopped: HashSet<String>,
+    /// Where agents' MCP servers reach saturnd; set once it listens.
+    pub url: String,
+}
+
+pub struct Core {
+    pub store: Store,
+    pub pty: Arc<PtyManager>,
+    pub chat: Arc<saturn_chat::hub::ChatHub>,
+    pub images: ImageStore,
+    pub paths: Paths,
+    emitter: Arc<Emitter>,
+    pub m: Mutex<Mutable>,
+    closed: AtomicBool,
+    me: Weak<Core>,
+}
+
+struct PtyHooks(Weak<Core>);
+
+impl PtyEvents for PtyHooks {
+    fn data(&self, id: &str, data: &str) {
+        if let Some(c) = self.0.upgrade() {
+            c.emitter.pty_data(id, data);
+        }
+    }
+    fn exit(&self, id: &str, code: Option<i64>) {
+        if let Some(c) = self.0.upgrade() {
+            c.on_exit(id, code);
+        }
+    }
+    fn activity(&self, id: &str, busy: bool) {
+        if let Some(c) = self.0.upgrade() {
+            c.patch(id, |s| {
+                s.status = if busy {
+                    SessionStatus::Running
+                } else {
+                    SessionStatus::Idle
+                };
+                s.last_activity = now();
+            });
+        }
+    }
+    fn first_command(&self, id: &str, line: &str) {
+        if let Some(c) = self.0.upgrade()
+            && let Some(s) = c.store.session(id)
+            && s.kind == SessionKind::Shell
+            && !s.title_locked
+        {
+            let t = title_from(line, 60);
+            c.patch(id, |s| s.title = t);
+        }
+    }
+}
+
+impl Core {
+    pub fn new(paths: Paths, emitter: Arc<Emitter>) -> R<Arc<Self>> {
+        let store = Store::open(&paths.state.join("saturn.db"))?;
+        let pty = PtyManager::new(paths.state.join("scrollback"));
+        let images = ImageStore::new(paths.data.join("images"));
+        let core = Arc::new_cyclic(|me: &Weak<Core>| {
+            let chat = crate::chat::hub(me.clone(), images.clone());
+            Core {
+                store,
+                pty,
+                chat,
+                images,
+                paths,
+                emitter,
+                m: Mutex::new(Mutable::default()),
+                closed: AtomicBool::new(false),
+                me: me.clone(),
+            }
+        });
+        let hooks: Arc<dyn PtyEvents> = Arc::new(PtyHooks(Arc::downgrade(&core)));
+        core.pty.set_events(Arc::downgrade(&hooks));
+        // The manager only holds a weak link, so the hooks live as long as the core does.
+        std::mem::forget(hooks);
+
+        for s in core.store.all_sessions() {
+            let status = if s.view == SessionView::Chat {
+                SessionStatus::Idle
+            } else {
+                SessionStatus::Exited
+            };
+            if s.status != status && s.status != SessionStatus::Exited {
+                core.store.save_session(&Session {
+                    status,
+                    exit_code: None,
+                    ..s
+                });
+            }
+        }
+        if let Some(saved) = core.store.get("forge.state")
+            && let Ok(f) = serde_json::from_str::<ForgeState>(&saved)
+        {
+            core.m().forge = ForgeState {
+                loading: false,
+                ..f
+            };
+        }
+        let weak = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(30));
+            t.tick().await;
+            loop {
+                t.tick().await;
+                let Some(c) = weak.upgrade() else { return };
+                if c.is_closed() {
+                    return;
+                }
+                c.schedule();
+            }
+        });
+        let weak = Arc::downgrade(&core);
+        tokio::spawn(async move {
+            let mut t = tokio::time::interval(Duration::from_secs(3));
+            t.tick().await;
+            loop {
+                t.tick().await;
+                let Some(c) = weak.upgrade() else { return };
+                if c.is_closed() {
+                    return;
+                }
+                tokio::task::block_in_place(|| c.detect(None));
+            }
+        });
+        Ok(core)
+    }
+
+    pub fn me(&self) -> Weak<Core> {
+        self.me.clone()
+    }
+
+    pub fn arc(&self) -> Arc<Core> {
+        self.me.upgrade().expect("core is alive while handling")
+    }
+
+    pub fn emitter(&self) -> &Emitter {
+        &self.emitter
+    }
+
+    pub fn emit<T: serde::Serialize>(&self, event: &str, data: &T) {
+        self.emitter.emit(event, data);
+    }
+
+    pub fn m(&self) -> std::sync::MutexGuard<'_, Mutable> {
+        self.m.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed)
+    }
+
+    pub fn config(&self) -> Config {
+        load_config(&self.paths.config).unwrap_or_else(|e| {
+            eprintln!("saturnd: config.toml: {e}");
+            saturn_base::config::parse_config(&toml::Table::new())
+        })
+    }
+
+    pub fn listening(&self, host: &str, port: u16) {
+        let h = if host == "0.0.0.0" || host == "::" {
+            "127.0.0.1".to_string()
+        } else if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_string()
+        };
+        self.m().url = format!("ws://{h}:{port}");
+    }
+
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.chat.shutdown();
+        self.pty.shutdown();
+    }
+
+    pub fn project(&self, pid: &str) -> R<Project> {
+        self.store
+            .project(pid)
+            .ok_or_else(|| anyhow::anyhow!("unknown project {pid}"))
+    }
+
+    pub fn session(&self, sid: &str) -> R<Session> {
+        self.store
+            .session(sid)
+            .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))
+    }
+
+    pub fn repo_path(&self, p: &Project, repo: Option<&str>) -> R<Repo> {
+        let r = match repo {
+            Some(name) if !name.is_empty() => p.repos.iter().find(|x| x.name == name),
+            _ => p.repos.first(),
+        };
+        r.cloned().ok_or_else(|| {
+            anyhow::anyhow!(
+                "{}",
+                format!("project {} has no repo {}", p.name, repo.unwrap_or("")).trim()
+            )
+        })
+    }
+
+    pub fn patch(&self, sid: &str, f: impl FnOnce(&mut Session)) -> Option<Session> {
+        if self.is_closed() {
+            return None;
+        }
+        let s = self.store.session(sid)?;
+        let mut next = s.clone();
+        f(&mut next);
+        if s.status == SessionStatus::Exited
+            && next.status != SessionStatus::Exited
+            && next.view == SessionView::Terminal
+            && !self.pty.has(sid)
+        {
+            return Some(s);
+        }
+        self.store.save_session(&next);
+        if next.title != s.title {
+            self.store.index(&next, None);
+        }
+        self.emit("session.changed", &next);
+        Some(next)
+    }
+
+    fn on_exit(&self, sid: &str, code: Option<i64>) {
+        if self.is_closed() {
+            return;
+        }
+        let ev = serde_json::json!({ "id": sid, "code": code });
+        if self
+            .store
+            .session(sid)
+            .is_some_and(|s| s.view == SessionView::Chat)
+        {
+            self.emit("pty.exit", &ev);
+            return;
+        }
+        self.patch(sid, |s| {
+            s.status = SessionStatus::Exited;
+            s.exit_code = code;
+            s.last_activity = now();
+        });
+        self.emit("pty.exit", &ev);
+        if self.store.get("wiki.maint.lastSession").as_deref() == Some(sid)
+            && let Some(wiki) = self.config().wiki.path
+        {
+            self.run_sync(&wiki, "wiki: maintenance");
+        }
+    }
+
+    pub fn resolve_cwd(&self, p: &Project, repo: Option<&str>, branch: Option<&str>) -> R<Loc> {
+        let r = self.repo_path(p, repo)?;
+        if !exists(&r.path) {
+            anyhow::bail!("{} does not exist", r.path);
+        }
+        let git = is_repo(&r.path);
+        let current = if git { current_branch(&r.path) } else { None };
+        let Some(branch) =
+            branch.filter(|b| !b.is_empty() && Some(*b) != current.as_deref() && git)
+        else {
+            return Ok(Loc {
+                repo: r.name,
+                cwd: r.path,
+                branch: current,
+            });
+        };
+        let root = self.paths.data.join("worktrees").join(&p.id);
+        let (path, created) = worktree_for(&r.path, branch, &root.to_string_lossy())?;
+        if created {
+            self.store.set(&format!("setup:{path}"), "1");
+        }
+        Ok(Loc {
+            repo: r.name,
+            cwd: path,
+            branch: Some(branch.to_string()),
+        })
+    }
+
+    pub fn wrap(
+        &self,
+        kind: SessionKind,
+        inner: Option<&[String]>,
+        setup: &[String],
+    ) -> Vec<String> {
+        let shell = self.config().shell;
+        let mut parts: Vec<String> = Vec::new();
+        if !setup.is_empty() {
+            parts.push(format!(
+                "({}) || echo \"saturn: setup failed\"",
+                setup.join(" && ")
+            ));
+        }
+        if let Some(i) = inner {
+            parts.push(display(i));
+        }
+        if kind == SessionKind::Editor {
+            return vec![shell, "-lc".into(), parts.join("; ")];
+        }
+        if parts.is_empty() {
+            return vec![shell, "-l".into()];
+        }
+        parts.push(format!("exec {} -l", quote(&shell)));
+        vec![shell, "-lc".into(), parts.join("; ")]
+    }
+
+    pub fn start(&self, project: &Project, input: StartInput) -> R<Session> {
+        let loc = match &input.cwd {
+            Some(cwd) => Loc {
+                repo: self.repo_path(project, input.repo.as_deref())?.name,
+                cwd: cwd.clone(),
+                branch: if is_repo(cwd) {
+                    current_branch(cwd)
+                } else {
+                    None
+                },
+            },
+            None => self.resolve_cwd(project, input.repo.as_deref(), input.branch.as_deref())?,
+        };
+        let kind = input.kind.unwrap_or(SessionKind::Shell);
+        let view = input.view.unwrap_or(SessionView::Terminal);
+        let key = format!("setup:{}", loc.cwd);
+        let pending = self.store.get(&key).is_some_and(|v| !v.is_empty())
+            && kind != SessionKind::Editor
+            && view == SessionView::Terminal;
+        if pending {
+            self.store.del(&key);
+        }
+        let setup = if pending {
+            saturn_repo::repo_config::load_repo_config(&loc.cwd).setup
+        } else {
+            vec![]
+        };
+        let t = now();
+        let driver = input.agent.as_ref().and_then(|a| {
+            self.config()
+                .agents
+                .into_iter()
+                .find(|d| &d.name == a)
+                .and_then(|d| d.chat)
+        });
+        let s = Session {
+            id: id(),
+            project_id: project.id.clone(),
+            repo: loc.repo,
+            branch: loc.branch,
+            cwd: loc.cwd,
+            kind,
+            agent: input.agent,
+            model: input.model,
+            command: input
+                .raw
+                .unwrap_or_else(|| self.wrap(kind, input.inner.as_deref(), &setup)),
+            title: input.title,
+            title_locked: false,
+            status: SessionStatus::Running,
+            exit_code: None,
+            archived: false,
+            created_at: t,
+            last_activity: t,
+            prompt: input.prompt,
+            settled_at: None,
+            summary_path: None,
+            view,
+            driver,
+            ref_: input.ref_,
+            access: input.access.unwrap_or(DEFAULT_ACCESS),
+            parent_id: input.parent_id,
+        };
+        self.store.save_session(&s);
+        self.store.index(&s, None);
+        if view == SessionView::Terminal {
+            self.spawn(&s, &input.env)?;
+        }
+        self.emit("session.changed", &s);
+        Ok(s)
+    }
+
+    pub fn slot_env(&self, s: &Session) -> BTreeMap<String, String> {
+        let ports = if exists(&s.cwd) {
+            saturn_repo::repo_config::load_repo_config(&s.cwd)
+                .services
+                .ports
+        } else {
+            BTreeMap::new()
+        };
+        match self.store.project(&s.project_id) {
+            Some(p) if !ports.is_empty() => {
+                let main = p
+                    .repos
+                    .iter()
+                    .find(|r| r.name == s.repo)
+                    .map(|r| r.path.clone());
+                saturn_repo::services::port_env(&ports, self.slot_for(&s.cwd, main.as_deref()))
+            }
+            _ => BTreeMap::new(),
+        }
+    }
+
+    pub fn session_env(
+        &self,
+        s: &Session,
+        env: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, String> {
+        let mut out = self.slot_env(s);
+        out.extend(env.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.insert("SATURN_SESSION".into(), s.id.clone());
+        out.insert("SATURN_PROJECT".into(), s.project_id.clone());
+        out
+    }
+
+    pub fn spawn(&self, s: &Session, env: &BTreeMap<String, String>) -> R<()> {
+        let env = self.session_env(s, env).into_iter().collect();
+        self.pty.spawn(SpawnOpts {
+            id: s.id.clone(),
+            argv: s.command.clone(),
+            cwd: s.cwd.clone(),
+            env,
+            cols: None,
+            rows: None,
+        })
+    }
+
+    /// The `saturn` binary next to saturnd; SATURN_CLI overrides it, e.g. in tests.
+    pub fn cli_binary(&self) -> String {
+        if let Ok(c) = std::env::var("SATURN_CLI")
+            && !c.is_empty()
+        {
+            return c;
+        }
+        std::env::current_exe()
+            .map(|e| e.with_file_name("saturn").to_string_lossy().into_owned())
+            .unwrap_or_else(|_| "saturn".into())
+    }
+
+    /// Every chat gets Saturn's MCP server, so its agent can delegate to other agents. The token stays in its file.
+    pub fn mcp_for(&self, s: &Session) -> Option<saturn_chat::driver::McpServer> {
+        let url = self.m().url.clone();
+        if url.is_empty() {
+            return None;
+        }
+        let mut env = BTreeMap::new();
+        env.insert("SATURN_URL".to_string(), url);
+        if let Ok(h) = std::env::var("SATURN_HOME")
+            && !h.is_empty()
+        {
+            env.insert("SATURN_HOME".into(), h);
+        }
+        Some(saturn_chat::driver::McpServer {
+            name: "saturn".into(),
+            command: self.cli_binary(),
+            args: vec!["mcp".into(), "--parent".into(), s.id.clone()],
+            env: env.into_iter().collect(),
+        })
+    }
+
+    /// The hub cannot report a bad agent command itself, so it is checked here first.
+    pub fn send_chat(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+        self.chat_command(s)?;
+        self.chat.send(s, prompt)
+    }
+
+    /// Starts a chat session and sends its first message once a fresh worktree's setup has run.
+    pub fn start_chat(
+        &self,
+        project: &Project,
+        input: StartInput,
+        prompt: saturn_chat::driver::Prompt,
+    ) -> R<Session> {
+        let s = self.start(
+            project,
+            StartInput {
+                inner: None,
+                raw: Some(vec![]),
+                view: Some(SessionView::Chat),
+                ..input
+            },
+        )?;
+        let me = self.arc();
+        let first = s.clone();
+        tokio::spawn(async move {
+            me.chat_setup(&first).await;
+            if let Some(cur) = me.store.session(&first.id)
+                && !me.is_closed()
+                && let Err(e) = me.send_chat(&cur, prompt)
+            {
+                me.chat.notice(&cur, &e.to_string(), Tone::Error);
+            }
+        });
+        Ok(s)
+    }
+
+    pub fn task(&self, s: &Session) -> Task {
+        let base = |status: TaskStatus, result: Option<String>, waiting_for: Vec<String>| Task {
+            id: s.id.clone(),
+            agent: s
+                .agent
+                .clone()
+                .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+                .unwrap_or_else(|| "agent".into()),
+            model: s.model.clone().filter(|m| !m.is_empty()),
+            title: s.title.clone(),
+            status,
+            result,
+            waiting_for,
+        };
+        if s.archived {
+            return base(TaskStatus::Stopped, None, vec![]);
+        }
+        let c = self.chat.state(s);
+        if self.m().stopped.contains(&s.id) && !c.busy {
+            return base(TaskStatus::Stopped, None, vec![]);
+        }
+        let last = c.items.last();
+        let answer = c.items.iter().rev().find_map(|i| match i {
+            ChatItem::Assistant { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let failed = match last {
+            Some(ChatItem::Notice {
+                tone: Tone::Error,
+                text,
+                ..
+            }) => Some(text.clone()),
+            _ => None,
+        };
+        let status = if !c.approvals.is_empty() {
+            TaskStatus::Waiting
+        } else if c.busy || !c.ready || last.is_none() {
+            TaskStatus::Running
+        } else if failed.is_some() {
+            TaskStatus::Failed
+        } else {
+            TaskStatus::Done
+        };
+        let result = failed.or(answer);
+        base(
+            status,
+            result,
+            c.approvals.iter().map(|a| a.title.clone()).collect(),
+        )
+    }
+
+    pub async fn wait_task(&self, sid: &str, secs: f64) -> R<Task> {
+        let end = tokio::time::Instant::now() + Duration::from_secs_f64(secs.max(0.0));
+        let mut t = self.task(&self.session(sid)?);
+        while t.status == TaskStatus::Running
+            && tokio::time::Instant::now() < end
+            && !self.is_closed()
+        {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            t = self.task(&self.session(sid)?);
+        }
+        Ok(t)
+    }
+
+    /// A session's tasks go with it when it is archived or settled.
+    pub fn archive_tasks(&self, parent: &str) {
+        for s in self.store.all_sessions() {
+            if s.parent_id.as_deref() != Some(parent) || s.archived {
+                continue;
+            }
+            self.chat.forget(&s.id);
+            self.patch(&s.id, |x| x.archived = true);
+            self.archive_tasks(&s.id);
+        }
+    }
+
+    pub fn chat_binary(&self, s: &Session) -> String {
+        let def = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|a| Some(&a.name) == s.agent.as_ref());
+        def.and_then(|d| agent_binary(&d.run))
+            .filter(|b| !b.is_empty())
+            .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+            .unwrap_or_default()
+    }
+
+    /// Claude and Codex are run with their own flags; an ACP agent's server command is configured whole.
+    pub fn chat_command(&self, s: &Session) -> R<(String, Vec<String>)> {
+        if s.driver != Some(ChatDriver::Acp) {
+            return Ok((self.chat_binary(s), vec![]));
+        }
+        let def = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|a| Some(&a.name) == s.agent.as_ref());
+        let argv = match def.and_then(|d| d.acp) {
+            Some(acp) => fill_template(&acp, &vars(&[("model", s.model.as_deref())]))?,
+            None => vec![],
+        };
+        let Some((bin, args)) = argv.split_first() else {
+            anyhow::bail!(
+                "{} has no acp command in config.toml",
+                s.agent.as_deref().unwrap_or("this agent")
+            );
+        };
+        Ok((bin.clone(), args.to_vec()))
+    }
+
+    /// Stores what a client sent, all or nothing, so a bad image does not leave half a message.
+    pub fn upload(&self, images: &[ImageUpload]) -> R<Vec<StoredImage>> {
+        if images.len() > MAX_IMAGES {
+            anyhow::bail!("send at most {MAX_IMAGES} images at a time");
+        }
+        images.iter().map(|u| self.images.upload(u)).collect()
+    }
+
+    pub fn full_prompt(prompt: &str, attachments: &[Attachment]) -> String {
+        let full = prompt.trim().to_string();
+        if attachments.is_empty() {
+            return full;
+        }
+        let ctx: Vec<String> = attachments
+            .iter()
+            .map(|a| format!("- {}: {}", a.kind.as_str(), a.value))
+            .collect();
+        format!("{full}\n\nContext:\n{}", ctx.join("\n"))
+    }
+
+    /// For agents Saturn can chat with, the CLI also gets a known session id and the access level, so the session can switch view later.
+    pub fn agent_argv(
+        &self,
+        agent: &str,
+        model: &str,
+        prompt: &str,
+        attachments: &[Attachment],
+        ref_: Option<&str>,
+        access: Access,
+    ) -> R<Vec<String>> {
+        let def = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|a| a.name == agent)
+            .ok_or_else(|| anyhow::anyhow!("unknown agent {agent}"))?;
+        let full = Self::full_prompt(prompt, attachments);
+        let argv = fill_template(
+            &def.run,
+            &vars(&[("model", Some(model)), ("prompt", Some(&full))]),
+        )?;
+        let extra: Vec<String> = match def.chat {
+            Some(ChatDriver::Claude) => {
+                let mut e = match ref_ {
+                    Some(r) => vec!["--session-id".to_string(), r.to_string()],
+                    None => vec![],
+                };
+                e.extend(saturn_chat::claude::claude_access_args(access));
+                e
+            }
+            Some(ChatDriver::Codex) => saturn_chat::codex::codex_access_args(access),
+            _ => vec![],
+        };
+        let bin = agent_binary(&def.run).unwrap_or_default();
+        match argv.iter().position(|a| *a == bin) {
+            Some(i) if !extra.is_empty() => {
+                let mut out = argv[..=i].to_vec();
+                out.extend(extra);
+                out.extend_from_slice(&argv[i + 1..]);
+                Ok(out)
+            }
+            _ => Ok(argv),
+        }
+    }
+
+    /// A chat has no shell to run a fresh worktree's setup in, so it runs here before the first message.
+    pub async fn chat_setup(&self, s: &Session) {
+        let key = format!("setup:{}", s.cwd);
+        if self.store.get(&key).is_none_or(|v| v.is_empty()) {
+            return;
+        }
+        self.store.del(&key);
+        let steps = saturn_repo::repo_config::load_repo_config(&s.cwd).setup;
+        if steps.is_empty() {
+            return;
+        }
+        self.chat.notice(
+            s,
+            &format!("Running setup: {}", steps.join(" && ")),
+            Tone::Info,
+        );
+        let mut cmd = tokio::process::Command::new(self.config().shell);
+        cmd.args(["-lc", &steps.join(" && ")])
+            .current_dir(&s.cwd)
+            .envs(self.session_env(s, &BTreeMap::new()))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        match cmd.status().await {
+            Err(e) => self
+                .chat
+                .notice(s, &format!("Setup failed: {e}"), Tone::Error),
+            Ok(st) if !st.success() => {
+                let code = st
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "null".into());
+                self.chat
+                    .notice(s, &format!("Setup failed with code {code}"), Tone::Error)
+            }
+            Ok(_) => {}
+        }
+    }
+
+    /// Notices Claude Code or Codex running in a terminal, also one typed into a plain shell, and which of its sessions it is on.
+    /// That is what lets a terminal switch to chat and settle from the agent's own history instead of the screen.
+    pub fn detect(&self, only: Option<&str>) {
+        let ids = match only {
+            Some(id) => vec![id.to_string()],
+            None => self.pty.ids(),
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let all = saturn_chat::detect::procs();
+        let mut cfg: Option<Config> = None;
+        for sid in ids {
+            let (Some(s), Some(pid)) = (self.store.session(&sid), self.pty.pid(&sid)) else {
+                continue;
+            };
+            if s.view != SessionView::Terminal {
+                continue;
+            }
+            let Some(f) = saturn_chat::detect::detect_agent(pid as i32, &all) else {
+                continue;
+            };
+            if Some(f.driver) == s.driver
+                && Some(&f.ref_) == s.ref_.as_ref()
+                && f.access == s.access
+            {
+                continue;
+            }
+            let cfg = cfg.get_or_insert_with(|| self.config());
+            if let Some(def) = cfg.agents.iter().find(|a| a.name == f.driver.as_str())
+                && def.chat != Some(f.driver)
+            {
+                continue;
+            }
+            self.patch(&sid, |x| {
+                x.driver = Some(f.driver);
+                x.ref_ = Some(f.ref_.clone());
+                x.access = f.access;
+            });
+        }
+    }
+
+    /// Both views resume the same agent session, and the agents refuse two writers, so one must be gone before the other starts.
+    async fn pty_gone(&self, sid: &str) -> R<()> {
+        for _ in 0..50 {
+            if !self.pty.has(sid) {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        if self.pty.has(sid) {
+            anyhow::bail!("the terminal is still closing; try again in a moment");
+        }
+        Ok(())
+    }
+
+    pub async fn switch_view(&self, sid: &str, view: SessionView) -> R<Session> {
+        if view == SessionView::Chat {
+            self.detect(Some(sid));
+        }
+        let s = self.session(sid)?;
+        if s.view == view {
+            return Ok(s);
+        }
+        if s.driver.is_none() {
+            anyhow::bail!("no Claude Code or Codex conversation was found in this terminal");
+        }
+        if s.ref_.is_none() {
+            anyhow::bail!(
+                "the agent has not started a conversation Saturn can find yet; send it a message first"
+            );
+        }
+        if view == SessionView::Chat {
+            self.pty.kill(sid);
+            self.pty_gone(sid).await?;
+            self.chat.forget(sid);
+            let agent = s
+                .agent
+                .clone()
+                .or_else(|| s.driver.map(|d| d.as_str().to_string()));
+            return self
+                .patch(sid, |x| {
+                    x.view = SessionView::Chat;
+                    x.kind = SessionKind::Agent;
+                    x.agent = agent;
+                    x.status = SessionStatus::Idle;
+                    x.exit_code = None;
+                })
+                .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"));
+        }
+        if self.chat.busy(sid) {
+            anyhow::bail!(
+                "the agent is still working; stop it or wait before switching to the terminal"
+            );
+        }
+        self.chat.stop(sid).await;
+        self.pty_gone(sid).await?;
+        if !exists(&s.cwd) {
+            anyhow::bail!("{} no longer exists", s.cwd);
+        }
+        let resume = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|a| Some(&a.name) == s.agent.as_ref())
+            .and_then(|a| a.resume);
+        let argv = saturn_chat::hub::resume_argv(&s, &self.chat_binary(&s), resume.as_deref())?;
+        let command = self.wrap(SessionKind::Agent, Some(&argv), &[]);
+        let next = self
+            .patch(sid, |x| {
+                x.view = SessionView::Terminal;
+                x.command = command;
+                x.status = SessionStatus::Running;
+                x.exit_code = None;
+                x.last_activity = now();
+            })
+            .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
+        self.spawn(&next, &BTreeMap::new())?;
+        Ok(next)
+    }
+
+    pub async fn usage(&self, refresh: bool) -> Usage {
+        let live: Vec<Session> = self
+            .store
+            .sessions(false)
+            .into_iter()
+            .filter(|s| s.status != SessionStatus::Exited)
+            .collect();
+        let agents = live.iter().filter(|s| s.kind == SessionKind::Agent).count() as u32;
+        let m = saturn_forge::usage::machine(&self.config().machine, agents, live.len() as u32);
+        if !refresh
+            && let Some((u, at)) = &self.m().usage
+            && now() - at < 60_000
+        {
+            return Usage {
+                plans: u.plans.clone(),
+                machine: m,
+            };
+        }
+        let plans = saturn_forge::usage::plans().await;
+        let u = Usage { plans, machine: m };
+        self.m().usage = Some((u.clone(), now()));
+        self.emit("usage.changed", &u);
+        u
+    }
+
+    pub fn slot_for(&self, cwd: &str, main: Option<&str>) -> u32 {
+        let Some(main) = main else { return 0 };
+        if saturn_base::paths::resolve(cwd) == saturn_base::paths::resolve(main) {
+            return 0;
+        }
+        if let Some(saved) = self.store.get(&format!("slot:{cwd}")) {
+            return saved.parse().unwrap_or(0);
+        }
+        let mut used = HashSet::new();
+        for (key, value) in self.store.entries("slot:") {
+            if exists(&key[5..]) {
+                used.insert(value.parse::<u32>().unwrap_or(0));
+            } else {
+                self.store.del(&key);
+            }
+        }
+        let mut n = 1;
+        while used.contains(&n) {
+            n += 1;
+        }
+        self.store.set(&format!("slot:{cwd}"), &n.to_string());
+        n
+    }
+
+    pub fn ensure_wiki_project(&self, path: &str) -> Project {
+        let repos = vec![Repo {
+            name: "wiki".into(),
+            path: path.into(),
+        }];
+        let p = match self.store.project(WIKI_PROJECT) {
+            Some(existing) => Project {
+                repos,
+                wiki: Some(path.into()),
+                ..existing
+            },
+            None => Project {
+                id: WIKI_PROJECT.into(),
+                name: "wiki".into(),
+                repos,
+                wiki: Some(path.into()),
+                created_at: now(),
+            },
+        };
+        self.store.save_project(&p);
+        self.emit("project.changed", &p);
+        p
+    }
+
+    pub fn wiki_status(&self) -> WikiStatus {
+        let w = self.config().wiki;
+        let num = |k: &str| self.store.get(k).and_then(|v| v.parse::<i64>().ok());
+        let ex = w.path.as_deref().is_some_and(exists);
+        let path = w.path.clone().unwrap_or_default();
+        WikiStatus {
+            path: w.path.clone(),
+            exists: ex,
+            is_git: ex && is_repo(&path),
+            remote: if ex {
+                saturn_base::git::remote_url(&path, "origin")
+            } else {
+                None
+            },
+            project_id: self
+                .store
+                .project(WIKI_PROJECT)
+                .map(|_| WIKI_PROJECT.to_string()),
+            sync: WikiSync {
+                at: w.sync_at,
+                last_run: num("wiki.sync.lastRun"),
+                last_result: self.store.get("wiki.sync.lastResult"),
+            },
+            maintainer: WikiMaintainer {
+                run: w.maintainer.run,
+                at: w.maintainer.at,
+                last_run: num("wiki.maint.lastRun"),
+                last_session: self.store.get("wiki.maint.lastSession"),
+            },
+        }
+    }
+
+    pub fn run_sync(&self, path: &str, message: &str) {
+        let result = match saturn_tools::wiki::sync_wiki(path, message) {
+            Ok(r) => r,
+            Err(e) => format!("failed: {}", e.to_string().lines().next().unwrap_or("")),
+        };
+        self.store.set("wiki.sync.lastRun", &now().to_string());
+        self.store.set("wiki.sync.lastResult", &result);
+        self.emit("wiki.changed", &self.wiki_status());
+    }
+
+    pub fn maintain(&self) -> R<Session> {
+        let cfg = self.config();
+        let w = cfg.wiki;
+        let Some(path) = w.path.filter(|p| exists(p)) else {
+            anyhow::bail!("set up the wiki first")
+        };
+        let Some(run) = w.maintainer.run else {
+            anyhow::bail!("no maintainer command set ([wiki.maintainer] run)")
+        };
+        if let Some(prev) = self.store.get("wiki.maint.lastSession")
+            && self.pty.has(&prev)
+        {
+            anyhow::bail!("the wiki maintainer is already running");
+        }
+        let project = self.ensure_wiki_project(&path);
+        let inner = fill_template(&run, &vars(&[("prompt", Some(&w.maintainer.prompt))]))?;
+        let date = chrono::Utc::now().format("%Y-%m-%d");
+        let s = self.start(
+            &project,
+            StartInput {
+                kind: Some(SessionKind::Agent),
+                raw: Some(vec![cfg.shell.clone(), "-lc".into(), display(&inner)]),
+                title: format!("Wiki maintenance {date}"),
+                agent: inner.first().cloned(),
+                cwd: Some(path),
+                ..Default::default()
+            },
+        )?;
+        self.store.set("wiki.maint.lastSession", &s.id);
+        self.store.set("wiki.maint.lastRun", &now().to_string());
+        self.emit("wiki.changed", &self.wiki_status());
+        Ok(s)
+    }
+
+    fn schedule(&self) {
+        let w = self.config().wiki;
+        let Some(path) = w.path.clone().filter(|p| exists(p)) else {
+            return;
+        };
+        let st = self.wiki_status();
+        if saturn_tools::wiki::due_at(
+            w.maintainer.at.as_deref(),
+            st.maintainer.last_run,
+            chrono::Local::now(),
+        ) && w.maintainer.run.is_some()
+        {
+            let _ = self.maintain();
+            return;
+        }
+        if saturn_tools::wiki::due_at(w.sync_at.as_deref(), st.sync.last_run, chrono::Local::now())
+        {
+            let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M");
+            self.run_sync(&path, &format!("wiki: sync {at}"));
+        }
+    }
+
+    pub fn host_of(&self, forge: &str) -> String {
+        let host = self
+            .config()
+            .forge
+            .accounts
+            .into_iter()
+            .find(|a| a.id == forge)
+            .map(|a| a.host)
+            .unwrap_or_else(|| "github.com".into());
+        regex::Regex::new(r":\d+$")
+            .map(|re| re.replace(&host, "").into_owned())
+            .unwrap_or(host)
+    }
+
+    pub fn local_repos(&self) -> HashMap<String, String> {
+        let mut m = HashMap::new();
+        for p in self.store.projects() {
+            for r in &p.repos {
+                if !exists(&r.path) {
+                    continue;
+                }
+                for url in remote_urls(&r.path, "origin") {
+                    if let Some(k) = saturn_forge::forge::repo_key(Some(&url)) {
+                        m.entry(k).or_insert_with(|| p.id.clone());
+                    }
+                }
+            }
+        }
+        m
+    }
+
+    pub fn relink_forge(&self) {
+        let local = self.local_repos();
+        let repos: Vec<ForgeRepo> = self.m().forge.repos.clone();
+        let repos = repos
+            .into_iter()
+            .map(|r| {
+                let key = format!("{}/{}", self.host_of(&r.forge), r.name).to_lowercase();
+                ForgeRepo {
+                    project_id: local.get(&key).cloned(),
+                    ..r
+                }
+            })
+            .collect();
+        let state = {
+            let mut m = self.m();
+            m.forge.repos = repos;
+            m.forge.clone()
+        };
+        self.store.set(
+            "forge.state",
+            &serde_json::to_string(&state).unwrap_or_default(),
+        );
+        self.emit("forge.changed", &state);
+    }
+
+    pub fn local_repo(&self, forge: &str, repo: &str) -> R<(Project, Repo)> {
+        let key = format!("{}/{}", self.host_of(forge), repo).to_lowercase();
+        for p in self.store.projects() {
+            for r in &p.repos {
+                if exists(&r.path)
+                    && remote_urls(&r.path, "origin").iter().any(|u| {
+                        saturn_forge::forge::repo_key(Some(u)).as_deref() == Some(key.as_str())
+                    })
+                {
+                    return Ok((p.clone(), r.clone()));
+                }
+            }
+        }
+        anyhow::bail!(
+            "{repo} is not a project yet. Clone it from Forge first, or add your checkout as a project."
+        )
+    }
+
+    pub fn settle(&self, sid: &str, notes: &str, dry_run: bool) -> R<SettleResult> {
+        use saturn_tools::settle;
+        let s = self.session(sid)?;
+        let project = self.project(&s.project_id)?;
+        let cfg = self.config();
+        let dir = settle::settle_dir(
+            &project,
+            cfg.wiki.path.as_deref(),
+            &self.paths.data.to_string_lossy(),
+        );
+        let at = now();
+        let path = settle::settle_file(&dir, &s, at);
+        let summarizer = cfg.settle_run.clone();
+        if dry_run {
+            return Ok(SettleResult {
+                session: s,
+                path,
+                summarizer,
+            });
+        }
+        let parts: Vec<&str> = [
+            notes.trim(),
+            if summarizer.is_some() {
+                settle::PENDING
+            } else {
+                ""
+            },
+        ]
+        .into_iter()
+        .filter(|x| !x.is_empty())
+        .collect();
+        let summary = if parts.is_empty() {
+            "_No summary. Write notes when you settle, or set `[settle] run` in config.toml to have an agent write one._".to_string()
+        } else {
+            parts.join("\n\n")
+        };
+        let transcript = s
+            .ref_
+            .as_ref()
+            .map(|_| self.chat.text(&s))
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| settle::strip_ansi(&self.pty.scrollback(sid)));
+        let facts = settle::SettleFacts {
+            session: s.clone(),
+            project: project.clone(),
+            settled_at: at,
+            runs: self.store.runs(sid),
+            git: settle::git_facts(&s.cwd, s.created_at),
+            transcript,
+            summary,
+        };
+        std::fs::create_dir_all(dirname(&path))?;
+        let md = settle::settle_markdown(&facts);
+        std::fs::write(&path, &md)?;
+        self.pty.kill(sid);
+        self.chat.forget(sid);
+        self.archive_tasks(sid);
+        let p2 = path.clone();
+        let next = self
+            .patch(sid, |x| {
+                x.archived = true;
+                x.settled_at = Some(at);
+                x.summary_path = Some(p2);
+            })
+            .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
+        self.store.index(&next, Some(&settle::search_body(&md)));
+
+        match summarizer.clone() {
+            Some(run) => {
+                let me = self.arc();
+                let cwd = if exists(&s.cwd) {
+                    s.cwd.clone()
+                } else {
+                    dirname(&path)
+                };
+                let prompt = settle::summary_prompt(&facts);
+                let shell = cfg.shell.clone();
+                let (sid, path) = (sid.to_string(), path.clone());
+                tokio::spawn(async move {
+                    let error = match settle::run_summarizer(
+                        &run,
+                        &prompt,
+                        &shell,
+                        &cwd,
+                        settle::SUMMARIZER_TIMEOUT,
+                    )
+                    .await
+                    {
+                        Ok(text) => {
+                            let _ = settle::fill_summary(&path, &text);
+                            None
+                        }
+                        Err(e) => {
+                            let _ =
+                                settle::fill_summary(&path, &format!("_Summarizer failed: {e}_"));
+                            Some(e.to_string())
+                        }
+                    };
+                    if me.is_closed() {
+                        return;
+                    }
+                    if let (Some(cur), Ok(text)) =
+                        (me.store.session(&sid), std::fs::read_to_string(&path))
+                    {
+                        me.store.index(&cur, Some(&settle::search_body(&text)));
+                    }
+                    me.emit(
+                        "session.settled",
+                        &SessionSettled {
+                            id: sid,
+                            path,
+                            summarized: error.is_none(),
+                            error,
+                        },
+                    );
+                });
+            }
+            None => self.emit(
+                "session.settled",
+                &SessionSettled {
+                    id: sid.into(),
+                    path: path.clone(),
+                    summarized: false,
+                    error: None,
+                },
+            ),
+        }
+        Ok(SettleResult {
+            session: next,
+            path,
+            summarizer,
+        })
+    }
+
+    /// Clones into dir (default: forge.clone_dir/<name>) unless a clone of the same repo is already there, then adds it as a project.
+    pub async fn clone_into(
+        &self,
+        path: &str,
+        dir: Option<&str>,
+        cmd: String,
+        args: Vec<String>,
+    ) -> R<Project> {
+        let name = basename(path);
+        let target = match dir.map(str::trim).filter(|d| !d.is_empty()) {
+            Some(d) => saturn_base::paths::expand_home(d),
+            None => saturn_base::paths::expand_home(&join(&self.config().forge.clone_dir, &name)),
+        };
+        let key = path.to_lowercase();
+        if exists(&target) {
+            if !is_repo(&target)
+                || !remote_urls(&target, "origin").iter().any(|u| {
+                    saturn_forge::forge::repo_key(Some(u)).as_deref() == Some(key.as_str())
+                })
+            {
+                anyhow::bail!("{target} already exists and is not a clone of {path}");
+            }
+        } else {
+            std::fs::create_dir_all(dirname(&target))?;
+            let mut a = args;
+            a.push(target.clone());
+            saturn_forge::forge::clone_run(&cmd, &a).await?;
+        }
+        let existing = self
+            .store
+            .projects()
+            .into_iter()
+            .find(|p| p.repos.iter().any(|r| r.path == target));
+        let p = match existing {
+            Some(p) => p,
+            None => {
+                let p = Project {
+                    id: id(),
+                    name,
+                    repos: vec![Repo {
+                        name: basename(&target),
+                        path: target.clone(),
+                    }],
+                    wiki: None,
+                    created_at: now(),
+                };
+                self.store.save_project(&p);
+                self.emit("project.changed", &p);
+                p
+            }
+        };
+        self.relink_forge();
+        Ok(p)
+    }
+
+    pub fn exists_path(p: &str) -> bool {
+        Path::new(p).exists()
+    }
+}

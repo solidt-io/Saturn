@@ -7,7 +7,8 @@ use regex::Regex;
 use crate::argv::split_words;
 use crate::protocol::AgentDef;
 
-static ENV_ARG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-[uCS]$|^--(unset|chdir|split-string)$").unwrap());
+static ENV_ARG: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^-[uCS]$|^--(unset|chdir|split-string)$").unwrap());
 static ASSIGN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\w+=").unwrap());
 
 pub fn agent_binary(run: &str) -> Option<String> {
@@ -32,10 +33,16 @@ fn executable(file: &Path) -> bool {
 pub fn on_path(bin: &str, path: Option<&str>) -> bool {
     if bin.contains('/') {
         let p = Path::new(bin);
-        return if p.is_absolute() { executable(p) } else { std::env::current_dir().is_ok_and(|d| executable(&d.join(p))) };
+        return if p.is_absolute() {
+            executable(p)
+        } else {
+            std::env::current_dir().is_ok_and(|d| executable(&d.join(p)))
+        };
     }
     let env = std::env::var("PATH").unwrap_or_default();
-    path.unwrap_or(&env).split(':').any(|d| !d.is_empty() && executable(&Path::new(d).join(bin)))
+    path.unwrap_or(&env)
+        .split(':')
+        .any(|d| !d.is_empty() && executable(&Path::new(d).join(bin)))
 }
 
 pub fn with_installed(agents: &[AgentDef], path: Option<&str>) -> Vec<AgentDef> {
@@ -43,7 +50,10 @@ pub fn with_installed(agents: &[AgentDef], path: Option<&str>) -> Vec<AgentDef> 
         .iter()
         .map(|a| {
             let installed = agent_binary(&a.run).is_some_and(|b| on_path(&b, path));
-            AgentDef { installed: Some(installed), ..a.clone() }
+            AgentDef {
+                installed: Some(installed),
+                ..a.clone()
+            }
         })
         .collect()
 }
@@ -54,15 +64,24 @@ mod tests {
 
     #[test]
     fn binary_skips_env() {
-        assert_eq!(agent_binary("claude --model {model}").as_deref(), Some("claude"));
-        assert_eq!(agent_binary("env -u FOO X=1 codex").as_deref(), Some("codex"));
+        assert_eq!(
+            agent_binary("claude --model {model}").as_deref(),
+            Some("claude")
+        );
+        assert_eq!(
+            agent_binary("env -u FOO X=1 codex").as_deref(),
+            Some("codex")
+        );
         assert_eq!(agent_binary("A=1 B=2 pi").as_deref(), Some("pi"));
         assert_eq!(agent_binary("'unclosed"), None);
     }
 
     #[test]
     fn finds_on_path() {
-        assert!(on_path("sh", Some("/bin:/usr/bin:/run/current-system/sw/bin")));
+        assert!(on_path(
+            "sh",
+            Some("/bin:/usr/bin:/run/current-system/sw/bin")
+        ));
         assert!(!on_path("definitely-not-a-binary-xyz", None));
     }
 }

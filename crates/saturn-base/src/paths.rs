@@ -8,7 +8,9 @@ pub struct Paths {
 }
 
 pub fn home() -> PathBuf {
-    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/"))
 }
 
 fn xdg(name: &str, fallback: &str) -> PathBuf {
@@ -21,7 +23,11 @@ fn xdg(name: &str, fallback: &str) -> PathBuf {
 pub fn paths() -> Paths {
     if let Some(root) = std::env::var_os("SATURN_HOME").filter(|v| !v.is_empty()) {
         let root = PathBuf::from(root);
-        return Paths { config: root.join("config"), state: root.join("state"), data: root.join("data") };
+        return Paths {
+            config: root.join("config"),
+            state: root.join("state"),
+            data: root.join("data"),
+        };
     }
     Paths {
         config: xdg("XDG_CONFIG_HOME", ".config").join("saturn"),
@@ -31,7 +37,13 @@ pub fn paths() -> Paths {
 }
 
 pub fn ensure_dirs(p: &Paths) -> std::io::Result<()> {
-    for d in [p.config.clone(), p.state.clone(), p.data.clone(), p.state.join("scrollback"), p.data.join("worktrees")] {
+    for d in [
+        p.config.clone(),
+        p.state.clone(),
+        p.data.clone(),
+        p.state.join("scrollback"),
+        p.data.join("worktrees"),
+    ] {
         std::fs::create_dir_all(d)?;
     }
     Ok(())
@@ -39,7 +51,11 @@ pub fn ensure_dirs(p: &Paths) -> std::io::Result<()> {
 
 /// Like path.resolve: absolute, with "." and ".." folded, without touching the filesystem.
 pub fn resolve(p: &str) -> String {
-    let base = if p.starts_with('/') { PathBuf::from("/") } else { std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/")) };
+    let base = if p.starts_with('/') {
+        PathBuf::from("/")
+    } else {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    };
     normalize(&base.join(p))
 }
 
@@ -83,13 +99,22 @@ pub fn join(a: &str, b: &str) -> String {
 }
 
 pub fn basename(p: &str) -> String {
-    Path::new(p).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+    Path::new(p)
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 pub fn dirname(p: &str) -> String {
     match Path::new(p).parent() {
         Some(d) if !d.as_os_str().is_empty() => d.to_string_lossy().into_owned(),
-        _ => if p.starts_with('/') { "/".into() } else { ".".into() },
+        _ => {
+            if p.starts_with('/') {
+                "/".into()
+            } else {
+                ".".into()
+            }
+        }
     }
 }
 

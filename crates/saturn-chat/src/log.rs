@@ -1,0 +1,397 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use saturn_base::protocol::{ChatApproval, ChatItem, ChatState, Tone};
+use serde_json::{Value, json};
+
+use crate::driver::now_ms;
+
+const OUTPUT_LIMIT: usize = 64_000;
+
+/// What a chat log tells the clients. Ref is not a wire event: the agent assigned its own session id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChatEvent {
+    Reset(ChatState),
+    Item {
+        session_id: String,
+        item: ChatItem,
+    },
+    /// Appends streamed text to an item: the text of a message or reasoning, or the output of a tool.
+    Delta {
+        session_id: String,
+        item_id: String,
+        text: String,
+    },
+    Status {
+        session_id: String,
+        busy: bool,
+        approvals: Vec<ChatApproval>,
+    },
+    Ref {
+        session_id: String,
+        ref_: String,
+    },
+}
+
+impl ChatEvent {
+    /// The event name and payload as clients get them ("chat.reset", …); None for Ref.
+    pub fn wire(&self) -> Option<(&'static str, Value)> {
+        Some(match self {
+            Self::Reset(s) => ("chat.reset", serde_json::to_value(s).unwrap_or_default()),
+            Self::Item { session_id, item } => (
+                "chat.item",
+                json!({ "sessionId": session_id, "item": item }),
+            ),
+            Self::Delta {
+                session_id,
+                item_id,
+                text,
+            } => (
+                "chat.delta",
+                json!({ "sessionId": session_id, "itemId": item_id, "text": text }),
+            ),
+            Self::Status {
+                session_id,
+                busy,
+                approvals,
+            } => (
+                "chat.status",
+                json!({ "sessionId": session_id, "busy": busy, "approvals": approvals }),
+            ),
+            Self::Ref { .. } => return None,
+        })
+    }
+
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::Reset(s) => &s.session_id,
+            Self::Item { session_id, .. }
+            | Self::Delta { session_id, .. }
+            | Self::Status { session_id, .. }
+            | Self::Ref { session_id, .. } => session_id,
+        }
+    }
+}
+
+pub type Sink = Arc<dyn Fn(ChatEvent) + Send + Sync>;
+
+/// Where a reader puts what it parses: the live log of a session, or a buffer while history loads.
+pub trait Items {
+    fn get(&self, id: &str) -> Option<&ChatItem>;
+    fn upsert(&mut self, item: ChatItem);
+    /// Returns the item after the append, or None when there is no such item.
+    fn append(&mut self, id: &str, text: &str) -> Option<&ChatItem>;
+}
+
+fn tail(text: String) -> String {
+    if text.len() <= OUTPUT_LIMIT {
+        return text;
+    }
+    let n = text.chars().count();
+    if n <= OUTPUT_LIMIT {
+        return text;
+    }
+    let mut out = String::from("…");
+    out.extend(text.chars().skip(n - OUTPUT_LIMIT));
+    out
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct ItemBuffer {
+    list: Vec<ChatItem>,
+    index: HashMap<String, usize>,
+}
+
+impl ItemBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn items(&self) -> &[ChatItem] {
+        &self.list
+    }
+
+    pub fn into_items(self) -> Vec<ChatItem> {
+        self.list
+    }
+
+    fn clear(&mut self) {
+        self.list.clear();
+        self.index.clear();
+    }
+}
+
+impl Items for ItemBuffer {
+    fn get(&self, id: &str) -> Option<&ChatItem> {
+        self.index.get(id).map(|&i| &self.list[i])
+    }
+
+    fn upsert(&mut self, item: ChatItem) {
+        let next = match item {
+            ChatItem::Tool {
+                id,
+                name,
+                summary,
+                detail,
+                output: Some(o),
+                status,
+            } if !o.is_empty() => ChatItem::Tool {
+                id,
+                name,
+                summary,
+                detail,
+                output: Some(tail(o)),
+                status,
+            },
+            other => other,
+        };
+        match self.index.get(next.id()) {
+            Some(&i) => self.list[i] = next,
+            None => {
+                self.index.insert(next.id().to_string(), self.list.len());
+                self.list.push(next);
+            }
+        }
+    }
+
+    fn append(&mut self, id: &str, text: &str) -> Option<&ChatItem> {
+        let &i = self.index.get(id)?;
+        if text.is_empty() {
+            return None;
+        }
+        match &mut self.list[i] {
+            ChatItem::Tool { output, .. } => {
+                let cur = output.take().unwrap_or_default();
+                *output = Some(tail(cur + text));
+            }
+            ChatItem::User { text: t, .. }
+            | ChatItem::Assistant { text: t, .. }
+            | ChatItem::Reasoning { text: t, .. }
+            | ChatItem::Notice { text: t, .. } => t.push_str(text),
+        }
+        Some(&self.list[i])
+    }
+}
+
+pub struct ChatLog {
+    buf: ItemBuffer,
+    pub busy: bool,
+    pub approvals: Vec<ChatApproval>,
+    pub ready: bool,
+    session_id: String,
+    sink: Sink,
+}
+
+pub type SharedLog = Arc<Mutex<ChatLog>>;
+
+impl ChatLog {
+    pub fn new(session_id: &str, sink: Sink) -> Self {
+        Self {
+            buf: ItemBuffer::new(),
+            busy: false,
+            approvals: Vec::new(),
+            ready: false,
+            session_id: session_id.into(),
+            sink,
+        }
+    }
+
+    /// A log nobody listens to, for history read on the side.
+    pub fn detached(session_id: &str) -> Self {
+        Self::new(session_id, Arc::new(|_| {}))
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    pub fn items(&self) -> &[ChatItem] {
+        self.buf.items()
+    }
+
+    pub fn state(&self) -> ChatState {
+        ChatState {
+            session_id: self.session_id.clone(),
+            items: self.buf.items().to_vec(),
+            busy: self.busy,
+            approvals: self.approvals.clone(),
+            ready: self.ready,
+        }
+    }
+
+    pub fn reset(&mut self, items: Vec<ChatItem>) {
+        self.buf.clear();
+        for it in items {
+            self.buf.upsert(it);
+        }
+        self.ready = true;
+        (self.sink)(ChatEvent::Reset(self.state()));
+    }
+
+    pub fn notice(&mut self, text: &str, tone: Tone) {
+        let id = format!("notice-{}-{}", now_ms(), self.buf.items().len());
+        self.upsert(ChatItem::Notice {
+            id,
+            text: text.into(),
+            tone,
+        });
+    }
+
+    pub fn set_busy(&mut self, busy: bool) {
+        if busy == self.busy {
+            return;
+        }
+        self.busy = busy;
+        if !busy {
+            self.approvals.clear();
+        }
+        self.status();
+    }
+
+    pub fn ask(&mut self, a: ChatApproval) {
+        self.approvals.retain(|x| x.id != a.id);
+        self.approvals.push(a);
+        self.status();
+    }
+
+    pub fn answered(&mut self, id: &str) {
+        self.approvals.retain(|x| x.id != id);
+        self.status();
+    }
+
+    fn status(&self) {
+        (self.sink)(ChatEvent::Status {
+            session_id: self.session_id.clone(),
+            busy: self.busy,
+            approvals: self.approvals.clone(),
+        });
+    }
+
+    /// Plain text of the conversation, for settle notes and search.
+    pub fn text(&self) -> String {
+        self.buf
+            .items()
+            .iter()
+            .map(|it| match it {
+                ChatItem::User { text, images, .. } => {
+                    let n = images.as_ref().map_or(0, |i| i.len());
+                    let imgs = if n > 0 {
+                        format!("[{n} image{}]", if n > 1 { "s" } else { "" })
+                    } else {
+                        String::new()
+                    };
+                    let parts: Vec<&str> = [text.as_str(), imgs.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    format!("> {}", parts.join(" "))
+                }
+                ChatItem::Assistant { text, .. } => text.clone(),
+                ChatItem::Tool { name, summary, .. } => format!("[{name}] {summary}"),
+                ChatItem::Notice { text, .. } => format!("({text})"),
+                ChatItem::Reasoning { .. } => String::new(),
+            })
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+impl Items for ChatLog {
+    fn get(&self, id: &str) -> Option<&ChatItem> {
+        self.buf.get(id)
+    }
+
+    fn upsert(&mut self, item: ChatItem) {
+        let id = item.id().to_string();
+        self.buf.upsert(item);
+        if let Some(it) = self.buf.get(&id) {
+            (self.sink)(ChatEvent::Item {
+                session_id: self.session_id.clone(),
+                item: it.clone(),
+            });
+        }
+    }
+
+    fn append(&mut self, id: &str, text: &str) -> Option<&ChatItem> {
+        self.buf.append(id, text)?;
+        (self.sink)(ChatEvent::Delta {
+            session_id: self.session_id.clone(),
+            item_id: id.into(),
+            text: text.into(),
+        });
+        self.buf.get(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use saturn_base::protocol::ToolStatus;
+
+    #[test]
+    fn keeps_the_end_of_long_output() {
+        let mut b = ItemBuffer::new();
+        b.upsert(ChatItem::Tool {
+            id: "t".into(),
+            name: "Shell".into(),
+            summary: "".into(),
+            detail: "".into(),
+            output: Some("x".repeat(OUTPUT_LIMIT)),
+            status: ToolStatus::Running,
+        });
+        b.append("t", "yz");
+        let Some(ChatItem::Tool {
+            output: Some(o), ..
+        }) = b.get("t")
+        else {
+            panic!("no tool")
+        };
+        assert!(o.starts_with('…') && o.ends_with("yz"));
+        assert_eq!(o.chars().count(), OUTPUT_LIMIT + 1);
+        assert!(b.append("missing", "x").is_none());
+    }
+
+    #[test]
+    fn emits_and_writes_text() {
+        let seen: Arc<Mutex<Vec<ChatEvent>>> = Arc::default();
+        let s = seen.clone();
+        let mut log = ChatLog::new("s1", Arc::new(move |e| s.lock().unwrap().push(e)));
+        log.reset(vec![ChatItem::User {
+            id: "u".into(),
+            text: "hi".into(),
+            images: Some(vec!["a.png".into(), "b.png".into()]),
+        }]);
+        log.upsert(ChatItem::Assistant {
+            id: "a".into(),
+            text: "he".into(),
+        });
+        log.append("a", "llo");
+        log.set_busy(true);
+        log.ask(ChatApproval {
+            id: "1".into(),
+            title: "t".into(),
+            detail: "".into(),
+        });
+        log.set_busy(false);
+        assert!(log.approvals.is_empty());
+        assert_eq!(log.text(), "> hi [2 images]\n\nhello");
+        let names: Vec<&str> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.wire().map(|w| w.0))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "chat.reset",
+                "chat.item",
+                "chat.delta",
+                "chat.status",
+                "chat.status",
+                "chat.status"
+            ]
+        );
+    }
+}

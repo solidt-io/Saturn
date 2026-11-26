@@ -13,15 +13,15 @@ import type { ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/
 import { serveMcp } from "../src/mcp.ts";
 import { paths } from "../src/paths.ts";
 import { startDaemon } from "../src/server.ts";
-import type { Daemon } from "../src/server.ts";
 import { readToken } from "../src/token.ts";
+import { spawnDaemon } from "./harness.ts";
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
 const fake = join(import.meta.dirname, "fake-claude.mjs");
 const fakeAcp = join(import.meta.dirname, "fake-acp.mjs");
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-let daemon: Daemon;
+let daemon: { port: number; close(): Promise<void> };
 let client: SaturnClient;
 let project: Project;
 
@@ -41,6 +41,8 @@ function sh(cwd: string, ...args: string[]): void {
 beforeAll(async () => {
   process.env.SATURN_HOME = join(root, "home");
   process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+  // Set before the daemon starts: a saturnd binary only sees the env it was started with.
+  process.env.SATURN_IT_FORGE = "secret";
   const p = paths();
   for (const d of [p.config, p.state, p.data]) mkdirSync(d, { recursive: true });
   writeFileSync(
@@ -58,7 +60,7 @@ beforeAll(async () => {
   sh(repo, "add", "-A");
   sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
 
-  daemon = await startDaemon(p, "127.0.0.1", 0);
+  daemon = process.env.SATURN_DAEMON_BIN ? await spawnDaemon(process.env.SATURN_DAEMON_BIN) : await startDaemon(p, "127.0.0.1", 0);
   client = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(p), false);
   await client.connect();
   project = await client.call("projects.add", { paths: [repo], name: "demo" });
@@ -430,7 +432,6 @@ describe("saturnd", () => {
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    process.env.SATURN_IT_FORGE = "secret";
     appendFileSync(join(paths().config, "config.toml"), `\n[forge.github]\nenabled = false\n\n[forge.home]\nkind = "forgejo"\nurl = "${url}"\ntoken_env = "SATURN_IT_FORGE"\n`);
 
     const bare = join(root, "origin.git");

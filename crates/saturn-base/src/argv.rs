@@ -51,11 +51,18 @@ static VAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{(\w+)\}").unwrap()
 pub type Vars<'a> = HashMap<&'a str, Option<String>>;
 
 pub fn vars<'a>(pairs: &[(&'a str, Option<&str>)]) -> Vars<'a> {
-    pairs.iter().map(|(k, v)| (*k, v.map(|s| s.to_string()))).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (*k, v.map(|s| s.to_string())))
+        .collect()
 }
 
 pub fn fill_template(template: &str, vars: &Vars) -> anyhow::Result<Vec<String>> {
-    let get = |k: &str| vars.get(k).and_then(|v| v.clone()).filter(|v| !v.is_empty());
+    let get = |k: &str| {
+        vars.get(k)
+            .and_then(|v| v.clone())
+            .filter(|v| !v.is_empty())
+    };
     let mut out: Vec<String> = Vec::new();
     for w in split_words(template)? {
         if let Some(m) = WHOLE.captures(&w) {
@@ -70,12 +77,17 @@ pub fn fill_template(template: &str, vars: &Vars) -> anyhow::Result<Vec<String>>
             continue;
         }
         // An empty VAR= would override the agent's own default with "", so drop the assignment instead.
-        if let Some(m) = ASSIGN.captures(&w) {
-            if get(&m[1]).is_none() {
-                continue;
-            }
+        if let Some(m) = ASSIGN.captures(&w)
+            && get(&m[1]).is_none()
+        {
+            continue;
         }
-        out.push(VAR.replace_all(&w, |c: &regex::Captures| vars.get(&c[1]).and_then(|v| v.clone()).unwrap_or_default()).into_owned());
+        out.push(
+            VAR.replace_all(&w, |c: &regex::Captures| {
+                vars.get(&c[1]).and_then(|v| v.clone()).unwrap_or_default()
+            })
+            .into_owned(),
+        );
     }
     Ok(out)
 }
@@ -102,7 +114,10 @@ mod tests {
 
     #[test]
     fn splits_quotes() {
-        assert_eq!(split_words(r#"a "b c" 'd e' f\ g"#).unwrap(), vec!["a", "b c", "d e", "f g"]);
+        assert_eq!(
+            split_words(r#"a "b c" 'd e' f\ g"#).unwrap(),
+            vec!["a", "b c", "d e", "f g"]
+        );
         assert_eq!(split_words(r#"x """#).unwrap(), vec!["x", ""]);
         assert!(split_words("a 'b").is_err());
     }
@@ -110,8 +125,17 @@ mod tests {
     #[test]
     fn fills_and_drops_empty() {
         let v = vars(&[("model", None), ("prompt", Some("hi there"))]);
-        assert_eq!(fill_template("claude --model {model} {prompt}", &v).unwrap(), vec!["claude", "hi there"]);
-        assert_eq!(fill_template("env X={model} agy", &v).unwrap(), vec!["env", "agy"]);
-        assert_eq!(display(&["a b".into(), "c".into(), "it's".into()]), r#"'a b' c 'it'\''s'"#);
+        assert_eq!(
+            fill_template("claude --model {model} {prompt}", &v).unwrap(),
+            vec!["claude", "hi there"]
+        );
+        assert_eq!(
+            fill_template("env X={model} agy", &v).unwrap(),
+            vec!["env", "agy"]
+        );
+        assert_eq!(
+            display(&["a b".into(), "c".into(), "it's".into()]),
+            r#"'a b' c 'it'\''s'"#
+        );
     }
 }

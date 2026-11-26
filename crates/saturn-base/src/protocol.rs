@@ -235,7 +235,11 @@ pub enum ChatItem {
 impl ChatItem {
     pub fn id(&self) -> &str {
         match self {
-            Self::User { id, .. } | Self::Assistant { id, .. } | Self::Reasoning { id, .. } | Self::Tool { id, .. } | Self::Notice { id, .. } => id,
+            Self::User { id, .. }
+            | Self::Assistant { id, .. }
+            | Self::Reasoning { id, .. }
+            | Self::Tool { id, .. }
+            | Self::Notice { id, .. } => id,
         }
     }
 }

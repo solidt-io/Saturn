@@ -1,0 +1,404 @@
+use std::path::Path;
+use std::sync::{LazyLock, Mutex};
+
+use regex::Regex;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use saturn_base::protocol::{
+    Access, ChatDriver, MARK_CLOSE, MARK_OPEN, Project, Session, SessionHit, SessionKind,
+    SessionStatus, SessionView, TestRun, TestStatus,
+};
+
+const SCHEMA: &str = "
+create table if not exists projects (
+  id text primary key,
+  name text not null,
+  repos text not null,
+  wiki text,
+  created_at integer not null
+);
+create table if not exists sessions (
+  id text primary key,
+  project_id text not null,
+  repo text not null,
+  branch text,
+  cwd text not null,
+  kind text not null,
+  agent text,
+  model text,
+  command text not null,
+  title text not null,
+  title_locked integer not null default 0,
+  status text not null,
+  exit_code integer,
+  archived integer not null default 0,
+  created_at integer not null,
+  last_activity integer not null
+);
+create table if not exists test_runs (
+  id text primary key,
+  session_id text not null,
+  name text not null,
+  command text not null,
+  cwd text not null,
+  status text not null,
+  started_at integer not null,
+  ended_at integer,
+  passed integer not null default 0,
+  failed integer not null default 0,
+  skipped integer not null default 0,
+  failures text not null default '[]',
+  output text not null default ''
+);
+create index if not exists test_runs_session on test_runs(session_id, started_at);
+create table if not exists kv (key text primary key, value text not null);
+create virtual table if not exists session_fts using fts5(id unindexed, title, prompt, body, tokenize = 'unicode61 remove_diacritics 2');
+";
+
+const COLUMNS: &[(&str, &str)] = &[
+    ("prompt", "text"),
+    ("settled_at", "integer"),
+    ("summary_path", "text"),
+    ("view", "text not null default 'terminal'"),
+    ("driver", "text"),
+    ("ref", "text"),
+    ("access", "text not null default 'ask'"),
+    ("parent_id", "text"),
+];
+
+static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
+
+pub fn fts_query(text: &str) -> Option<String> {
+    let words: Vec<String> = WORD
+        .find_iter(text)
+        .map(|m| format!("\"{}\"*", m.as_str()))
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+fn to_project(r: &Row) -> rusqlite::Result<Project> {
+    let repos: String = r.get("repos")?;
+    Ok(Project {
+        id: r.get("id")?,
+        name: r.get("name")?,
+        repos: serde_json::from_str(&repos).unwrap_or_default(),
+        wiki: r.get("wiki")?,
+        created_at: r.get("created_at")?,
+    })
+}
+
+fn to_session(r: &Row) -> rusqlite::Result<Session> {
+    let command: String = r.get("command")?;
+    let view: Option<String> = r.get("view")?;
+    let driver: Option<String> = r.get("driver")?;
+    let access: Option<String> = r.get("access")?;
+    Ok(Session {
+        id: r.get("id")?,
+        project_id: r.get("project_id")?,
+        repo: r.get("repo")?,
+        branch: r.get("branch")?,
+        cwd: r.get("cwd")?,
+        kind: SessionKind::parse(&r.get::<_, String>("kind")?),
+        agent: r.get("agent")?,
+        model: r.get("model")?,
+        command: serde_json::from_str(&command).unwrap_or_default(),
+        title: r.get("title")?,
+        title_locked: r.get::<_, i64>("title_locked")? == 1,
+        status: SessionStatus::parse(&r.get::<_, String>("status")?),
+        exit_code: r.get("exit_code")?,
+        archived: r.get::<_, i64>("archived")? == 1,
+        created_at: r.get("created_at")?,
+        last_activity: r.get("last_activity")?,
+        prompt: r.get("prompt")?,
+        settled_at: r.get("settled_at")?,
+        summary_path: r.get("summary_path")?,
+        view: if view.as_deref() == Some("chat") {
+            SessionView::Chat
+        } else {
+            SessionView::Terminal
+        },
+        driver: driver.as_deref().and_then(ChatDriver::parse),
+        ref_: r.get("ref")?,
+        access: Access::parse(access.as_deref().unwrap_or("ask")),
+        parent_id: r.get("parent_id")?,
+    })
+}
+
+fn to_run(r: &Row) -> rusqlite::Result<TestRun> {
+    let failures: String = r.get("failures")?;
+    Ok(TestRun {
+        id: r.get("id")?,
+        session_id: r.get("session_id")?,
+        name: r.get("name")?,
+        command: r.get("command")?,
+        cwd: r.get("cwd")?,
+        status: TestStatus::parse(&r.get::<_, String>("status")?),
+        started_at: r.get("started_at")?,
+        ended_at: r.get("ended_at")?,
+        passed: r.get("passed")?,
+        failed: r.get("failed")?,
+        skipped: r.get("skipped")?,
+        failures: serde_json::from_str(&failures).unwrap_or_default(),
+        output: r.get("output")?,
+    })
+}
+
+pub struct Store {
+    db: Mutex<Connection>,
+}
+
+impl Store {
+    pub fn open(file: &Path) -> anyhow::Result<Self> {
+        let db = Connection::open(file)?;
+        db.execute_batch("pragma journal_mode = wal; pragma busy_timeout = 2000;")?;
+        db.execute_batch(SCHEMA)?;
+        let have: Vec<String> = db
+            .prepare("pragma table_info(sessions)")?
+            .query_map([], |r| r.get::<_, String>("name"))?
+            .collect::<Result<_, _>>()?;
+        for (col, ty) in COLUMNS {
+            if !have.iter().any(|h| h == col) {
+                db.execute_batch(&format!("alter table sessions add column {col} {ty}"))?;
+            }
+        }
+        db.execute_batch(
+            "insert into session_fts (id, title, prompt, body) select id, title, coalesce(prompt, ''), '' from sessions where id not in (select id from session_fts)",
+        )?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn projects(&self) -> Vec<Project> {
+        let db = self.conn();
+        let mut st = db
+            .prepare_cached("select * from projects order by created_at")
+            .expect("projects query");
+        st.query_map([], to_project)
+            .map(|r| r.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn project(&self, id: &str) -> Option<Project> {
+        self.conn()
+            .query_row("select * from projects where id = ?", [id], to_project)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_project(&self, p: &Project) {
+        let repos = serde_json::to_string(&p.repos).unwrap_or_else(|_| "[]".into());
+        let _ = self.conn().execute(
+            "insert into projects (id, name, repos, wiki, created_at) values (?, ?, ?, ?, ?)
+             on conflict(id) do update set name = excluded.name, repos = excluded.repos, wiki = excluded.wiki",
+            params![p.id, p.name, repos, p.wiki, p.created_at],
+        );
+    }
+
+    pub fn remove_project(&self, id: &str) {
+        let _ = self
+            .conn()
+            .execute("delete from projects where id = ?", [id]);
+    }
+
+    fn session_list(&self, sql: &str, args: &[&dyn rusqlite::ToSql]) -> Vec<Session> {
+        let db = self.conn();
+        let Ok(mut st) = db.prepare_cached(sql) else {
+            return vec![];
+        };
+        st.query_map(args, to_session)
+            .map(|r| r.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn sessions(&self, archived: bool) -> Vec<Session> {
+        self.session_list(
+            "select * from sessions where archived = ? order by created_at",
+            &[&(archived as i64)],
+        )
+    }
+
+    pub fn all_sessions(&self) -> Vec<Session> {
+        self.session_list("select * from sessions order by created_at", &[])
+    }
+
+    pub fn session(&self, id: &str) -> Option<Session> {
+        self.conn()
+            .query_row("select * from sessions where id = ?", [id], to_session)
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn save_session(&self, x: &Session) {
+        let command = serde_json::to_string(&x.command).unwrap_or_else(|_| "[]".into());
+        let r = self.conn().execute(
+            "insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
+               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
+               status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
+               last_activity = excluded.last_activity, command = excluded.command,
+               settled_at = excluded.settled_at, summary_path = excluded.summary_path,
+               view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
+               kind = excluded.kind, agent = excluded.agent",
+            params![
+                x.id,
+                x.project_id,
+                x.repo,
+                x.branch,
+                x.cwd,
+                x.kind.as_str(),
+                x.agent,
+                x.model,
+                command,
+                x.title,
+                x.title_locked as i64,
+                x.status.as_str(),
+                x.exit_code,
+                x.archived as i64,
+                x.created_at,
+                x.last_activity,
+                x.prompt,
+                x.settled_at,
+                x.summary_path,
+                x.view.as_str(),
+                x.driver.map(|d| d.as_str()),
+                x.ref_,
+                x.access.as_str(),
+                x.parent_id,
+            ],
+        );
+        if let Err(e) = r {
+            eprintln!("saturnd: saving session {}: {e}", x.id);
+        }
+    }
+
+    pub fn index(&self, x: &Session, body: Option<&str>) {
+        let db = self.conn();
+        let prev: Option<String> = db
+            .query_row("select body from session_fts where id = ?", [&x.id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()
+            .flatten();
+        let _ = db.execute("delete from session_fts where id = ?", [&x.id]);
+        let body = body.map(str::to_string).or(prev).unwrap_or_default();
+        let _ = db.execute(
+            "insert into session_fts (id, title, prompt, body) values (?, ?, ?, ?)",
+            params![x.id, x.title, x.prompt.clone().unwrap_or_default(), body],
+        );
+    }
+
+    pub fn search(&self, query: &str, project_id: Option<&str>, limit: i64) -> Vec<SessionHit> {
+        let db = self.conn();
+        let filter = if project_id.is_some() {
+            "and s.project_id = ?"
+        } else {
+            ""
+        };
+        let Some(q) = fts_query(query) else {
+            let sql = format!(
+                "select s.* from sessions s where 1 = 1 {filter} order by s.last_activity desc limit ?"
+            );
+            let Ok(mut st) = db.prepare(&sql) else {
+                return vec![];
+            };
+            let rows = match project_id {
+                Some(p) => st
+                    .query_map(params![p, limit], to_session)
+                    .map(|r| r.filter_map(Result::ok).collect::<Vec<_>>()),
+                None => st
+                    .query_map(params![limit], to_session)
+                    .map(|r| r.filter_map(Result::ok).collect::<Vec<_>>()),
+            };
+            return rows
+                .unwrap_or_default()
+                .into_iter()
+                .map(|session| SessionHit {
+                    session,
+                    snippet: None,
+                })
+                .collect();
+        };
+        let sql = format!(
+            "select s.*, snippet(session_fts, -1, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 12) as snip
+             from session_fts f join sessions s on s.id = f.id
+             where session_fts match ? {filter}
+             order by bm25(session_fts, 0, 10, 4, 1), s.last_activity desc limit ?"
+        );
+        let Ok(mut st) = db.prepare(&sql) else {
+            return vec![];
+        };
+        let hit = |r: &Row| {
+            Ok(SessionHit {
+                session: to_session(r)?,
+                snippet: r.get("snip")?,
+            })
+        };
+        let rows = match project_id {
+            Some(p) => st
+                .query_map(params![q, p, limit], hit)
+                .map(|r| r.filter_map(Result::ok).collect::<Vec<_>>()),
+            None => st
+                .query_map(params![q, limit], hit)
+                .map(|r| r.filter_map(Result::ok).collect::<Vec<_>>()),
+        };
+        rows.unwrap_or_default()
+    }
+
+    pub fn runs(&self, session_id: &str) -> Vec<TestRun> {
+        let db = self.conn();
+        let Ok(mut st) = db.prepare_cached(
+            "select * from test_runs where session_id = ? order by started_at desc limit 50",
+        ) else {
+            return vec![];
+        };
+        st.query_map([session_id], to_run)
+            .map(|r| r.filter_map(Result::ok).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn save_run(&self, r: &TestRun) {
+        let failures = serde_json::to_string(&r.failures).unwrap_or_else(|_| "[]".into());
+        let _ = self.conn().execute(
+            "insert into test_runs (id, session_id, name, command, cwd, status, started_at, ended_at, passed, failed, skipped, failures, output)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             on conflict(id) do update set status = excluded.status, ended_at = excluded.ended_at, passed = excluded.passed,
+               failed = excluded.failed, skipped = excluded.skipped, failures = excluded.failures, output = excluded.output",
+            params![r.id, r.session_id, r.name, r.command, r.cwd, r.status.as_str(), r.started_at, r.ended_at, r.passed, r.failed, r.skipped, failures, r.output],
+        );
+    }
+
+    pub fn get(&self, key: &str) -> Option<String> {
+        self.conn()
+            .query_row("select value from kv where key = ?", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn entries(&self, prefix: &str) -> Vec<(String, String)> {
+        let db = self.conn();
+        let Ok(mut st) = db.prepare_cached("select key, value from kv where substr(key, 1, ?) = ?")
+        else {
+            return vec![];
+        };
+        st.query_map(params![prefix.chars().count() as i64, prefix], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .map(|r| r.filter_map(Result::ok).collect())
+        .unwrap_or_default()
+    }
+
+    pub fn del(&self, key: &str) {
+        let _ = self.conn().execute("delete from kv where key = ?", [key]);
+    }
+
+    pub fn set(&self, key: &str, value: &str) {
+        let _ = self.conn().execute("insert into kv (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
+    }
+}

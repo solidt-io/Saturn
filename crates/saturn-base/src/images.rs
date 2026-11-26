@@ -12,8 +12,10 @@ use crate::protocol::ImageUpload;
 
 /// Claude's API refuses larger images, and Codex and ACP agents pass them on to similar APIs.
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
-static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$").unwrap());
-static DATA_URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)^data:([^;,]+);base64,(.*)$").unwrap());
+static ID: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$").unwrap());
+static DATA_URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)^data:([^;,]+);base64,(.*)$").unwrap());
 
 fn ext_for(media: &str) -> Option<&'static str> {
     match media {
@@ -36,7 +38,12 @@ fn type_for(ext: &str) -> Option<&'static str> {
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
-    base64::engine::GeneralPurpose::new(&base64::alphabet::STANDARD, base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent).with_decode_allow_trailing_bits(true))
+    base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    )
 }
 
 pub fn decode_b64(s: &str) -> Vec<u8> {
@@ -67,10 +74,20 @@ impl ImageStore {
 
     pub fn put(&self, media_type: &str, bytes: &[u8]) -> anyhow::Result<StoredImage> {
         let Some(ext) = ext_for(media_type) else {
-            anyhow::bail!("{} is not an image Saturn can send; use PNG, JPEG, GIF or WebP", if media_type.is_empty() { "that file" } else { media_type });
+            anyhow::bail!(
+                "{} is not an image Saturn can send; use PNG, JPEG, GIF or WebP",
+                if media_type.is_empty() {
+                    "that file"
+                } else {
+                    media_type
+                }
+            );
         };
         if bytes.len() > MAX_IMAGE_BYTES {
-            anyhow::bail!("the image is {:.1} MB; the limit is 5 MB", bytes.len() as f64 / 1048576.0);
+            anyhow::bail!(
+                "the image is {:.1} MB; the limit is 5 MB",
+                bytes.len() as f64 / 1048576.0
+            );
         }
         let hash = hex(&Sha256::digest(bytes));
         let id = format!("{}.{ext}", &hash[..32]);
@@ -79,7 +96,11 @@ impl ImageStore {
             std::fs::create_dir_all(&self.dir)?;
             std::fs::write(&path, bytes)?;
         }
-        Ok(StoredImage { id, media_type: media_type.into(), path })
+        Ok(StoredImage {
+            id,
+            media_type: media_type.into(),
+            path,
+        })
     }
 
     pub fn upload(&self, u: &ImageUpload) -> anyhow::Result<StoredImage> {
@@ -92,12 +113,21 @@ impl ImageStore {
         }
         let path = self.dir.join(id);
         let ext = id.rsplit('.').next()?;
-        path.exists().then(|| StoredImage { id: id.into(), media_type: type_for(ext).unwrap().into(), path })
+        path.exists().then(|| StoredImage {
+            id: id.into(),
+            media_type: type_for(ext).unwrap().into(),
+            path,
+        })
     }
 
     pub fn read(&self, id: &str) -> anyhow::Result<ImageUpload> {
-        let img = self.get(id).ok_or_else(|| anyhow::anyhow!("that image is gone"))?;
-        Ok(ImageUpload { media_type: img.media_type, data: encode_b64(&std::fs::read(&img.path)?) })
+        let img = self
+            .get(id)
+            .ok_or_else(|| anyhow::anyhow!("that image is gone"))?;
+        Ok(ImageUpload {
+            media_type: img.media_type,
+            data: encode_b64(&std::fs::read(&img.path)?),
+        })
     }
 
     /// An image an agent refers to by path, as Codex does; copied in so the chat keeps it if the file goes away.
@@ -138,10 +168,25 @@ mod tests {
         assert!(ID.is_match(&a.id));
         assert_eq!(s.put("image/png", b"abc").unwrap().id, a.id);
         assert_eq!(s.read(&a.id).unwrap().data, encode_b64(b"abc"));
-        assert!(s.put("text/plain", b"x").unwrap_err().to_string().contains("is not an image"));
+        assert!(
+            s.put("text/plain", b"x")
+                .unwrap_err()
+                .to_string()
+                .contains("is not an image")
+        );
         assert!(s.get("../etc/passwd").is_none());
-        assert_eq!(s.inline("image/png", &format!("data:image/gif;base64,{}", encode_b64(b"g"))).unwrap().ends_with(".gif"), true);
+        assert!(
+            s.inline(
+                "image/png",
+                &format!("data:image/gif;base64,{}", encode_b64(b"g"))
+            )
+            .unwrap()
+            .ends_with(".gif")
+        );
         let big = vec![0u8; MAX_IMAGE_BYTES + 1];
-        assert_eq!(s.put("image/png", &big).unwrap_err().to_string(), "the image is 5.0 MB; the limit is 5 MB");
+        assert_eq!(
+            s.put("image/png", &big).unwrap_err().to_string(),
+            "the image is 5.0 MB; the limit is 5 MB"
+        );
     }
 }

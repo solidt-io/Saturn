@@ -11,7 +11,9 @@ pub fn token_file(p: &Paths) -> PathBuf {
 }
 
 pub fn read_token(p: &Paths) -> Option<String> {
-    std::fs::read_to_string(token_file(p)).ok().map(|s| s.trim().to_string())
+    std::fs::read_to_string(token_file(p))
+        .ok()
+        .map(|s| s.trim().to_string())
 }
 
 pub fn ensure_token(p: &Paths) -> std::io::Result<String> {

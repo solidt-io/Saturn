@@ -50,7 +50,14 @@ pub struct Config {
     pub forge: ForgeConfig,
 }
 
-fn def(name: &str, run: &str, models: &[&str], chat: Option<ChatDriver>, acp: Option<&str>, resume: Option<&str>) -> AgentDef {
+fn def(
+    name: &str,
+    run: &str,
+    models: &[&str],
+    chat: Option<ChatDriver>,
+    acp: Option<&str>,
+    resume: Option<&str>,
+) -> AgentDef {
     AgentDef {
         name: name.into(),
         run: run.into(),
@@ -65,13 +72,39 @@ fn def(name: &str, run: &str, models: &[&str], chat: Option<ChatDriver>, acp: Op
 pub fn default_agents() -> Vec<AgentDef> {
     use ChatDriver::*;
     vec![
-        def("claude", "claude --model {model} {prompt}", &["opus", "sonnet", "fable", "haiku"], Some(Claude), None, None),
-        def("codex", "codex -m {model} {prompt}", &["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"], Some(Codex), None, None),
+        def(
+            "claude",
+            "claude --model {model} {prompt}",
+            &["opus", "sonnet", "fable", "haiku"],
+            Some(Claude),
+            None,
+            None,
+        ),
+        def(
+            "codex",
+            "codex -m {model} {prompt}",
+            &[
+                "gpt-6.2-sol",
+                "gpt-6.2-astra",
+                "gpt-6.1-sol",
+                "gpt-6.1-terra",
+            ],
+            Some(Codex),
+            None,
+            None,
+        ),
         def("pi", "pi --model {model} {prompt}", &[], None, None, None),
         def(
             "antigravity",
             "agy --model {model} -i {prompt}",
-            &["gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "claude-opus-5-5", "claude-sonnet-5-5"],
+            &[
+                "gemini-4-neon",
+                "gemini-4-carbon",
+                "gemini-4-argon",
+                "gemini-3.8-flash",
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+            ],
             Some(Acp),
             Some("agy acp"),
             Some("agy --conversation {ref} --model {model}"),
@@ -80,14 +113,40 @@ pub fn default_agents() -> Vec<AgentDef> {
         def(
             "vibe",
             "env VIBE_ACTIVE_MODEL={model} vibe {prompt}",
-            &["mistral-large-4-0-3", "mistral-medium-3.5", "glm-5-3", "zai-glm-5-3-flash"],
+            &[
+                "mistral-large-4-0-3",
+                "mistral-medium-3.5",
+                "glm-5-3",
+                "zai-glm-5-3-flash",
+            ],
             Some(Acp),
             Some("env VIBE_ACTIVE_MODEL={model} vibe-acp"),
             None,
         ),
-        def("cursor", "cursor-agent --model {model} {prompt}", &[], None, None, None),
-        def("gemini", "gemini -m {model} -i {prompt}", &["gemini-3-pro", "gemini-3-flash"], Some(Acp), Some("gemini --experimental-acp"), None),
-        def("opencode", "opencode --model {model} --prompt {prompt}", &[], Some(Acp), Some("opencode acp"), Some("opencode --session {ref} --model {model}")),
+        def(
+            "cursor",
+            "cursor-agent --model {model} {prompt}",
+            &[],
+            None,
+            None,
+            None,
+        ),
+        def(
+            "gemini",
+            "gemini -m {model} -i {prompt}",
+            &["gemini-3-pro", "gemini-3-flash"],
+            Some(Acp),
+            Some("gemini --experimental-acp"),
+            None,
+        ),
+        def(
+            "opencode",
+            "opencode --model {model} --prompt {prompt}",
+            &[],
+            Some(Acp),
+            Some("opencode acp"),
+            Some("opencode --session {ref} --model {model}"),
+        ),
     ]
 }
 
@@ -100,11 +159,20 @@ pub fn table<'a>(t: &'a Table, k: &str) -> &'a Table {
 }
 
 pub fn str_of(t: &Table, k: &str) -> Option<String> {
-    t.get(k).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(Into::into)
+    t.get(k)
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(Into::into)
 }
 
 fn strings(v: &Value) -> Vec<String> {
-    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(Into::into)).collect()).unwrap_or_default()
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(Into::into))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn config_file(dir: &Path) -> PathBuf {
@@ -136,7 +204,9 @@ pub fn parse_config(raw: &Table) -> Config {
         let Some(t) = v.as_table() else { continue };
         let idx = agents.iter().position(|a| &a.name == name);
         let d = idx.map(|i| agents[i].clone());
-        let Some(run) = str_of(t, "run").or_else(|| d.as_ref().map(|d| d.run.clone())) else { continue };
+        let Some(run) = str_of(t, "run").or_else(|| d.as_ref().map(|d| d.run.clone())) else {
+            continue;
+        };
         let models = match t.get("models") {
             Some(v) if v.is_array() => strings(v),
             _ => d.as_ref().map(|d| d.models.clone()).unwrap_or_default(),
@@ -148,7 +218,10 @@ pub fn parse_config(raw: &Table) -> Config {
         };
         let acp = str_of(t, "acp")
             .or_else(|| d.as_ref().and_then(|d| d.acp.clone()))
-            .or_else(|| (chat == Some(ChatDriver::Acp)).then(|| format!("{} acp", agent_binary(&run).unwrap_or_else(|| name.clone()))));
+            .or_else(|| {
+                (chat == Some(ChatDriver::Acp))
+                    .then(|| format!("{} acp", agent_binary(&run).unwrap_or_else(|| name.clone())))
+            });
         let resume = str_of(t, "resume").or_else(|| d.as_ref().and_then(|d| d.resume.clone()));
         let is_acp = chat == Some(ChatDriver::Acp);
         let a = AgentDef {
@@ -169,11 +242,20 @@ pub fn parse_config(raw: &Table) -> Config {
 
     Config {
         host: str_of(daemon, "host").unwrap_or_else(|| "127.0.0.1".into()),
-        port: daemon.get("port").and_then(Value::as_integer).and_then(|p| u16::try_from(p).ok()).unwrap_or(DEFAULT_PORT),
+        port: daemon
+            .get("port")
+            .and_then(Value::as_integer)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(DEFAULT_PORT),
         machine: str_of(daemon, "name").unwrap_or_else(hostname),
-        shell: str_of(daemon, "shell").or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty())).unwrap_or_else(|| "/bin/sh".into()),
+        shell: str_of(daemon, "shell")
+            .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| "/bin/sh".into()),
         editor: str_of(editor, "command").unwrap_or_else(|| "nvim +{line} {file}".into()),
-        agents: agents.into_iter().filter(|a| !disabled.contains(&a.name)).collect(),
+        agents: agents
+            .into_iter()
+            .filter(|a| !disabled.contains(&a.name))
+            .collect(),
         wiki: WikiConfig {
             path: str_of(wiki, "path").map(|p| expand_home(&p)),
             remote: str_of(sync, "remote"),
@@ -185,17 +267,22 @@ pub fn parse_config(raw: &Table) -> Config {
             },
         },
         settle_run: str_of(settle, "run"),
-        forge: ForgeConfig { clone_dir: expand_home(&str_of(forge, "clone_dir").unwrap_or_else(|| "~/dev".into())), accounts: forge_accounts(forge) },
+        forge: ForgeConfig {
+            clone_dir: expand_home(&str_of(forge, "clone_dir").unwrap_or_else(|| "~/dev".into())),
+            accounts: forge_accounts(forge),
+        },
     }
 }
 
 fn host_of(url: &str) -> String {
     url::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| match u.port() {
-            Some(p) => format!("{h}:{p}"),
-            None => h.to_string(),
-        }))
+        .and_then(|u| {
+            u.host_str().map(|h| match u.port() {
+                Some(p) => format!("{h}:{p}"),
+                None => h.to_string(),
+            })
+        })
         .unwrap_or_else(|| url.into())
 }
 
@@ -204,16 +291,36 @@ fn forge_accounts(forge: &Table) -> Vec<ForgeAccountConfig> {
     let gh = table(forge, "github");
     if gh.get("enabled").and_then(Value::as_bool) != Some(false) {
         let host = str_of(gh, "host").unwrap_or_else(|| "github.com".into());
-        out.push(ForgeAccountConfig { id: "github".into(), kind: ForgeKind::Github, url: format!("https://{host}"), host, token_file: None, token_env: None });
+        out.push(ForgeAccountConfig {
+            id: "github".into(),
+            kind: ForgeKind::Github,
+            url: format!("https://{host}"),
+            host,
+            token_file: None,
+            token_env: None,
+        });
     }
     for (id, v) in forge {
         let Some(t) = v.as_table() else { continue };
         if id == "github" || t.get("enabled").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let kind = if t.get("kind").and_then(Value::as_str) == Some("github") { ForgeKind::Github } else { ForgeKind::Forgejo };
+        let kind = if t.get("kind").and_then(Value::as_str) == Some("github") {
+            ForgeKind::Github
+        } else {
+            ForgeKind::Forgejo
+        };
         let url = str_of(t, "url")
-            .unwrap_or_else(|| if kind == ForgeKind::Github { format!("https://{}", str_of(t, "host").unwrap_or_else(|| "github.com".into())) } else { String::new() })
+            .unwrap_or_else(|| {
+                if kind == ForgeKind::Github {
+                    format!(
+                        "https://{}",
+                        str_of(t, "host").unwrap_or_else(|| "github.com".into())
+                    )
+                } else {
+                    String::new()
+                }
+            })
             .trim_end_matches('/')
             .to_string();
         if url.is_empty() {
@@ -281,7 +388,9 @@ mod tests {
 
     #[test]
     fn agents_merge() {
-        let c = parse("disabled_agents = [\"pi\"]\n[agents.claude]\nchat = false\n[agents.mine]\nrun = \"mine {prompt}\"\nchat = \"acp\"\n");
+        let c = parse(
+            "disabled_agents = [\"pi\"]\n[agents.claude]\nchat = false\n[agents.mine]\nrun = \"mine {prompt}\"\nchat = \"acp\"\n",
+        );
         let claude = c.agents.iter().find(|a| a.name == "claude").unwrap();
         assert_eq!(claude.chat, None);
         assert_eq!(claude.run, "claude --model {model} {prompt}");
@@ -292,10 +401,20 @@ mod tests {
 
     #[test]
     fn forge_accounts_parse() {
-        let c = parse("[forge.github]\nenabled = false\n[forge.heimdall]\nurl = \"https://git.example.com/\"\ntoken_env = \"T\"\n");
+        let c = parse(
+            "[forge.github]\nenabled = false\n[forge.heimdall]\nurl = \"https://git.example.com/\"\ntoken_env = \"T\"\n",
+        );
         assert_eq!(c.forge.accounts.len(), 1);
         let a = &c.forge.accounts[0];
-        assert_eq!((a.id.as_str(), a.kind, a.host.as_str(), a.url.as_str()), ("heimdall", ForgeKind::Forgejo, "git.example.com", "https://git.example.com"));
+        assert_eq!(
+            (a.id.as_str(), a.kind, a.host.as_str(), a.url.as_str()),
+            (
+                "heimdall",
+                ForgeKind::Forgejo,
+                "git.example.com",
+                "https://git.example.com"
+            )
+        );
     }
 
     #[test]
@@ -306,6 +425,9 @@ mod tests {
         })
         .unwrap();
         assert_eq!(c.wiki.path.as_deref(), Some("/tmp/w"));
-        assert_eq!(load_config(d.path()).unwrap().wiki.path.as_deref(), Some("/tmp/w"));
+        assert_eq!(
+            load_config(d.path()).unwrap().wiki.path.as_deref(),
+            Some("/tmp/w")
+        );
     }
 }

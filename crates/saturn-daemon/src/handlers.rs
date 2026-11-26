@@ -1,0 +1,995 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use saturn_base::agents::with_installed;
+use saturn_base::argv::{display, fill_template, quote, vars};
+use saturn_base::config::{sub_table, update_config};
+use saturn_base::git::{branches, current_branch};
+use saturn_base::paths::{basename, dirname, expand_home, home, join};
+use saturn_base::protocol::*;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+use crate::core::{Core, R, StartInput, VERSION};
+use crate::util::{exists, id, locate, now, title_from};
+
+fn p<T: DeserializeOwned>(v: Value) -> R<T> {
+    Ok(serde_json::from_value(v)?)
+}
+
+fn ok<T: serde::Serialize>(v: T) -> R<Value> {
+    Ok(serde_json::to_value(v)?)
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectsAdd {
+    name: Option<String>,
+    paths: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectsUpdate {
+    id: String,
+    name: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    wiki: Option<Option<String>>,
+    paths: Option<Vec<String>>,
+}
+
+fn double_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Ok(Some(Option::deserialize(d)?))
+}
+
+#[derive(Deserialize)]
+struct IdRepo {
+    id: String,
+    repo: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Archived {
+    archived: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionsCreate {
+    project_id: String,
+    repo: Option<String>,
+    branch: Option<String>,
+    kind: SessionKind,
+    command: Option<String>,
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Rename {
+    id: String,
+    title: String,
+}
+
+#[derive(Deserialize)]
+struct Archive {
+    id: String,
+    archived: bool,
+}
+
+#[derive(Deserialize)]
+struct View {
+    id: String,
+    view: SessionView,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Search {
+    query: String,
+    project_id: Option<String>,
+    limit: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settle {
+    id: String,
+    notes: Option<String>,
+    dry_run: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct Size {
+    id: String,
+    cols: f64,
+    rows: f64,
+}
+
+#[derive(Deserialize)]
+struct Input {
+    id: String,
+    data: String,
+}
+
+#[derive(Deserialize)]
+struct ChatSend {
+    id: String,
+    text: String,
+    #[serde(default)]
+    images: Vec<ImageUpload>,
+}
+
+#[derive(Deserialize)]
+struct Approve {
+    id: String,
+    approval: String,
+    decision: ApprovalDecision,
+}
+
+#[derive(Deserialize)]
+struct TasksStart {
+    parent: String,
+    agent: String,
+    prompt: String,
+    model: Option<String>,
+    title: Option<String>,
+    branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TasksGet {
+    id: String,
+    wait: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Parent {
+    parent: String,
+}
+
+#[derive(Deserialize)]
+struct Text {
+    id: String,
+    text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigRepo {
+    project_id: String,
+    repo: Option<String>,
+    branch: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigWrite {
+    project_id: String,
+    repo: Option<String>,
+    content: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Preview {
+    agent: String,
+    model: String,
+    prompt: String,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    access: Option<Access>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ComposeStart {
+    project_id: String,
+    repo: Option<String>,
+    branch: Option<String>,
+    agent: String,
+    model: String,
+    prompt: String,
+    #[serde(default)]
+    attachments: Vec<Attachment>,
+    #[serde(default)]
+    images: Vec<ImageUpload>,
+    view: Option<SessionView>,
+    access: Option<Access>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorOpen {
+    session_id: String,
+    file: String,
+    line: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionName {
+    session_id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionOnly {
+    session_id: String,
+}
+
+#[derive(Deserialize)]
+struct Refresh {
+    refresh: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct KeysSet {
+    #[serde(default)]
+    bindings: Value,
+    #[serde(default)]
+    custom: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiSetup {
+    path: String,
+    #[serde(default, deserialize_with = "double_option")]
+    remote: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    sync_at: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    maintainer_run: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    maintainer_at: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServicesAction {
+    session_id: String,
+    action: ServiceAction,
+    service: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServicesLogs {
+    session_id: String,
+    service: String,
+    since: Option<String>,
+    tail: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ServicesShell {
+    session_id: String,
+    service: String,
+}
+
+#[derive(Deserialize)]
+struct ForgeOpen {
+    forge: String,
+    repo: String,
+    number: u64,
+    mode: String,
+}
+
+#[derive(Deserialize)]
+struct ForgeRef {
+    forge: String,
+    repo: String,
+    number: u64,
+}
+
+#[derive(Deserialize)]
+struct ForgeClone {
+    forge: String,
+    repo: String,
+    dir: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProjectsClone {
+    url: String,
+    dir: Option<String>,
+}
+
+fn set_or_remove(t: &mut toml::Table, key: &str, v: Option<String>) {
+    match v.filter(|s| !s.is_empty()) {
+        Some(s) => {
+            t.insert(key.into(), toml::Value::String(s));
+        }
+        None => {
+            t.remove(key);
+        }
+    }
+}
+
+impl Core {
+    pub async fn handle(self: Arc<Self>, method: &str, params: Value) -> R<Value> {
+        let c = &*self;
+        match method {
+            "hello" => {
+                let cfg = c.config();
+                ok(Hello {
+                    protocol: PROTOCOL_VERSION,
+                    version: VERSION.into(),
+                    machine: cfg.machine,
+                    home: home().to_string_lossy().into_owned(),
+                    editor: cfg.editor,
+                })
+            }
+
+            "projects.list" => ok(c.store.projects()),
+            "projects.add" => {
+                let a: ProjectsAdd = p(params)?;
+                if a.paths.is_empty() {
+                    anyhow::bail!("a project needs at least one folder");
+                }
+                let mut repos = Vec::new();
+                for raw in &a.paths {
+                    let path = expand_home(raw);
+                    if !exists(&path) {
+                        anyhow::bail!("{path} does not exist");
+                    }
+                    repos.push(Repo {
+                        name: basename(&path),
+                        path,
+                    });
+                }
+                let name = a
+                    .name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| repos[0].name.clone());
+                let pr = Project {
+                    id: id(),
+                    name,
+                    repos,
+                    wiki: None,
+                    created_at: now(),
+                };
+                c.store.save_project(&pr);
+                c.emit("project.changed", &pr);
+                if c.m().forge.fetched_at.is_some() {
+                    c.relink_forge();
+                }
+                ok(pr)
+            }
+            "projects.update" => {
+                let a: ProjectsUpdate = p(params)?;
+                let mut pr = c.project(&a.id)?;
+                if let Some(n) = a.name {
+                    let t = n.trim();
+                    if !t.is_empty() {
+                        pr.name = t.into();
+                    }
+                }
+                if let Some(w) = a.wiki {
+                    pr.wiki = w.filter(|w| !w.is_empty()).map(|w| expand_home(&w));
+                }
+                if let Some(paths) = a.paths {
+                    pr.repos = paths
+                        .iter()
+                        .map(|raw| Repo {
+                            name: basename(&expand_home(raw)),
+                            path: expand_home(raw),
+                        })
+                        .collect();
+                }
+                c.store.save_project(&pr);
+                c.emit("project.changed", &pr);
+                ok(pr)
+            }
+            "projects.remove" => {
+                let a: Id = p(params)?;
+                for s in c
+                    .store
+                    .all_sessions()
+                    .into_iter()
+                    .filter(|x| x.project_id == a.id)
+                {
+                    c.pty.kill(&s.id);
+                    c.chat.forget(&s.id);
+                    c.store.save_session(&Session {
+                        archived: true,
+                        ..s
+                    });
+                }
+                c.store.remove_project(&a.id);
+                c.emit("project.removed", &json!({ "id": a.id }));
+                Ok(Value::Null)
+            }
+            "projects.branches" => {
+                let a: IdRepo = p(params)?;
+                let r = c.repo_path(&c.project(&a.id)?, a.repo.as_deref())?;
+                ok(json!({ "current": current_branch(&r.path), "branches": branches(&r.path) }))
+            }
+            "projects.clone" => {
+                let a: ProjectsClone = p(params)?;
+                ok(c.project_clone(&a.url, a.dir.as_deref()).await?)
+            }
+
+            "sessions.list" => {
+                let a: Archived = p(params)?;
+                ok(c.store.sessions(a.archived.unwrap_or(false)))
+            }
+            "sessions.create" => {
+                let a: SessionsCreate = p(params)?;
+                let project = c.project(&a.project_id)?;
+                if a.kind == SessionKind::Agent {
+                    anyhow::bail!("use compose.start for agent sessions");
+                }
+                let inner = a
+                    .command
+                    .as_ref()
+                    .map(|cmd| vec![c.config().shell, "-lc".into(), cmd.clone()]);
+                let title = a.title.unwrap_or_else(|| {
+                    a.command
+                        .as_deref()
+                        .map(|x| title_from(x, 60))
+                        .unwrap_or_else(|| "shell".into())
+                });
+                ok(c.start(
+                    &project,
+                    StartInput {
+                        repo: a.repo,
+                        branch: a.branch,
+                        kind: Some(a.kind),
+                        inner,
+                        title,
+                        ..Default::default()
+                    },
+                )?)
+            }
+            "sessions.rename" => {
+                let a: Rename = p(params)?;
+                let t = a.title.trim().to_string();
+                let old = c.session(&a.id)?.title;
+                ok(c.patch(&a.id, |s| {
+                    s.title_locked = !t.is_empty();
+                    s.title = if t.is_empty() { old } else { t };
+                }))
+            }
+            "sessions.archive" => {
+                let a: Archive = p(params)?;
+                if a.archived {
+                    c.pty.kill(&a.id);
+                    c.chat.forget(&a.id);
+                    c.archive_tasks(&a.id);
+                }
+                ok(c.patch(&a.id, |s| s.archived = a.archived))
+            }
+            "sessions.kill" => {
+                let a: Id = p(params)?;
+                c.pty.kill(&a.id);
+                let me = self.clone();
+                tokio::spawn(async move { me.chat.stop(&a.id).await });
+                Ok(Value::Null)
+            }
+            "sessions.restart" => {
+                let a: Id = p(params)?;
+                let s = c.session(&a.id)?;
+                if s.view == SessionView::Chat {
+                    return ok(c.patch(&a.id, |x| x.archived = false));
+                }
+                if c.pty.has(&a.id) {
+                    anyhow::bail!("session is still running");
+                }
+                if !exists(&s.cwd) {
+                    anyhow::bail!("{} no longer exists", s.cwd);
+                }
+                c.spawn(&s, &BTreeMap::new())?;
+                ok(c.patch(&a.id, |x| {
+                    x.status = SessionStatus::Running;
+                    x.exit_code = None;
+                    x.last_activity = now();
+                    x.archived = false;
+                }))
+            }
+            "sessions.view" => {
+                let a: View = p(params)?;
+                ok(c.switch_view(&a.id, a.view).await?)
+            }
+            "sessions.search" => {
+                let a: Search = p(params)?;
+                let limit = a.limit.unwrap_or(100.0).clamp(1.0, 500.0) as i64;
+                ok(c.store.search(&a.query, a.project_id.as_deref(), limit))
+            }
+            "sessions.settle" => {
+                let a: Settle = p(params)?;
+                ok(c.settle(
+                    &a.id,
+                    a.notes.as_deref().unwrap_or(""),
+                    a.dry_run.unwrap_or(false),
+                )?)
+            }
+
+            "pty.attach" => {
+                let a: Size = p(params)?;
+                c.session(&a.id)?;
+                c.pty.resize(&a.id, a.cols, a.rows);
+                ok(json!({ "scrollback": c.pty.scrollback(&a.id) }))
+            }
+            "pty.detach" => Ok(Value::Null),
+            "pty.input" => {
+                let a: Input = p(params)?;
+                c.pty.write(&a.id, &a.data);
+                Ok(Value::Null)
+            }
+            "pty.resize" => {
+                let a: Size = p(params)?;
+                c.pty.resize(&a.id, a.cols, a.rows);
+                Ok(Value::Null)
+            }
+
+            "chat.get" => {
+                let a: Id = p(params)?;
+                ok(c.chat.state(&c.session(&a.id)?))
+            }
+            "chat.send" => {
+                let a: ChatSend = p(params)?;
+                if a.text.trim().is_empty() && a.images.is_empty() {
+                    anyhow::bail!("write a message first");
+                }
+                let s = c.session(&a.id)?;
+                if s.view != SessionView::Chat {
+                    anyhow::bail!("this session is shown as a terminal");
+                }
+                let prompt = saturn_chat::driver::Prompt {
+                    text: a.text.trim().to_string(),
+                    images: c.upload(&a.images)?,
+                };
+                if s.archived {
+                    c.patch(&a.id, |x| x.archived = false);
+                }
+                c.send_chat(&s, prompt)?;
+                Ok(Value::Null)
+            }
+            "images.get" => {
+                let a: Id = p(params)?;
+                ok(c.images.read(&a.id)?)
+            }
+            "chat.approve" => {
+                let a: Approve = p(params)?;
+                c.chat.approve(&a.id, &a.approval, a.decision);
+                Ok(Value::Null)
+            }
+            "chat.interrupt" => {
+                let a: Id = p(params)?;
+                c.chat.interrupt(&a.id);
+                Ok(Value::Null)
+            }
+
+            "tasks.start" => {
+                let a: TasksStart = p(params)?;
+                let parent = c.session(&a.parent)?;
+                if a.prompt.trim().is_empty() {
+                    anyhow::bail!("the task needs a prompt");
+                }
+                let agents: Vec<AgentDef> = c
+                    .config()
+                    .agents
+                    .into_iter()
+                    .filter(|x| x.chat.is_some())
+                    .collect();
+                if !agents.iter().any(|x| x.name == a.agent) {
+                    let names: Vec<&str> = agents.iter().map(|x| x.name.as_str()).collect();
+                    anyhow::bail!(
+                        "{} cannot run as a task; these can: {}",
+                        a.agent,
+                        names.join(", ")
+                    );
+                }
+                let mut depth = 0;
+                let mut up = parent.parent_id.clone();
+                while let Some(u) = up {
+                    depth += 1;
+                    up = c.store.session(&u).and_then(|s| s.parent_id);
+                }
+                if depth >= 2 {
+                    anyhow::bail!("a task cannot start tasks more than two levels down");
+                }
+                let prompt = a.prompt.trim().to_string();
+                let (branch, cwd) = match a.branch.filter(|b| !b.is_empty()) {
+                    Some(b) => (Some(b), None),
+                    None => (None, Some(parent.cwd.clone())),
+                };
+                let s = c.start_chat(
+                    &c.project(&parent.project_id)?,
+                    StartInput {
+                        repo: Some(parent.repo.clone()),
+                        branch,
+                        cwd,
+                        kind: Some(SessionKind::Agent),
+                        title: a
+                            .title
+                            .map(|t| t.trim().to_string())
+                            .filter(|t| !t.is_empty())
+                            .unwrap_or_else(|| title_from(&a.prompt, 60)),
+                        agent: Some(a.agent),
+                        model: a.model.filter(|m| !m.is_empty()),
+                        prompt: Some(prompt.clone()),
+                        access: Some(parent.access),
+                        parent_id: Some(parent.id.clone()),
+                        ..Default::default()
+                    },
+                    saturn_chat::driver::Prompt {
+                        text: prompt,
+                        images: vec![],
+                    },
+                )?;
+                ok(c.task(&s))
+            }
+            "tasks.get" => {
+                let a: TasksGet = p(params)?;
+                match a.wait.filter(|w| *w > 0.0) {
+                    Some(w) => ok(c.wait_task(&a.id, w.min(3600.0)).await?),
+                    None => ok(c.task(&c.session(&a.id)?)),
+                }
+            }
+            "tasks.list" => {
+                let a: Parent = p(params)?;
+                let mut list: Vec<Session> = c
+                    .store
+                    .all_sessions()
+                    .into_iter()
+                    .filter(|s| s.parent_id.as_deref() == Some(a.parent.as_str()))
+                    .collect();
+                list.sort_by_key(|s| s.created_at);
+                ok(list.iter().map(|s| c.task(s)).collect::<Vec<_>>())
+            }
+            "tasks.send" => {
+                let a: Text = p(params)?;
+                let s = c.session(&a.id)?;
+                if s.parent_id.is_none() {
+                    anyhow::bail!("that session is not a task");
+                }
+                if s.archived {
+                    anyhow::bail!("that task was archived");
+                }
+                c.m().stopped.remove(&s.id);
+                c.send_chat(
+                    &s,
+                    saturn_chat::driver::Prompt {
+                        text: a.text,
+                        images: vec![],
+                    },
+                )?;
+                ok(c.task(&s))
+            }
+            "tasks.stop" => {
+                let a: Id = p(params)?;
+                c.m().stopped.insert(a.id.clone());
+                c.chat.interrupt(&a.id);
+                let me = self.clone();
+                let sid = a.id.clone();
+                tokio::spawn(async move { me.chat.stop(&sid).await });
+                ok(c.task(&c.session(&a.id)?))
+            }
+
+            "config.repo" => {
+                let a: ConfigRepo = p(params)?;
+                let pr = c.project(&a.project_id)?;
+                let mut path = c.repo_path(&pr, a.repo.as_deref())?.path;
+                if let Some(b) = a.branch.filter(|b| !b.is_empty()) {
+                    let found = c.store.sessions(false).into_iter().find(|x| {
+                        x.project_id == a.project_id
+                            && x.branch.as_deref() == Some(b.as_str())
+                            && a.repo
+                                .as_deref()
+                                .is_none_or(|r| r.is_empty() || x.repo == r)
+                    });
+                    if let Some(s) = found {
+                        path = s.cwd;
+                    }
+                }
+                ok(saturn_repo::repo_config::load_repo_config(&path))
+            }
+            "config.suggest" => {
+                let a: ConfigRepo = p(params)?;
+                let r = c.repo_path(&c.project(&a.project_id)?, a.repo.as_deref())?;
+                let file = join(&r.path, "saturn.toml");
+                let content = if exists(&file) {
+                    std::fs::read_to_string(&file)?
+                } else {
+                    saturn_repo::repo_config::suggest_repo_config(&r.path)
+                };
+                ok(json!({ "path": file, "content": content }))
+            }
+            "config.write" => {
+                let a: ConfigWrite = p(params)?;
+                let r = c.repo_path(&c.project(&a.project_id)?, a.repo.as_deref())?;
+                let body = if a.content.ends_with('\n') {
+                    a.content
+                } else {
+                    a.content + "\n"
+                };
+                std::fs::write(join(&r.path, "saturn.toml"), body)?;
+                ok(saturn_repo::repo_config::load_repo_config(&r.path))
+            }
+
+            "agents.list" => ok(with_installed(&c.config().agents, None)),
+            "compose.preview" => {
+                let a: Preview = p(params)?;
+                let chat = c
+                    .config()
+                    .agents
+                    .into_iter()
+                    .find(|x| x.name == a.agent)
+                    .and_then(|x| x.chat);
+                let prompt = if a.prompt.is_empty() {
+                    "…"
+                } else {
+                    a.prompt.as_str()
+                };
+                let ref_ = (chat == Some(ChatDriver::Claude)).then_some("<id>");
+                let argv = c.agent_argv(
+                    &a.agent,
+                    &a.model,
+                    prompt,
+                    &a.attachments,
+                    ref_,
+                    a.access.unwrap_or(DEFAULT_ACCESS),
+                )?;
+                let shown = display(&argv);
+                ok(json!({ "argv": argv, "display": shown }))
+            }
+            "compose.start" => {
+                let a: ComposeStart = p(params)?;
+                if a.prompt.trim().is_empty() && a.images.is_empty() {
+                    anyhow::bail!("write a prompt first");
+                }
+                let def = c
+                    .config()
+                    .agents
+                    .into_iter()
+                    .find(|x| x.name == a.agent)
+                    .ok_or_else(|| anyhow::anyhow!("unknown agent {}", a.agent))?;
+                let project = c.project(&a.project_id)?;
+                let access = a.access.unwrap_or(DEFAULT_ACCESS);
+                let base = StartInput {
+                    repo: a.repo.clone(),
+                    branch: a.branch.clone(),
+                    kind: Some(SessionKind::Agent),
+                    title: if a.prompt.trim().is_empty() {
+                        "image".into()
+                    } else {
+                        title_from(&a.prompt, 60)
+                    },
+                    agent: Some(a.agent.clone()),
+                    model: Some(a.model.clone()),
+                    prompt: Some(a.prompt.trim().to_string()),
+                    access: Some(access),
+                    ..Default::default()
+                };
+                let view = a.view.unwrap_or(if def.chat.is_some() {
+                    SessionView::Chat
+                } else {
+                    SessionView::Terminal
+                });
+                if view == SessionView::Chat {
+                    if def.chat.is_none() {
+                        anyhow::bail!("{} has no chat view yet; start it in a terminal", a.agent);
+                    }
+                    let stored = c.upload(&a.images)?;
+                    let text = if a.prompt.trim().is_empty() {
+                        String::new()
+                    } else {
+                        Core::full_prompt(&a.prompt, &a.attachments)
+                    };
+                    return ok(c.start_chat(
+                        &project,
+                        base,
+                        saturn_chat::driver::Prompt {
+                            text,
+                            images: stored,
+                        },
+                    )?);
+                }
+                if !a.images.is_empty() {
+                    anyhow::bail!(
+                        "images only go with the chat view; a CLI in a terminal takes its prompt as text"
+                    );
+                }
+                let ref_ = (def.chat == Some(ChatDriver::Claude))
+                    .then(|| uuid::Uuid::new_v4().to_string());
+                let inner = c.agent_argv(
+                    &a.agent,
+                    &a.model,
+                    &a.prompt,
+                    &a.attachments,
+                    ref_.as_deref(),
+                    access,
+                )?;
+                ok(c.start(
+                    &project,
+                    StartInput {
+                        inner: Some(inner),
+                        ref_,
+                        ..base
+                    },
+                )?)
+            }
+
+            "editor.open" => {
+                let a: EditorOpen = p(params)?;
+                let s = c.session(&a.session_id)?;
+                let abs = locate(a.file.strip_prefix("file://").unwrap_or(&a.file), &s.cwd);
+                let line = a.line.map(|l| (l as i64).to_string());
+                let inner = fill_template(
+                    &c.config().editor,
+                    &vars(&[
+                        ("file", Some(&abs)),
+                        ("line", Some(line.as_deref().unwrap_or("1"))),
+                    ]),
+                )?;
+                let title = format!(
+                    "{}{}",
+                    basename(&abs),
+                    line.as_ref().map(|l| format!(":{l}")).unwrap_or_default()
+                );
+                let cwd = if exists(&s.cwd) {
+                    s.cwd.clone()
+                } else {
+                    dirname(&abs)
+                };
+                ok(c.start(
+                    &c.project(&s.project_id)?,
+                    StartInput {
+                        repo: Some(s.repo),
+                        kind: Some(SessionKind::Editor),
+                        inner: Some(inner),
+                        title,
+                        cwd: Some(cwd),
+                        ..Default::default()
+                    },
+                )?)
+            }
+
+            "tests.list" => {
+                let a: SessionOnly = p(params)?;
+                ok(c.store.runs(&a.session_id))
+            }
+            "tests.run" => {
+                let a: SessionName = p(params)?;
+                ok(c.run_tests(&a.session_id, &a.name)?)
+            }
+            "commands.run" => {
+                let a: SessionName = p(params)?;
+                let s = c.session(&a.session_id)?;
+                let cmd = saturn_repo::repo_config::load_repo_config(&s.cwd)
+                    .commands
+                    .into_iter()
+                    .find(|x| x.name == a.name)
+                    .ok_or_else(|| anyhow::anyhow!("no command called {}", a.name))?;
+                let line = match &cmd.dir {
+                    Some(d) => format!("cd {} && {}", quote(d), cmd.run),
+                    None => cmd.run.clone(),
+                };
+                ok(c.start(
+                    &c.project(&s.project_id)?,
+                    StartInput {
+                        repo: Some(s.repo),
+                        kind: Some(SessionKind::Command),
+                        inner: Some(vec![c.config().shell, "-lc".into(), line]),
+                        title: a.name,
+                        cwd: Some(s.cwd),
+                        ..Default::default()
+                    },
+                )?)
+            }
+
+            "usage.get" => {
+                let a: Refresh = p(params)?;
+                ok(c.usage(a.refresh.unwrap_or(false)).await)
+            }
+            "keys.get" => ok(saturn_tools::keys::load_keys(&c.paths.config)),
+            "keys.set" => {
+                let a: KeysSet = p(params)?;
+                let k = saturn_tools::keys::save_keys(&c.paths.config, &a.bindings, &a.custom)?;
+                c.emit("keys.changed", &k);
+                ok(k)
+            }
+
+            "wiki.status" => ok(c.wiki_status()),
+            "wiki.setup" => {
+                let a: WikiSetup = p(params)?;
+                let abs = expand_home(&a.path);
+                saturn_tools::wiki::init_wiki(&abs, a.remote.flatten().as_deref())?;
+                update_config(&c.paths.config, |raw| {
+                    let h = home().to_string_lossy().into_owned();
+                    let shown = match abs.strip_prefix(&format!("{h}/")) {
+                        Some(rest) => format!("~/{rest}"),
+                        None => abs.clone(),
+                    };
+                    sub_table(raw, &["wiki"]).insert("path".into(), toml::Value::String(shown));
+                    if let Some(at) = a.sync_at {
+                        set_or_remove(sub_table(raw, &["wiki", "sync"]), "at", at);
+                    }
+                    if a.maintainer_run.is_some() || a.maintainer_at.is_some() {
+                        let m = sub_table(raw, &["wiki", "maintainer"]);
+                        if let Some(run) = a.maintainer_run {
+                            set_or_remove(m, "run", run);
+                        }
+                        if let Some(at) = a.maintainer_at {
+                            set_or_remove(m, "at", at);
+                        }
+                    }
+                })?;
+                c.ensure_wiki_project(&abs);
+                let st = c.wiki_status();
+                c.emit("wiki.changed", &st);
+                ok(st)
+            }
+            "wiki.sync" => {
+                let Some(path) = c.config().wiki.path else {
+                    anyhow::bail!("set up the wiki first")
+                };
+                let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M");
+                c.run_sync(&path, &format!("wiki: sync {at}"));
+                ok(c.wiki_status())
+            }
+            "wiki.maintain" => ok(c.maintain()?),
+
+            "services.get" => {
+                let a: SessionOnly = p(params)?;
+                ok(c.services_get(&a.session_id).await?)
+            }
+            "services.action" => {
+                let a: ServicesAction = p(params)?;
+                ok(
+                    c.services_action(&a.session_id, a.action, a.service.as_deref())
+                        .await?,
+                )
+            }
+            "services.logs" => {
+                let a: ServicesLogs = p(params)?;
+                let lines = c
+                    .services_logs(
+                        &a.session_id,
+                        &a.service,
+                        a.since.as_deref(),
+                        a.tail.unwrap_or(500.0) as i64,
+                    )
+                    .await?;
+                ok(json!({ "lines": lines }))
+            }
+            "services.shell" => {
+                let a: ServicesShell = p(params)?;
+                ok(c.services_shell(&a.session_id, &a.service)?)
+            }
+
+            "forge.get" => {
+                let a: Refresh = p(params)?;
+                ok(c.forge_get(a.refresh.unwrap_or(false)))
+            }
+            "forge.open" => {
+                let a: ForgeOpen = p(params)?;
+                ok(c.forge_open(&a.forge, &a.repo, a.number, &a.mode).await?)
+            }
+            "forge.approve" => {
+                let a: ForgeRef = p(params)?;
+                c.forge_approve(&a.forge, &a.repo, a.number).await?;
+                Ok(Value::Null)
+            }
+            "forge.clone" => {
+                let a: ForgeClone = p(params)?;
+                ok(c.forge_clone(&a.forge, &a.repo, a.dir.as_deref()).await?)
+            }
+
+            _ => anyhow::bail!("unknown method {method}"),
+        }
+    }
+}

@@ -639,7 +639,10 @@ async fn forgejo(
         .filter(|(r, _)| !r.name.is_empty())
         .collect();
     // Owned items, not references: a closure over borrowed items makes the future fail the Send check in tokio::spawn.
-    let wanted: Vec<(String, Option<String>)> = repos.iter().map(|(r, b)| (r.name.clone(), b.clone())).collect();
+    let wanted: Vec<(String, Option<String>)> = repos
+        .iter()
+        .map(|(r, b)| (r.name.clone(), b.clone()))
+        .collect();
     let api = &api;
     let cis: Vec<Option<CiState>> = stream::iter(wanted)
         .map(|(name, branch)| async move {
@@ -671,25 +674,30 @@ async fn forgejo(
         )
         .filter(|x| !x.repo.is_empty() && x.number != 0)
         .collect();
-    let details: Vec<Option<(Value, Option<CiState>)>> = stream::iter(prs.iter().take(40).map(|it| (it.repo.clone(), it.number, it.ci)).collect::<Vec<_>>())
-        .map(|(repo, number, ci0)| async move {
-            let pr = api
-                .get::<Value>(&format!("/repos/{repo}/pulls/{number}"))
-                .await
-                .ok()?;
-            let ci = match pr["head"]["sha"].as_str() {
-                Some(sha) => status_ci(
-                    &api.get::<Value>(&format!("/repos/{repo}/commits/{sha}/status"))
-                        .await
-                        .unwrap_or(Value::Null),
-                ),
-                None => ci0,
-            };
-            Some((pr, ci))
-        })
-        .buffered(6)
-        .collect()
-        .await;
+    let details: Vec<Option<(Value, Option<CiState>)>> = stream::iter(
+        prs.iter()
+            .take(40)
+            .map(|it| (it.repo.clone(), it.number, it.ci))
+            .collect::<Vec<_>>(),
+    )
+    .map(|(repo, number, ci0)| async move {
+        let pr = api
+            .get::<Value>(&format!("/repos/{repo}/pulls/{number}"))
+            .await
+            .ok()?;
+        let ci = match pr["head"]["sha"].as_str() {
+            Some(sha) => status_ci(
+                &api.get::<Value>(&format!("/repos/{repo}/commits/{sha}/status"))
+                    .await
+                    .unwrap_or(Value::Null),
+            ),
+            None => ci0,
+        };
+        Some((pr, ci))
+    })
+    .buffered(6)
+    .collect()
+    .await;
     for (it, d) in prs.iter_mut().zip(details) {
         let Some((pr, ci)) = d else { continue };
         let head = &pr["head"];

@@ -1,0 +1,364 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
+
+use saturn_base::argv::{fill_template, vars};
+use saturn_base::images::ImageStore;
+use saturn_base::protocol::{ApprovalDecision, ChatDriver, ChatState, Session, Tone};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+
+use crate::acp::AcpDriver;
+use crate::claude::{
+    ClaudeDriver, claude_history, claude_resume_argv, claude_transcript, projects_dir,
+};
+use crate::codex::{CodexDriver, codex_history, codex_resume_argv};
+use crate::detect::{codex_home, codex_rollout};
+use crate::driver::{AgentOpts, Driver, DriverHooks, Prompt};
+use crate::log::{ChatEvent, ChatLog, SharedLog, Sink};
+
+const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
+
+pub type Emit = Arc<dyn Fn(ChatEvent) + Send + Sync>;
+pub type OptsFn = Arc<dyn Fn(&Session) -> AgentOpts + Send + Sync>;
+
+/// What the hub needs from the daemon.
+#[derive(Clone)]
+pub struct HubHost {
+    /// Every event, in order, from a task of its own; it may call back into the hub.
+    pub emit: Emit,
+    /// How to start the agent for a session: binary, env and so on. Called with the hub locked, so it must not call the hub.
+    pub opts: OptsFn,
+    pub images: ImageStore,
+}
+
+/// The CLI command that opens a session's conversation; ACP agents need a resume template from their config.
+pub fn resume_argv(s: &Session, bin: &str, template: Option<&str>) -> anyhow::Result<Vec<String>> {
+    let Some(r) = s.ref_.as_deref() else {
+        anyhow::bail!("this session has no agent session to resume yet")
+    };
+    match s.driver {
+        Some(ChatDriver::Claude) => {
+            return Ok(claude_resume_argv(bin, r, s.model.as_deref(), s.access));
+        }
+        Some(ChatDriver::Codex) => {
+            return Ok(codex_resume_argv(bin, r, s.model.as_deref(), s.access));
+        }
+        Some(ChatDriver::Acp) => {
+            if let Some(t) = template.filter(|t| !t.is_empty()) {
+                return fill_template(t, &vars(&[("ref", Some(r)), ("model", s.model.as_deref())]));
+            }
+        }
+        None => {}
+    }
+    anyhow::bail!(
+        "{} has no command to open its conversation in a terminal; set resume for it in config.toml",
+        s.agent.as_deref().unwrap_or("this agent")
+    )
+}
+
+struct Running {
+    serial: u64,
+    driver: Arc<dyn Driver>,
+}
+
+#[derive(Default)]
+struct State {
+    logs: HashMap<String, SharedLog>,
+    drivers: HashMap<String, Running>,
+    used: HashMap<String, Instant>,
+    serial: u64,
+}
+
+struct Inner {
+    host: HubHost,
+    tx: mpsc::UnboundedSender<ChatEvent>,
+    state: Mutex<State>,
+    reaper: Mutex<Option<JoinHandle<()>>>,
+}
+
+/// Keeps one chat log per session and starts the agent's process only while it is needed.
+#[derive(Clone)]
+pub struct ChatHub {
+    inner: Arc<Inner>,
+}
+
+impl ChatHub {
+    /// Needs a tokio runtime: events go out from a task, and idle agents are stopped from another.
+    pub fn new(host: HubHost) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<ChatEvent>();
+        let emit = host.emit.clone();
+        tokio::spawn(async move {
+            while let Some(e) = rx.recv().await {
+                emit(e);
+            }
+        });
+        let inner = Arc::new(Inner {
+            host,
+            tx,
+            state: Mutex::new(State::default()),
+            reaper: Mutex::new(None),
+        });
+        let weak: Weak<Inner> = Arc::downgrade(&inner);
+        let reaper = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(60));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let Some(inner) = weak.upgrade() else { return };
+                ChatHub { inner }.reap();
+            }
+        });
+        if let Ok(mut r) = inner.reaper.lock() {
+            *r = Some(reaper);
+        }
+        Self { inner }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn log_in(&self, st: &mut State, sid: &str) -> SharedLog {
+        st.logs
+            .entry(sid.to_string())
+            .or_insert_with(|| {
+                let tx = self.inner.tx.clone();
+                let sink: Sink = Arc::new(move |e| {
+                    let _ = tx.send(e);
+                });
+                Arc::new(Mutex::new(ChatLog::new(sid, sink)))
+            })
+            .clone()
+    }
+
+    fn start_in(&self, st: &mut State, s: &Session) -> anyhow::Result<Arc<dyn Driver>> {
+        if let Some(cur) = st.drivers.get(&s.id).filter(|r| r.driver.alive()) {
+            return Ok(cur.driver.clone());
+        }
+        let Some(kind) = s.driver else {
+            anyhow::bail!("this agent has no chat view")
+        };
+        let log = self.log_in(st, &s.id);
+        let opts =
+            (self.inner.host.opts)(s).into_driver(s.ref_.clone(), self.inner.host.images.clone());
+        st.serial += 1;
+        let serial = st.serial;
+        let weak = Arc::downgrade(&self.inner);
+        let (sid, tx) = (s.id.clone(), self.inner.tx.clone());
+        let exit_log = log.clone();
+        let hooks = DriverHooks {
+            log: log.clone(),
+            ref_: Arc::new(move |r| {
+                let _ = tx.send(ChatEvent::Ref {
+                    session_id: sid.clone(),
+                    ref_: r,
+                });
+            }),
+            exit: {
+                let sid = s.id.clone();
+                Arc::new(move |error| {
+                    if let Some(inner) = weak.upgrade() {
+                        let mut st = inner.state.lock().unwrap_or_else(|e| e.into_inner());
+                        if st.drivers.get(&sid).is_some_and(|r| r.serial == serial) {
+                            st.drivers.remove(&sid);
+                        }
+                    }
+                    if let Some(e) = error
+                        && let Ok(mut l) = exit_log.lock()
+                    {
+                        l.notice(&e, Tone::Error);
+                    }
+                })
+            },
+        };
+        let driver: Arc<dyn Driver> = match kind {
+            ChatDriver::Claude => Arc::new(ClaudeDriver::new(opts, hooks)),
+            ChatDriver::Acp => Arc::new(AcpDriver::new(opts, hooks)),
+            ChatDriver::Codex => Arc::new(CodexDriver::new(opts, hooks)),
+        };
+        st.drivers.insert(
+            s.id.clone(),
+            Running {
+                serial,
+                driver: driver.clone(),
+            },
+        );
+        st.used.insert(s.id.clone(), Instant::now());
+        let (ready, d) = (driver.ready(), driver.clone());
+        tokio::spawn(async move {
+            if let Some(Err(msg)) = ready.wait().await {
+                if let Ok(mut l) = log.lock() {
+                    if !l.ready {
+                        l.reset(Vec::new());
+                    }
+                    l.notice(&msg, Tone::Error);
+                    l.set_busy(false);
+                }
+                d.stop();
+            }
+        });
+        Ok(driver)
+    }
+
+    /// The conversation so far. Claude's is read from its transcript; Codex and ACP agents have to be asked, so their process starts.
+    pub fn state(&self, s: &Session) -> ChatState {
+        let mut st = self.lock();
+        let log = self.log_in(&mut st, &s.id);
+        let ready = log.lock().map(|l| l.ready).unwrap_or(true);
+        if !ready && !st.drivers.contains_key(&s.id) {
+            if matches!(s.driver, Some(ChatDriver::Codex | ChatDriver::Acp)) && s.ref_.is_some() {
+                let _ = self.start_in(&mut st, s);
+            } else {
+                let file = match (s.driver, s.ref_.as_deref()) {
+                    (Some(ChatDriver::Claude), Some(r)) => claude_transcript(r, &projects_dir()),
+                    _ => None,
+                };
+                let items = file
+                    .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images)))
+                    .unwrap_or_default();
+                if let Ok(mut l) = log.lock() {
+                    l.reset(items);
+                }
+            }
+        }
+        drop(st);
+        log.lock()
+            .map(|l| l.state())
+            .unwrap_or_else(|e| e.into_inner().state())
+    }
+
+    pub fn notice(&self, s: &Session, text: &str, tone: Tone) {
+        self.state(s);
+        let log = self.log_in(&mut self.lock(), &s.id);
+        if let Ok(mut l) = log.lock() {
+            l.notice(text, tone);
+        }
+    }
+
+    pub fn send(&self, s: &Session, p: impl Into<Prompt>) -> anyhow::Result<()> {
+        let driver = {
+            let mut st = self.lock();
+            let d = self.start_in(&mut st, s)?;
+            st.used.insert(s.id.clone(), Instant::now());
+            d
+        };
+        driver.send(p.into())
+    }
+
+    pub fn approve(&self, sid: &str, approval: &str, decision: ApprovalDecision) {
+        let d = {
+            let mut st = self.lock();
+            st.used.insert(sid.to_string(), Instant::now());
+            st.drivers.get(sid).map(|r| r.driver.clone())
+        };
+        if let Some(d) = d {
+            d.approve(approval, decision);
+        }
+    }
+
+    pub fn interrupt(&self, sid: &str) {
+        let d = self.lock().drivers.get(sid).map(|r| r.driver.clone());
+        if let Some(d) = d {
+            d.interrupt();
+        }
+    }
+
+    pub fn busy(&self, sid: &str) -> bool {
+        let log = self.lock().logs.get(sid).cloned();
+        log.and_then(|l| l.lock().ok().map(|l| l.busy))
+            .unwrap_or(false)
+    }
+
+    /// Stops at once; the future resolves once the agent's process is gone, or after a few seconds if it does not go.
+    pub fn stop(&self, sid: &str) -> impl Future<Output = ()> + Send + 'static {
+        let (d, log) = {
+            let mut st = self.lock();
+            (
+                st.drivers.remove(sid).map(|r| r.driver),
+                st.logs.get(sid).cloned(),
+            )
+        };
+        if let Some(d) = &d {
+            d.stop();
+        }
+        if let Some(l) = log
+            && let Ok(mut l) = l.lock()
+        {
+            l.set_busy(false);
+        }
+        let done = d.map(|d| d.done());
+        async move {
+            if let Some(done) = done {
+                let _ = tokio::time::timeout(Duration::from_secs(3), done.wait()).await;
+            }
+        }
+    }
+
+    /// Stops the agent and drops the log, so the next look reloads it from the agent's own history.
+    pub fn forget(&self, sid: &str) {
+        drop(self.stop(sid));
+        let mut st = self.lock();
+        st.logs.remove(sid);
+        st.used.remove(sid);
+    }
+
+    /// The conversation as text, from the loaded log or else from the agent's own files, so it works for terminal sessions too.
+    pub fn text(&self, s: &Session) -> String {
+        let log = self.lock().logs.get(&s.id).cloned();
+        if let Some(t) = log.and_then(|l| l.lock().ok().filter(|l| l.ready).map(|l| l.text())) {
+            return t;
+        }
+        let Some(r) = s.ref_.as_deref() else {
+            return String::new();
+        };
+        let items = match s.driver {
+            Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
+                .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
+            Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).map(|f| codex_history(&f)),
+            _ => None,
+        };
+        let Some(items) = items else {
+            return String::new();
+        };
+        let mut tmp = ChatLog::detached(&s.id);
+        tmp.reset(items);
+        tmp.text()
+    }
+
+    fn reap(&self) {
+        let now = Instant::now();
+        let idle: Vec<String> = {
+            let st = self.lock();
+            st.drivers
+                .keys()
+                .filter(|sid| {
+                    st.used
+                        .get(*sid)
+                        .is_none_or(|u| now.duration_since(*u) >= IDLE_STOP)
+                })
+                .cloned()
+                .collect()
+        };
+        for sid in idle {
+            if self.busy(&sid) {
+                continue;
+            }
+            let d = self.lock().drivers.remove(&sid);
+            if let Some(r) = d {
+                r.driver.stop();
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Some(r) = self.inner.reaper.lock().ok().and_then(|mut r| r.take()) {
+            r.abort();
+        }
+        let drivers: Vec<Running> = self.lock().drivers.drain().map(|(_, r)| r).collect();
+        for r in drivers {
+            r.driver.stop();
+        }
+    }
+}

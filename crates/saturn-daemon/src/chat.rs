@@ -1,0 +1,72 @@
+use std::sync::{Arc, Weak};
+
+use saturn_base::images::ImageStore;
+use saturn_base::protocol::{Session, SessionStatus};
+use saturn_chat::driver::AgentOpts;
+use saturn_chat::hub::{ChatHub, HubHost};
+use saturn_chat::log::ChatEvent;
+
+use crate::core::Core;
+use crate::util::now;
+
+/// The hub reports to the clients and keeps the session row in step: busy shows as running, and the agent's own id is saved as the ref.
+pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
+    let w = core.clone();
+    let sink = Arc::new(move |ev: ChatEvent| {
+        let Some(c) = w.upgrade() else { return };
+        match &ev {
+            ChatEvent::Ref { session_id, ref_ } => {
+                let r = ref_.clone();
+                c.patch(session_id, |s| s.ref_ = Some(r));
+            }
+            ChatEvent::Status {
+                session_id, busy, ..
+            } => {
+                if let Some((name, data)) = ev.wire() {
+                    c.emitter().emit(name, &data);
+                }
+                let busy = *busy;
+                c.patch(session_id, |s| {
+                    s.status = if busy {
+                        SessionStatus::Running
+                    } else {
+                        SessionStatus::Idle
+                    };
+                    s.last_activity = now();
+                });
+            }
+            _ => {
+                if let Some((name, data)) = ev.wire() {
+                    c.emitter().emit(name, &data);
+                }
+            }
+        }
+    });
+    // A bad command is reported before the hub is asked (see Core::send_chat), so here it only leaves the binary empty.
+    let opts = Arc::new(move |s: &Session| -> AgentOpts {
+        let Some(c) = core.upgrade() else {
+            return AgentOpts::default();
+        };
+        let (bin, args) = c.chat_command(s).unwrap_or_default();
+        AgentOpts {
+            bin,
+            args,
+            label: Some(
+                s.agent
+                    .clone()
+                    .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+                    .unwrap_or_else(|| "agent".into()),
+            ),
+            cwd: s.cwd.clone(),
+            model: s.model.clone(),
+            access: s.access,
+            env: c.session_env(s, &Default::default()),
+            mcp: c.mcp_for(s),
+        }
+    });
+    Arc::new(ChatHub::new(HubHost {
+        emit: sink,
+        opts,
+        images,
+    }))
+}
