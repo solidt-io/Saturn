@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal, on, onMount } from "solid-js";
 import type { Session, SessionHit } from "@saturn/protocol";
-import { attempt, call, continueFrom, openInEditor, reopen, st } from "../state.ts";
+import { callOn, continueFrom, homeOf, machineName, machineOf, openInEditor, reopen, setSt, st, toast } from "../state.ts";
 import { ago, marked, shortPath } from "../format.ts";
 import { kindLabel, statusDot } from "./Sidebar.tsx";
 import { machineIcon } from "../machines.ts";
@@ -18,8 +18,8 @@ function Hit(p: { hit: SessionHit }) {
   const badge = () => state(s());
   return (
     <div class="hit">
-      <span class="srow-ic" aria-hidden="true">
-        {machineIcon(st.hello?.machine)}
+      <span class="srow-ic" aria-hidden="true" title={machineName(s().id)}>
+        {machineIcon(machineName(s().id))}
         <span class={`dot ${badge().dot}`} />
       </span>
       <div class="hit-main">
@@ -42,7 +42,7 @@ function Hit(p: { hit: SessionHit }) {
         </Show>
         <Show when={s().summaryPath}>
           <div class="hit-path mono muted" title={s().summaryPath!}>
-            {shortPath(s().summaryPath!, st.hello?.home)}
+            {shortPath(s().summaryPath!, homeOf(s().id))}
           </div>
         </Show>
       </div>
@@ -63,6 +63,14 @@ function Hit(p: { hit: SessionHit }) {
   );
 }
 
+/** Matches stay in each machine's order of relevance, taken in turns; without a query the newest come first. */
+function merge(lists: SessionHit[][], ranked: boolean): SessionHit[] {
+  if (!ranked) return lists.flat().sort((a, b) => b.session.lastActivity - a.session.lastActivity);
+  const out: SessionHit[] = [];
+  for (let i = 0; out.length < lists.reduce((n, l) => n + l.length, 0); i++) for (const l of lists) if (l[i]) out.push(l[i]);
+  return out;
+}
+
 export function SessionsView() {
   const [q, setQ] = createSignal("");
   const [projectId, setProjectId] = createSignal("");
@@ -74,10 +82,25 @@ export function SessionsView() {
   const load = async () => {
     const n = ++seq;
     setLoading(true);
-    const r = await attempt(call("sessions.search", { query: q(), projectId: projectId() || undefined, limit: 200 }));
+    const pid = projectId() || undefined;
+    const on = pid ? [machineOf(pid)] : [null, ...Object.values(st.machines).flatMap((m) => (m.conn === "open" ? [m.name] : []))];
+    const lists = await Promise.all(
+      on.map((m) =>
+        callOn(m, "sessions.search", { query: q(), projectId: pid, limit: 200 }).then(
+          (r) => {
+            if (m) for (const h of r) setSt("owner", h.session.id, m);
+            return r;
+          },
+          (e: Error) => {
+            if (!m) toast(e.message, "error");
+            return [];
+          },
+        ),
+      ),
+    );
     if (n !== seq) return;
     setLoading(false);
-    if (r) setHits(r);
+    setHits(merge(lists, !!q().trim()));
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -116,7 +139,7 @@ export function SessionsView() {
         />
         <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)} aria-label="Project">
           <option value="">All projects</option>
-          <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+          <For each={st.projects}>{(p) => <option value={p.id}>{machineOf(p.id) ? `${p.name} · ${machineOf(p.id)}` : p.name}</option>}</For>
         </select>
       </div>
       <div class="hits">

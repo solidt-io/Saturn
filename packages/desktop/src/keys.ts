@@ -1,5 +1,20 @@
 import type { CustomBinding } from "@saturn/protocol";
-import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, switchView, toast, toggleInspector } from "./state.ts";
+import {
+  activeSession,
+  attempt,
+  call,
+  closeTab,
+  cycleTab,
+  newShell,
+  openSession,
+  runCommand,
+  runTest,
+  setSt,
+  st,
+  switchView,
+  toast,
+  toggleInspector,
+} from "./state.ts";
 import type { View } from "./state.ts";
 
 export interface Action {
@@ -33,9 +48,27 @@ export const VIEWS: { id: View; label: string }[] = [
 ];
 
 export const ACTIONS: Action[] = [
-  { id: "palette", group: "General", label: "Command palette", keys: "Ctrl+Shift+P", run: () => setSt({ palette: !st.palette, composer: false, keysHelp: false }) },
-  { id: "composer", group: "General", label: "New agent session", keys: "Ctrl+Shift+N", run: () => setSt({ composer: !st.composer, palette: false, keysHelp: false, seed: null }) },
-  { id: "keys.help", group: "General", label: "Keyboard shortcuts", keys: "Ctrl+Shift+/", run: () => setSt({ keysHelp: !st.keysHelp, palette: false, composer: false }) },
+  {
+    id: "palette",
+    group: "General",
+    label: "Command palette",
+    keys: "Ctrl+Shift+P",
+    run: () => setSt({ palette: !st.palette, composer: false, keysHelp: false }),
+  },
+  {
+    id: "composer",
+    group: "General",
+    label: "New agent session",
+    keys: "Ctrl+Shift+N",
+    run: () => setSt({ composer: !st.composer, palette: false, keysHelp: false, seed: null }),
+  },
+  {
+    id: "keys.help",
+    group: "General",
+    label: "Keyboard shortcuts",
+    keys: "Ctrl+Shift+/",
+    run: () => setSt({ keysHelp: !st.keysHelp, palette: false, composer: false }),
+  },
   { id: "view.settings", group: "General", label: "Settings", keys: "Ctrl+,", run: view("settings") },
   { id: "shell.new", group: "Tabs", label: "New shell here", keys: "Ctrl+`", run: () => void newShell() },
   { id: "tab.close", group: "Tabs", label: "Close tab (session keeps running)", keys: "Ctrl+Shift+W", run: () => st.active && closeTab(st.active) },
@@ -166,20 +199,27 @@ function runCustom(b: CustomBinding): void {
       return;
     case "shell":
       if (!needSession()) return;
-      void attempt(call("sessions.create", { projectId: s!.projectId, repo: s!.repo, branch: s!.branch ?? undefined, kind: "command", command: b.value, title: b.label })).then(
-        (x) => {
-          if (!x) return;
-          setSt("sessions", x.id, x);
-          openSession(x.id);
-        },
-      );
+      void attempt(
+        call("sessions.create", { projectId: s!.projectId, repo: s!.repo, branch: s!.branch ?? undefined, kind: "command", command: b.value, title: b.label }),
+      ).then((x) => {
+        if (!x) return;
+        setSt("sessions", x.id, x);
+        openSession(x.id);
+      });
       return;
     case "prompt":
       setSt({
         composer: true,
         palette: false,
         keysHelp: false,
-        seed: { projectId: s?.projectId ?? st.focusProject ?? st.projects[0]?.id ?? "", branch: s?.branch ?? null, agent: null, model: null, prompt: b.value, attachments: [] },
+        seed: {
+          projectId: s?.projectId ?? st.focusProject ?? st.projects[0]?.id ?? "",
+          branch: s?.branch ?? null,
+          agent: null,
+          model: null,
+          prompt: b.value,
+          attachments: [],
+        },
       });
       return;
     case "view":
@@ -226,8 +266,8 @@ export function handleKey(e: KeyboardEvent): boolean {
   const c = combo(e);
   // An open menu inside a dialog, or a dialog that handles Escape itself, closes itself first.
   if (c === "Escape" && document.querySelector("[data-popover=open], [data-escape=self]")) return false;
-  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding)) {
-    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false });
+  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding || st.machinesOpen)) {
+    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false, machinesOpen: false });
     return true;
   }
   if (c === "Escape" && st.view !== "terminal") {

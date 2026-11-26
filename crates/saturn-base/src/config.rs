@@ -31,6 +31,16 @@ pub struct ForgeAccountConfig {
     pub token_env: Option<String>,
 }
 
+/// Another saturnd the desktop app shows next to this one, from `[machines.<name>]`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RemoteMachine {
+    pub name: String,
+    pub url: String,
+    pub token: Option<String>,
+    pub token_file: Option<String>,
+    pub icon: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ForgeConfig {
     pub clone_dir: String,
@@ -48,6 +58,7 @@ pub struct Config {
     pub wiki: WikiConfig,
     pub settle_run: Option<String>,
     pub forge: ForgeConfig,
+    pub machines: Vec<RemoteMachine>,
 }
 
 fn def(
@@ -271,7 +282,23 @@ pub fn parse_config(raw: &Table) -> Config {
             clone_dir: expand_home(&str_of(forge, "clone_dir").unwrap_or_else(|| "~/dev".into())),
             accounts: forge_accounts(forge),
         },
+        machines: machines(table(raw, "machines")),
     }
+}
+
+fn machines(t: &Table) -> Vec<RemoteMachine> {
+    t.iter()
+        .filter_map(|(name, v)| {
+            let m = v.as_table()?;
+            Some(RemoteMachine {
+                name: name.clone(),
+                url: str_of(m, "url")?,
+                token: str_of(m, "token"),
+                token_file: str_of(m, "token_file").map(|f| expand_home(&f)),
+                icon: str_of(m, "icon"),
+            })
+        })
+        .collect()
 }
 
 fn host_of(url: &str) -> String {
@@ -384,6 +411,23 @@ mod tests {
         assert_eq!(c.agents.len(), 8);
         assert_eq!(c.forge.accounts.len(), 1);
         assert_eq!(c.editor, "nvim +{line} {file}");
+    }
+
+    #[test]
+    fn machines_need_a_url() {
+        let c = parse(
+            "[machines.odin]\nurl = \"ws://odin:7318\"\ntoken_file = \"/t/odin\"\nicon = \"🛰️\"\n[machines.broken]\ntoken = \"x\"\n",
+        );
+        assert_eq!(
+            c.machines,
+            vec![RemoteMachine {
+                name: "odin".into(),
+                url: "ws://odin:7318".into(),
+                token: None,
+                token_file: Some("/t/odin".into()),
+                icon: Some("🛰️".into()),
+            }]
+        );
     }
 
     #[test]

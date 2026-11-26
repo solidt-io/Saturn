@@ -1,6 +1,6 @@
 import { For, type JSX, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
 import type { CommandDef, Session, TestDef, TestRun } from "@saturn/protocol";
-import { attempt, call, loadServices, loadSessionInfo, openInEditor, runCommand, runTest, setHidden, setSt, st } from "../state.ts";
+import { attempt, call, homeOf, loadServices, loadSessionInfo, openInEditor, runCommand, runTest, servicesOf, setHidden, setSt, st } from "../state.ts";
 import { ago, duration, shortPath } from "../format.ts";
 import { mem, setPickService, stateDot } from "./ServicesView.tsx";
 import { statusDot } from "./Sidebar.tsx";
@@ -90,7 +90,7 @@ function RunList<T extends CommandDef | TestDef>(p: { kind: "test" | "command"; 
 }
 
 function Services(p: { session: Session }) {
-  const sv = () => st.services[p.session.cwd];
+  const sv = () => servicesOf(p.session);
   let timer: ReturnType<typeof setInterval> | undefined;
   createEffect(
     on(
@@ -127,7 +127,10 @@ function Services(p: { session: Session }) {
                 <span>
                   <span class={`dot ${stateDot(s)}`} aria-hidden="true" /> {s.name}
                 </span>
-                <Show when={s.errors} fallback={<span class="muted mono">{s.state === "running" ? [s.ports[0], mem(s.mem)].filter(Boolean).join(" · ") : s.state}</span>}>
+                <Show
+                  when={s.errors}
+                  fallback={<span class="muted mono">{s.state === "running" ? [s.ports[0], mem(s.mem)].filter(Boolean).join(" · ") : s.state}</span>}
+                >
                   <span class="svc-errors">{s.errors} errors</span>
                 </Show>
               </button>
@@ -208,7 +211,7 @@ export function Inspector(p: { session: Session }) {
           </dd>
           <dt>Folder</dt>
           <dd class="mono" title={p.session.cwd}>
-            {shortPath(p.session.cwd, st.hello?.home)}
+            {shortPath(p.session.cwd, homeOf(p.session.id))}
           </dd>
           <Show when={p.session.branch}>
             <dt>Branch</dt>

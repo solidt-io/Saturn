@@ -1,7 +1,7 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { BOARD_COLUMNS } from "@saturn/protocol";
 import type { BoardStatus, BoardTask, Subtask } from "@saturn/protocol";
-import { attempt, call, currentProject, loadBoard, openSession, setSt, st, toast } from "../state.ts";
+import { attempt, call, currentProject, loadBoard, localProjects, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { ago, shortPath } from "../format.ts";
 import { Markdown } from "./Markdown.tsx";
 import { remembered } from "./Composer.tsx";
@@ -371,7 +371,7 @@ function TaskModal(p: { at: string; close: () => void }) {
 
 function NewTask(p: { projectId: string; close: (ref?: string) => void }) {
   const [title, setTitle] = createSignal("");
-  const [projectId, setProjectId] = createSignal(p.projectId || st.projects.find((x) => x.id !== "wiki")?.id || "");
+  const [projectId, setProjectId] = createSignal((machineOf(p.projectId) ? "" : p.projectId) || localProjects().find((x) => x.id !== "wiki")?.id || "");
   const [status, setStatus] = createSignal<BoardStatus>("backlog");
   const [subs, setSubs] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -406,7 +406,7 @@ function NewTask(p: { projectId: string; close: (ref?: string) => void }) {
           <label class="field">
             <span>Project</span>
             <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)}>
-              <For each={st.projects}>{(x) => <option value={x.id}>{x.name}</option>}</For>
+              <For each={localProjects()}>{(x) => <option value={x.id}>{x.name}</option>}</For>
             </select>
           </label>
           <label class="field">
@@ -484,7 +484,7 @@ export function BoardView() {
         <h1>Board</h1>
         <select value={project()} onChange={(e) => pick(e.currentTarget.value)} aria-label="Project">
           <option value="">All projects</option>
-          <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+          <For each={localProjects()}>{(p) => <option value={p.id}>{p.name}</option>}</For>
         </select>
         <button class="btn primary" onClick={() => setCreating(true)} disabled={!st.projects.length}>
           New task

@@ -1,5 +1,5 @@
 import { Show, createResource, createSignal, onMount } from "solid-js";
-import { attempt, call, closeTab, setSt, st, toast } from "../state.ts";
+import { attempt, call, closeTab, homeOf, setSt, st, toast } from "../state.ts";
 import { shortPath } from "../format.ts";
 
 export function SettleModal(p: { id: string }) {
@@ -21,7 +21,7 @@ export function SettleModal(p: { id: string }) {
     if (!r) return;
     setSt("settle", null);
     closeTab(p.id);
-    toast(r.summarizer ? "Settled. Writing the summary…" : `Settled to ${shortPath(r.path, st.hello?.home)}`);
+    toast(r.summarizer ? "Settled. Writing the summary…" : `Settled to ${shortPath(r.path, homeOf(p.id))}`);
   };
 
   return (
@@ -51,7 +51,7 @@ export function SettleModal(p: { id: string }) {
           <dl class="facts wide">
             <dt>File</dt>
             <dd class="mono" title={target()!.path}>
-              {shortPath(target()!.path, st.hello?.home)}
+              {shortPath(target()!.path, homeOf(p.id))}
             </dd>
             <dt>Summary</dt>
             <dd>

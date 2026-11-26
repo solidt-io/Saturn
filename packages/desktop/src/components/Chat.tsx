@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
 import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
-import { attempt, call, loadChat, openSession, st } from "../state.ts";
+import { attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ACCESS } from "./Composer.tsx";
@@ -86,7 +86,7 @@ function TaskCard(p: { id: string }) {
   const session = () => st.sessions[p.id];
   const chat = () => st.chats[p.id];
   createEffect(() => {
-    if (st.conn === "open" && session() && !chat()) void loadChat(p.id);
+    if (connOf(p.id) === "open" && session() && !chat()) void loadChat(p.id);
   });
   const answer = () => {
     const items = chat()?.items ?? [];
@@ -147,7 +147,7 @@ export function Chat(p: { id: string; visible: boolean }) {
   const access = () => ACCESS.find((a) => a.value === (session()?.access ?? "ask"));
 
   createEffect(() => {
-    if (st.conn === "open" && p.visible && !chat()) void loadChat(p.id);
+    if (connOf(p.id) === "open" && p.visible && !chat()) void loadChat(p.id);
   });
 
   const toBottom = () => requestAnimationFrame(() => list && (list.scrollTop = list.scrollHeight));
@@ -239,7 +239,7 @@ export function Chat(p: { id: string; visible: boolean }) {
                   <Match when={it.kind === "user"}>
                     <div class="chat-user">
                       <Show when={(it as User).images?.length}>
-                        <MessageImages ids={(it as User).images!} />
+                        <MessageImages ids={(it as User).images!} machine={machineOf(p.id)} />
                       </Show>
                       <Show when={txt(it)}>
                         <div>{txt(it)}</div>

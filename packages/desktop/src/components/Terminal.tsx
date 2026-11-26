@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { call, onPty, st } from "../state.ts";
+import { call, connOf, onPty, st } from "../state.ts";
 import { combo, isAppShortcut, keyOf } from "../keys.ts";
 import { termTheme } from "../theme.ts";
 
@@ -91,7 +91,7 @@ export function Terminal(p: { id: string; visible: boolean }) {
 
     let first = true;
     createEffect(() => {
-      if (st.conn !== "open") return;
+      if (connOf(p.id) !== "open") return;
       void attach(!first);
       first = false;
     });

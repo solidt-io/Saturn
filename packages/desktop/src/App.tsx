@@ -6,9 +6,11 @@ import {
   call,
   canSwitch,
   closeTab,
+  connOf,
   currentProject,
   init,
   loadSessionInfo,
+  machineOf,
   newShell,
   openSession,
   setSt,
@@ -29,6 +31,7 @@ import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
 import { AddProject } from "./components/AddProject.tsx";
+import { MachinesSheet } from "./components/Machines.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
 import { BoardView } from "./components/BoardView.tsx";
@@ -93,9 +96,7 @@ function TitleBar() {
               onBlur={(e) => void rename(e.currentTarget.value)}
             />
           </Show>
-          <span class="tb-sub">
-            {[st.projects.find((p) => p.id === s()!.projectId)?.name, s()!.branch].filter(Boolean).join(" · ")}
-          </span>
+          <span class="tb-sub">{[st.projects.find((p) => p.id === s()!.projectId)?.name, s()!.branch, machineOf(s()!.id)].filter(Boolean).join(" · ")}</span>
         </div>
       </Show>
       <div class="tb-tools">
@@ -145,7 +146,12 @@ function TabBar() {
                     <span class={`dot ${statusDot(s()!)}`} aria-hidden="true" />
                     <span class="tab-title">{s()!.kind === "shell" ? "shell" : s()!.title}</span>
                   </button>
-                  <button class="tab-close" onClick={() => closeTab(id)} aria-label={`Close ${s()!.title}`} title={title("Close tab (keeps running)", "tab.close")}>
+                  <button
+                    class="tab-close"
+                    onClick={() => closeTab(id)}
+                    aria-label={`Close ${s()!.title}`}
+                    title={title("Close tab (keeps running)", "tab.close")}
+                  >
                     <Icon name="x" size={11} />
                   </button>
                 </div>
@@ -178,7 +184,7 @@ export function App() {
   onCleanup(() => window.removeEventListener("keydown", onKey, true));
   createEffect(() => {
     const id = st.active;
-    if (st.conn === "open" && id && st.sessions[id] && !st.repoCfg[id]) void loadSessionInfo(id);
+    if (connOf(id) === "open" && id && st.sessions[id] && !st.repoCfg[id]) void loadSessionInfo(id);
   });
 
   return (
@@ -255,6 +261,9 @@ export function App() {
       </Show>
       <Show when={st.settle}>
         <SettleModal id={st.settle!} />
+      </Show>
+      <Show when={st.machinesOpen}>
+        <MachinesSheet />
       </Show>
       <Show when={st.adding}>
         <AddProject />

@@ -11,11 +11,21 @@ function load(): Record<string, string> {
 }
 
 const [icons, setIcons] = createSignal<Record<string, string>>(load());
+const [defaults, setDefaults] = createSignal<Record<string, string>>({});
 
-export const machineIcon = (name: string | undefined): string => (name && icons()[name]) || "🖥️";
+export const ICONS = ["🖥️", "💻", "🗄️", "🛰️", "☁️", "🏠", "🐧", "🍎", "🦀", "🚀", "🧪", "🔥", "🌙", "🪐", "⚡", "🐳"];
+
+export const machineIcon = (name: string | undefined): string => (name && (icons()[name] || defaults()[name])) || "🖥️";
+
+/** The icon from `[machines.<name>]` in config.toml, used until one is picked in the app. */
+export function setDefaultIcon(name: string, icon: string): void {
+  setDefaults((d) => ({ ...d, [name]: icon }));
+}
 
 export function setMachineIcon(name: string, icon: string): void {
-  const next = { ...icons(), [name]: icon };
+  const next = { ...icons() };
+  if (icon) next[name] = icon;
+  else delete next[name];
   setIcons(next);
   try {
     localStorage.setItem(KEY, JSON.stringify(next));

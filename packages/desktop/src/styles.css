@@ -603,6 +603,12 @@ kbd {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.project-on {
+  flex: none;
+  font-size: 11px;
+  color: var(--ter);
+  white-space: nowrap;
+}
 .project-actions {
   display: flex;
   opacity: 0;
@@ -620,6 +626,9 @@ kbd {
 }
 .srow.on {
   background: var(--fill);
+}
+.srow.offline .session {
+  opacity: 0.55;
 }
 .session {
   display: flex;
@@ -3108,4 +3117,91 @@ button.img-thumb:focus-visible {
 }
 .hit .srow-ic .dot {
   box-shadow: 0 0 0 2px var(--elev);
+}
+
+/* machines */
+.machines-sheet {
+  width: 520px;
+  max-width: calc(100vw - 32px);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.machine-row + .machine-row {
+  border-top: 1px solid var(--sep);
+}
+.machine-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+}
+.machine-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  font-size: 18px;
+  background: var(--fill-2);
+}
+.machine-icon:hover,
+.machine-icon[aria-expanded="true"] {
+  background: var(--fill);
+}
+.machine-title {
+  font-weight: 500;
+}
+.machine-where {
+  font-size: 11.5px;
+  color: var(--sec);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.machine-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--sec);
+  white-space: nowrap;
+}
+.machine-error {
+  padding: 0 12px 8px 54px;
+  font-size: 12px;
+  color: var(--red);
+}
+.icon-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  padding: 0 12px 10px 54px;
+}
+.icon-choice {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  font-size: 16px;
+}
+.icon-choice:hover {
+  background: var(--hover);
+}
+.icon-choice.on {
+  background: var(--acc-soft);
+  box-shadow: inset 0 0 0 1px var(--acc-line);
+}
+.icon-own {
+  width: 70px;
+  margin-left: 6px;
+}
+.machines-example {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--fill-2);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.foot-row .machine .srow-ic .dot {
+  box-shadow: 0 0 0 2px var(--side);
 }

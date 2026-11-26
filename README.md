@@ -86,6 +86,17 @@ SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 
 On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
 
+To see several machines at once, keep the desktop on your own daemon and list the others in its `config.toml`. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. Click the machine in the sidebar footer to see which are connected and to pick another icon.
+
+```toml
+[machines.odin]
+url = "ws://127.0.0.1:7318"
+token_file = "~/.config/saturn/odin.token"   # or token = "..."
+icon = "🛰️"
+```
+
+The board, forge, wiki and keys stay on your own daemon.
+
 ## Tests and commands
 
 Saturn reads what the repo already describes, so there is nothing new to keep in sync:

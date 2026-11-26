@@ -1,5 +1,6 @@
 import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
+import { setDefaultIcon } from "./machines.ts";
 import type {
   AgentDef,
   Attachment,
@@ -22,8 +23,16 @@ import type {
   WikiStatus,
 } from "@saturn/protocol";
 
+export interface RemoteInfo {
+  name: string;
+  url: string;
+  token: string | null;
+  icon: string | null;
+  error: string | null;
+}
+
 export interface Host {
-  connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null }>;
+  connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
   pickFolder(): Promise<string[]>;
   openExternal(url: string): Promise<void>;
   clipboardRead(): Promise<string>;
@@ -48,8 +57,21 @@ export interface ComposerSeed {
   attachments: Attachment[];
 }
 
+export type Conn = "connecting" | "open" | "closed";
+
+/** Another saturnd from `[machines]`. Its projects and sessions live in the same lists as this one's, marked in `owner`. */
+export interface Machine {
+  name: string;
+  url: string;
+  conn: Conn;
+  error: string | null;
+  hello: Hello | null;
+  usage: Usage | null;
+  agents: AgentDef[];
+}
+
 export interface State {
-  conn: "connecting" | "open" | "closed";
+  conn: Conn;
   error: string | null;
   hello: Hello | null;
   projects: Project[];
@@ -79,6 +101,9 @@ export interface State {
   toast: { text: string; kind: "info" | "error" } | null;
   inspector: boolean;
   renaming: string | null;
+  machines: Record<string, Machine>;
+  owner: Record<string, string>;
+  machinesOpen: boolean;
 }
 
 const INSPECTOR_KEY = "saturn.inspector";
@@ -122,6 +147,9 @@ export const [st, setSt] = createStore<State>({
   toast: null,
   inspector: storedFlag(INSPECTOR_KEY),
   renaming: null,
+  machines: {},
+  owner: {},
+  machinesOpen: false,
 });
 
 export function toggleInspector(): void {
@@ -132,6 +160,8 @@ export function toggleInspector(): void {
 }
 
 let client: SaturnClient | null = null;
+const remotes = new Map<string, SaturnClient>();
+const WIKI = "wiki";
 const ptyListeners = new Map<string, (data: string) => void>();
 const exitListeners = new Map<string, () => void>();
 
@@ -144,9 +174,58 @@ export function onPty(id: string, data: (d: string) => void, exit: () => void): 
   };
 }
 
+/** The machine a session or project id belongs to, or null for the one Saturn connected to first. */
+export function machineOf(id: string | null | undefined): string | null {
+  return (id && st.owner[id]) || null;
+}
+
+export function machineName(id: string | null | undefined): string {
+  return machineOf(id) ?? st.hello?.machine ?? "saturnd";
+}
+
+export function connOf(id: string | null | undefined): Conn {
+  const m = machineOf(id);
+  return m ? (st.machines[m]?.conn ?? "closed") : st.conn;
+}
+
+export function homeOf(id: string | null | undefined): string | undefined {
+  const m = machineOf(id);
+  return (m ? st.machines[m]?.hello : st.hello)?.home;
+}
+
+export function agentsOf(id: string | null | undefined): AgentDef[] {
+  const m = machineOf(id);
+  return m ? (st.machines[m]?.agents ?? []) : st.agents;
+}
+
+export function localProjects(): Project[] {
+  return st.projects.filter((p) => !st.owner[p.id]);
+}
+
+const svcKey = (machine: string | null, cwd: string): string => (machine ? `${machine}:${cwd}` : cwd);
+
+export function servicesOf(s: Session): ServicesState | undefined {
+  return st.services[svcKey(machineOf(s.id), s.cwd)];
+}
+
+function route(params: unknown): string | null {
+  const p = params as { id?: unknown; sessionId?: unknown; projectId?: unknown };
+  for (const k of [p.id, p.sessionId, p.projectId]) if (typeof k === "string" && st.owner[k]) return st.owner[k];
+  return null;
+}
+
+/** Sends a request to the machine that owns the session or project it names. */
 export function call<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
-  if (!client) return Promise.reject(new Error("not connected"));
-  return client.call(method, params);
+  return callOn(route(params), method, params);
+}
+
+export async function callOn<M extends Method>(machine: string | null, method: M, params: Params<M>): Promise<Result<M>> {
+  const c = machine ? remotes.get(machine) : client;
+  if (!c) throw new Error(machine ? `${machine} is not connected` : "not connected");
+  const r = await c.call(method, params);
+  const made = r as { id?: unknown; projectId?: unknown; repos?: unknown } | null;
+  if (machine && made && typeof made.id === "string" && (typeof made.projectId === "string" || Array.isArray(made.repos))) setSt("owner", made.id, machine);
+  return r;
 }
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -169,17 +248,30 @@ const TABS_KEY = "saturn.tabs";
 
 function saveTabs(): void {
   try {
-    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: st.tabs, active: st.active }));
+    const owner: Record<string, string> = {};
+    for (const id of st.tabs) if (st.owner[id]) owner[id] = st.owner[id];
+    localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: st.tabs, active: st.active, owner }));
   } catch {}
 }
 
+/** Tabs on another machine stay until that machine has answered, so a slow connection doesn't close them. */
 function restoreTabs(): void {
   try {
     const raw = localStorage.getItem(TABS_KEY);
     if (!raw) return;
-    const v = JSON.parse(raw) as { tabs: string[]; active: string | null };
-    const tabs = v.tabs.filter((id) => st.sessions[id]);
-    setSt({ tabs, active: v.active && tabs.includes(v.active) ? v.active : (tabs[0] ?? null) });
+    const v = JSON.parse(raw) as { tabs: string[]; active: string | null; owner?: Record<string, string> };
+    const later = (id: string) => {
+      const m = v.owner?.[id];
+      return !!m && !!st.machines[m] && !st.machines[m].hello;
+    };
+    const tabs = v.tabs.filter((id) => st.sessions[id] || later(id));
+    setSt(
+      produce((d) => {
+        for (const id of tabs) if (v.owner?.[id]) d.owner[id] = v.owner[id];
+        d.tabs = tabs;
+        d.active = v.active && tabs.includes(v.active) ? v.active : (tabs[0] ?? null);
+      }),
+    );
   } catch {}
 }
 
@@ -191,15 +283,27 @@ async function loadAll(): Promise<void> {
     call("agents.list", {}),
     call("wiki.status", {}),
   ]);
-  void call("forge.get", {}).then((f) => setSt("forge", reconcile(f)), () => {});
-  void call("keys.get", {}).then((k) => setSt("keys", k), () => {});
+  void call("forge.get", {}).then(
+    (f) => setSt("forge", reconcile(f)),
+    () => {},
+  );
+  void call("keys.get", {}).then(
+    (k) => setSt("keys", k),
+    () => {},
+  );
   loadBoard();
   const map: Record<string, Session> = {};
+  for (const s of Object.values(st.sessions)) if (st.owner[s.id]) map[s.id] = s;
   for (const s of sessions) map[s.id] = s;
-  setSt({ hello, projects, agents, wiki, error: null, chats: {} });
+  setSt({ hello, projects: [...projects, ...st.projects.filter((p) => st.owner[p.id])], agents, wiki, error: null });
+  setSt(
+    produce((d) => {
+      for (const id of Object.keys(d.chats)) if (!d.owner[id]) delete d.chats[id];
+    }),
+  );
   setSt("sessions", reconcile(map));
   if (!st.tabs.length) restoreTabs();
-  setSt("tabs", (t) => t.filter((id) => st.sessions[id]));
+  setSt("tabs", (t) => t.filter((id) => st.sessions[id] || st.owner[id]));
   if (st.active && !st.sessions[st.active]) setSt("active", st.tabs[0] ?? null);
   if (!st.tabs.length) {
     const latest = sessions.filter((s) => s.status !== "exited").sort((a, b) => b.lastActivity - a.lastActivity)[0];
@@ -238,18 +342,30 @@ export async function init(): Promise<void> {
     setSt("conn", s);
     if (s === "open") void loadAll().catch((e: Error) => setSt("error", e.message));
   });
-  client.on("pty.data", ({ id, data }) => ptyListeners.get(id)?.(data));
-  client.on("pty.exit", ({ id }) => exitListeners.get(id)?.());
-  client.on("session.changed", (s) => {
+  wire(client, null);
+  for (const m of c.machines ?? []) if (m.url !== c.url) connectRemote(m);
+  await client.connect().catch((e: Error) => setSt("error", e.message));
+  setInterval(() => {
+    if (st.conn === "open") void refreshUsage(false);
+    for (const [name, m] of Object.entries(st.machines)) if (m.conn === "open") void remoteUsage(name);
+  }, 60_000);
+}
+
+/** Events look the same from every machine; only this one's wiki, board, forge and keys are shown. */
+function wire(c: SaturnClient, machine: string | null): void {
+  c.on("pty.data", ({ id, data }) => ptyListeners.get(id)?.(data));
+  c.on("pty.exit", ({ id }) => exitListeners.get(id)?.());
+  c.on("session.changed", (s) => {
     if (s.archived) {
       setSt(produce((d) => delete d.sessions[s.id]));
       closeTab(s.id);
       return;
     }
+    if (machine) setSt("owner", s.id, machine);
     setSt("sessions", s.id, reconcile(s));
   });
-  client.on("chat.reset", (c) => setSt("chats", c.sessionId, reconcile(c)));
-  client.on("chat.item", ({ sessionId, item }) => {
+  c.on("chat.reset", (x) => setSt("chats", x.sessionId, reconcile(x)));
+  c.on("chat.item", ({ sessionId, item }) => {
     if (!st.chats[sessionId]) return;
     setSt(
       "chats",
@@ -262,7 +378,7 @@ export async function init(): Promise<void> {
       }),
     );
   });
-  client.on("chat.delta", ({ sessionId, itemId, text }) => {
+  c.on("chat.delta", ({ sessionId, itemId, text }) => {
     const items = st.chats[sessionId]?.items;
     const i = items ? indexOf(items, itemId) : -1;
     if (i < 0) return;
@@ -277,30 +393,83 @@ export async function init(): Promise<void> {
       }),
     );
   });
-  client.on("chat.status", ({ sessionId, busy, approvals }) => {
+  c.on("chat.status", ({ sessionId, busy, approvals }) => {
     if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals });
   });
-  client.on("project.changed", (p) =>
-    setSt("projects", (list) => (list.some((x) => x.id === p.id) ? list.map((x) => (x.id === p.id ? p : x)) : [...list, p])),
-  );
-  client.on("project.removed", ({ id }) => setSt("projects", (list) => list.filter((x) => x.id !== id)));
-  client.on("test.changed", (r) =>
-    setSt("runs", r.sessionId, (list = []) => [r, ...list.filter((x) => x.id !== r.id)].slice(0, 50)),
-  );
-  client.on("usage.changed", (u) => setSt("usage", u));
-  client.on("wiki.changed", (w) => setSt("wiki", w));
-  client.on("board.changed", () => loadBoard());
-  client.on("forge.changed", (f) => setSt("forge", reconcile(f)));
-  client.on("services.changed", (sv) => setSt("services", sv.cwd, reconcile(sv)));
-  client.on("keys.changed", (k) => setSt("keys", k));
-  client.on("session.settled", (e) => {
+  c.on("project.changed", (p) => {
+    if (machine && p.id === WIKI) return;
+    if (machine) setSt("owner", p.id, machine);
+    setSt("projects", (list) => (list.some((x) => x.id === p.id) ? list.map((x) => (x.id === p.id ? p : x)) : [...list, p]));
+  });
+  c.on("project.removed", ({ id }) => {
+    if (machineOf(id) === machine) setSt("projects", (list) => list.filter((x) => x.id !== id));
+  });
+  c.on("test.changed", (r) => setSt("runs", r.sessionId, (list = []) => [r, ...list.filter((x) => x.id !== r.id)].slice(0, 50)));
+  c.on("services.changed", (sv) => setSt("services", svcKey(machine, sv.cwd), reconcile(sv)));
+  c.on("session.settled", (e) => {
     if (e.error) toast(`Summary failed: ${e.error}`, "error");
     else if (e.summarized) toast("Settle summary written");
   });
-  await client.connect().catch((e: Error) => setSt("error", e.message));
-  setInterval(() => {
-    if (st.conn === "open") void refreshUsage(false);
-  }, 60_000);
+  if (machine) {
+    c.on("usage.changed", (u) => setSt("machines", machine, "usage", u));
+    return;
+  }
+  c.on("usage.changed", (u) => setSt("usage", u));
+  c.on("wiki.changed", (w) => setSt("wiki", w));
+  c.on("board.changed", () => loadBoard());
+  c.on("forge.changed", (f) => setSt("forge", reconcile(f)));
+  c.on("keys.changed", (k) => setSt("keys", k));
+}
+
+function connectRemote(m: RemoteInfo): void {
+  setSt("machines", m.name, { name: m.name, url: m.url, conn: "connecting", error: m.error, hello: null, usage: null, agents: [] });
+  if (m.icon) setDefaultIcon(m.name, m.icon);
+  if (!m.token) {
+    setSt("machines", m.name, { conn: "closed", error: m.error ?? `No token. Set token or token_file under [machines.${m.name}].` });
+    return;
+  }
+  const c = new SaturnClient(m.url, m.token, true);
+  remotes.set(m.name, c);
+  c.onState((s) => {
+    setSt("machines", m.name, "conn", s);
+    if (s === "open") void loadRemote(m.name).catch((e: Error) => setSt("machines", m.name, "error", e.message));
+  });
+  wire(c, m.name);
+  void c.connect().catch((e: Error) => setSt("machines", m.name, "error", e.message));
+}
+
+async function loadRemote(name: string): Promise<void> {
+  const [hello, projects, sessions, agents] = await Promise.all([
+    callOn(name, "hello", {}),
+    callOn(name, "projects.list", {}),
+    callOn(name, "sessions.list", {}),
+    callOn(name, "agents.list", {}),
+  ]);
+  const ps = projects.filter((p) => p.id !== WIKI);
+  const keep = new Set([...ps.map((p) => p.id), ...sessions.map((s) => s.id)]);
+  setSt(
+    produce((d) => {
+      d.machines[name].hello = hello;
+      d.machines[name].agents = agents;
+      d.machines[name].error = null;
+      for (const [id, m] of Object.entries(d.owner)) {
+        if (m !== name || keep.has(id)) continue;
+        delete d.owner[id];
+        delete d.sessions[id];
+      }
+      for (const id of keep) d.owner[id] = name;
+      d.projects = [...d.projects.filter((p) => d.owner[p.id] !== name), ...ps];
+      d.tabs = d.tabs.filter((id) => d.owner[id] !== name || keep.has(id));
+      if (d.active && !d.tabs.includes(d.active)) d.active = d.tabs[0] ?? null;
+    }),
+  );
+  for (const s of sessions) setSt("sessions", s.id, reconcile(s));
+  void remoteUsage(name);
+}
+
+async function remoteUsage(name: string): Promise<void> {
+  const u = await callOn(name, "usage.get", { refresh: false }).catch(() => null);
+  if (u) setSt("machines", name, "usage", u);
 }
 
 /** Streamed items are nearly always at the end. */
@@ -319,13 +488,18 @@ export async function loadChat(id: string): Promise<void> {
 
 /** ACP agents can only be opened in their CLI when their config says how. */
 export function canSwitch(s: Session | undefined): boolean {
-  return !!s?.driver && !!s.ref && (s.driver !== "acp" || !!st.agents.find((a) => a.name === s.agent)?.resume);
+  return !!s?.driver && !!s.ref && (s.driver !== "acp" || !!agentsOf(s.id).find((a) => a.name === s.agent)?.resume);
 }
 
 export async function switchView(id: string, view?: SessionView): Promise<void> {
   const s = st.sessions[id];
   if (!canSwitch(s)) {
-    toast(s?.view === "chat" ? "This agent has no command to open its conversation in a terminal" : "Switching to chat needs a Claude Code or Codex conversation running in this terminal", "error");
+    toast(
+      s?.view === "chat"
+        ? "This agent has no command to open its conversation in a terminal"
+        : "Switching to chat needs a Claude Code or Codex conversation running in this terminal",
+      "error",
+    );
     return;
   }
   const next = view ?? (s.view === "chat" ? "terminal" : "chat");
@@ -338,7 +512,7 @@ export async function switchView(id: string, view?: SessionView): Promise<void> 
 
 export async function loadServices(sessionId: string): Promise<ServicesState | null> {
   const sv = await call("services.get", { sessionId }).catch(() => null);
-  if (sv) setSt("services", sv.cwd, reconcile(sv));
+  if (sv) setSt("services", svcKey(machineOf(sessionId), sv.cwd), reconcile(sv));
   return sv;
 }
 
@@ -416,9 +590,10 @@ export function cycleTab(dir: 1 | -1): void {
 export async function loadSessionInfo(id: string): Promise<void> {
   const s = st.sessions[id];
   if (!s) return;
+  const m = machineOf(id);
   const [runs, cfg] = await Promise.all([
-    call("tests.list", { sessionId: id }).catch(() => []),
-    call("config.repo", { projectId: s.projectId, repo: s.repo, branch: s.branch ?? undefined }).catch(() => null),
+    callOn(m, "tests.list", { sessionId: id }).catch(() => []),
+    callOn(m, "config.repo", { projectId: s.projectId, repo: s.repo, branch: s.branch ?? undefined }).catch(() => null),
   ]);
   setSt("runs", id, runs);
   if (cfg) setSt("repoCfg", id, cfg);
@@ -489,7 +664,7 @@ export function continueFrom(s: Session): void {
     seed: {
       projectId: s.projectId,
       branch: s.branch,
-      agent: s.kind === "agent" && st.agents.some((a) => a.name === s.agent) ? s.agent : null,
+      agent: s.kind === "agent" && agentsOf(s.id).some((a) => a.name === s.agent) ? s.agent : null,
       model: s.kind === "agent" ? s.model : null,
       prompt: `Continue the work from the settled session "${s.title}". Its summary is attached; read it first.\n\n`,
       attachments: [{ kind: "file", label: `Settled: ${s.title}`, value: s.summaryPath }],

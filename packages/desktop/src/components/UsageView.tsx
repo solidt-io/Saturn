@@ -1,6 +1,7 @@
 import { For, Show, createMemo } from "solid-js";
 import type { JSXElement } from "solid-js";
-import type { UsageWindow } from "@saturn/protocol";
+import type { MachineStats, UsageWindow } from "@saturn/protocol";
+import { machineIcon } from "../machines.ts";
 import { refreshUsage, st } from "../state.ts";
 import { gb, until } from "../format.ts";
 import { Icon } from "../ui/Icon.tsx";
@@ -53,8 +54,43 @@ function Fact(p: { k: string; children: JSXElement }) {
   );
 }
 
+function Title(p: { name: string; children: JSXElement }) {
+  return (
+    <div class="group-row group-title">
+      <b>
+        {machineIcon(p.name)} {p.name}
+      </b>
+      <span class="muted small">{p.children}</span>
+    </div>
+  );
+}
+
+function MachineCard(p: { m: MachineStats; name: string }) {
+  return (
+    <div class="group">
+      <Title name={p.name}>{p.m.platform}</Title>
+      <Fact k="CPU">{p.m.cpu.toFixed(0)}%</Fact>
+      <Fact k="Memory">
+        {gb(p.m.memUsed)} <span class="muted">of {gb(p.m.memTotal)}</span>
+      </Fact>
+      <Fact k="Load">{p.m.load.map((x) => x.toFixed(2)).join("  ")}</Fact>
+      <Fact k="Agents">
+        {p.m.agents} <span class="muted">· {p.m.sessions} sessions running</span>
+      </Fact>
+    </div>
+  );
+}
+
+function Offline(p: { name: string; error: string | null }) {
+  return (
+    <div class="group">
+      <Title name={p.name}>Offline</Title>
+      <div class="group-row muted">{p.error ?? "Not connected."}</div>
+    </div>
+  );
+}
+
 export function UsageView() {
-  const m = () => st.usage?.machine;
   return (
     <div class="page">
       <div class="page-head">
@@ -89,27 +125,19 @@ export function UsageView() {
         </For>
       </div>
 
-      <h2 class="label">This machine</h2>
-      <Show when={m()}>
-        <div class="group narrow">
-          <div class="group-row group-title">
-            <b>{m()!.name}</b>
-            <span class="muted small">{m()!.platform}</span>
-          </div>
-          <Fact k="CPU">{m()!.cpu.toFixed(0)}%</Fact>
-          <Fact k="Memory">
-            {gb(m()!.memUsed)} <span class="muted">of {gb(m()!.memTotal)}</span>
-          </Fact>
-          <Fact k="Load">
-            {m()!
-              .load.map((x) => x.toFixed(2))
-              .join("  ")}
-          </Fact>
-          <Fact k="Agents">
-            {m()!.agents} <span class="muted">· {m()!.sessions} sessions running</span>
-          </Fact>
-        </div>
-      </Show>
+      <h2 class="label">{Object.keys(st.machines).length ? "Machines" : "This machine"}</h2>
+      <div class="groups">
+        <Show when={st.usage}>
+          <MachineCard m={st.usage!.machine} name={st.hello?.machine ?? st.usage!.machine.name} />
+        </Show>
+        <For each={Object.values(st.machines)}>
+          {(x) => (
+            <Show when={x.conn === "open" && x.usage} fallback={<Offline name={x.name} error={x.error} />}>
+              <MachineCard m={x.usage!.machine} name={x.name} />
+            </Show>
+          )}
+        </For>
+      </div>
     </div>
   );
 }

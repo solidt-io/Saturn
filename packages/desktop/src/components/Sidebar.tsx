@@ -4,10 +4,14 @@ import {
   activeSession,
   addProject,
   archiveSession,
+  connOf,
+  machineName,
+  machineOf,
   newShell,
   openSession,
   renameSession,
   restartSession,
+  servicesOf,
   setSt,
   st,
   stopSession,
@@ -45,10 +49,10 @@ export function sessionMenu(s: Session): MenuItem[] {
 function SessionRow(p: { s: Session }) {
   const on = () => st.active === p.s.id && st.view === "terminal";
   return (
-    <div classList={{ srow: true, on: on() }} onContextMenu={(e) => showMenu(e, sessionMenu(p.s), p.s.title)}>
+    <div classList={{ srow: true, on: on(), offline: connOf(p.s.id) !== "open" }} onContextMenu={(e) => showMenu(e, sessionMenu(p.s), p.s.title)}>
       <button class="session" onClick={() => openSession(p.s.id)} aria-current={on() ? "page" : undefined}>
-        <span class="srow-ic" title={st.hello?.machine}>
-          {machineIcon(st.hello?.machine)}
+        <span class="srow-ic" title={connOf(p.s.id) === "open" ? machineName(p.s.id) : `${machineName(p.s.id)} is offline`}>
+          {machineIcon(machineName(p.s.id))}
           <span class={`dot ${statusDot(p.s)}`} aria-hidden="true" />
         </span>
         <span class="session-body">
@@ -71,7 +75,7 @@ function SessionRow(p: { s: Session }) {
 
 function svcErrors(): number {
   const s = activeSession();
-  return (s && st.services[s.cwd]?.services.reduce((n, x) => n + x.errors, 0)) || 0;
+  return (s && servicesOf(s)?.services.reduce((n, x) => n + x.errors, 0)) || 0;
 }
 
 function NavLink(p: { view: View; icon: IconName; label: string; key?: string; count?: number; bad?: boolean }) {
@@ -126,8 +130,8 @@ function Footer() {
         </button>
       </Show>
       <div class="foot-row">
-        <button class="machine" onClick={() => setSt("view", "services")} title={`saturnd: ${st.conn}`}>
-          <span class="srow-ic">
+        <button class="machine" onClick={() => setSt("machinesOpen", true)} title="Machines">
+          <span class="srow-ic machine-here">
             {machineIcon(st.hello?.machine)}
             <span classList={{ dot: true, conn: true, [`conn-${st.conn}`]: true }} aria-hidden="true" />
           </span>
@@ -135,6 +139,14 @@ function Footer() {
           <Show when={st.usage?.machine}>
             <span class="machine-cpu">{st.usage!.machine.cpu.toFixed(0)}%</span>
           </Show>
+          <For each={Object.values(st.machines)}>
+            {(m) => (
+              <span class="srow-ic" title={`${m.name}: ${m.conn === "open" ? "connected" : "offline"}`}>
+                {machineIcon(m.name)}
+                <span classList={{ dot: true, conn: true, [`conn-${m.conn}`]: true }} aria-hidden="true" />
+              </span>
+            )}
+          </For>
         </button>
         <button
           classList={{ "icon-btn": true, on: st.view === "settings" }}
@@ -218,17 +230,32 @@ export function Sidebar() {
           {(p) => (
             <div class="project">
               <div class="project-head">
-                <button class="chev" onClick={() => fold(p.id)} aria-expanded={!collapsed()[p.id]} aria-label={`${collapsed()[p.id] ? "Expand" : "Collapse"} ${p.name}`}>
+                <button
+                  class="chev"
+                  onClick={() => fold(p.id)}
+                  aria-expanded={!collapsed()[p.id]}
+                  aria-label={`${collapsed()[p.id] ? "Expand" : "Collapse"} ${p.name}`}
+                >
                   <Icon name={collapsed()[p.id] ? "chev-r" : "chev-d"} size={12} />
                 </button>
                 <button class="project-name" onClick={() => setSt("focusProject", p.id)} title={p.repos.map((r) => r.name).join(", ")}>
                   {p.name}
                 </button>
+                <Show when={machineOf(p.id)}>
+                  <span class="project-on" title={`On ${machineOf(p.id)}`}>
+                    {machineIcon(machineOf(p.id)!)} {machineOf(p.id)}
+                  </span>
+                </Show>
                 <span class="project-actions">
                   <button class="icon-btn small" onClick={() => void newShell(p.id)} title="New shell in this project" aria-label={`New shell in ${p.name}`}>
                     <Icon name="terminal" size={14} />
                   </button>
-                  <button class="icon-btn small" onClick={() => compose(p.id)} title="New agent session in this project" aria-label={`New agent session in ${p.name}`}>
+                  <button
+                    class="icon-btn small"
+                    onClick={() => compose(p.id)}
+                    title="New agent session in this project"
+                    aria-label={`New agent session in ${p.name}`}
+                  >
                     <Icon name="sparkle" size={14} />
                   </button>
                 </span>

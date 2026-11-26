@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import type { JSX } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, SessionView } from "@saturn/protocol";
-import { activeSession, attempt, call, currentProject, openSession, setSt, st, toast } from "../state.ts";
+import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
@@ -123,7 +123,7 @@ export function Composer() {
   const [branches, setBranches] = createSignal<string[]>([]);
   const [bq, setBq] = createSignal("");
   // Uninstalled agents stay pickable: the binary may live on a PATH the daemon does not see.
-  const agents = createMemo(() => [...st.agents].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
+  const agents = createMemo(() => [...agentsOf(projectId())].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
   const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
@@ -137,7 +137,7 @@ export function Composer() {
   const [attachFails, setAttachFails] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
 
-  const agentDef = createMemo(() => st.agents.find((a) => a.name === agent()));
+  const agentDef = createMemo(() => agents().find((a) => a.name === agent()));
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
   const close = () => setSt("composer", false);
@@ -171,6 +171,15 @@ export function Composer() {
   createEffect(
     on(agentDef, (def) => {
       if (def && !model() && def.models.length) setModel(def.models[0]);
+    }),
+  );
+  // A project on another machine offers that machine's agents.
+  createEffect(
+    on(agents, (list) => {
+      const a = list.find((x) => x.name === agent()) ?? list[0];
+      if (!a || a.name === agent()) return;
+      setAgent(a.name);
+      setModel(a.models[0] ?? "");
     }),
   );
   const pick = (a: string, m: string) => {
@@ -222,7 +231,7 @@ export function Composer() {
     if (asChat()) return;
     clearTimeout(timer);
     timer = setTimeout(async () => {
-      const r = await call("compose.preview", {
+      const r = await callOn(machineOf(projectId()), "compose.preview", {
         agent: a,
         model: m,
         prompt: pr,
@@ -503,7 +512,7 @@ export function Composer() {
                 <Show when={!st.projects.length}>
                   <option value="">No projects yet</option>
                 </Show>
-                <For each={st.projects}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+                <For each={st.projects}>{(p) => <option value={p.id}>{machineOf(p.id) ? `${p.name} · ${machineOf(p.id)}` : p.name}</option>}</For>
               </select>
               <Icon d={ICONS.chevron} size={12} />
             </label>

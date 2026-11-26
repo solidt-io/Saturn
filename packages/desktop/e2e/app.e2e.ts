@@ -20,8 +20,14 @@ const root = mkdtempSync(join(tmpdir(), "saturn-e2e-"));
 const home = join(root, "home");
 const repo = join(root, "demo");
 const env = { ...process.env, SATURN_HOME: home, CLAUDE_CONFIG_DIR: join(root, "claude") };
+// A second saturnd stands in for another machine in [machines].
+const odinHome = join(root, "odin");
+const odinRepo = join(root, "infra");
+const odinEnv = { ...process.env, SATURN_HOME: odinHome, CLAUDE_CONFIG_DIR: join(root, "odin-claude") };
 
 let daemon: Subprocess<"ignore", "pipe", "inherit">;
+let odin: Subprocess<"ignore", "pipe", "inherit">;
+let odinClient: SaturnClient;
 let port = 0;
 let server: ReturnType<typeof Bun.serve>;
 let browser: Browser;
@@ -29,8 +35,14 @@ let page: Page;
 let client: SaturnClient;
 
 async function startDaemon(at: number): Promise<number> {
-  daemon = Bun.spawn([saturnd, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
-  const reader = daemon.stdout.getReader();
+  const [proc, p] = await spawnDaemon(at, env);
+  daemon = proc;
+  return p;
+}
+
+async function spawnDaemon(at: number, e: Record<string, string | undefined>): Promise<[Subprocess<"ignore", "pipe", "inherit">, number]> {
+  const proc = Bun.spawn([saturnd, "--host", "127.0.0.1", "--port", String(at)], { env: e, stdout: "pipe", stderr: "inherit" });
+  const reader = proc.stdout.getReader();
   const utf8 = new TextDecoder();
   let out = "";
   while (true) {
@@ -40,7 +52,7 @@ async function startDaemon(at: number): Promise<number> {
     const m = /listening on 127\.0\.0\.1:(\d+)/.exec(out);
     if (m) {
       reader.releaseLock();
-      return Number(m[1]);
+      return [proc, Number(m[1])];
     }
   }
 }
@@ -65,7 +77,10 @@ beforeAll(async () => {
   requireBinaries(saturnd);
   if (!existsSync(join(dist, "index.html"))) throw new Error("No built UI. Run `bun run --filter @saturn/desktop build:renderer` first.");
   mkdirSync(join(home, "config"), { recursive: true });
-  writeFileSync(join(home, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n`);
+  writeFileSync(
+    join(home, "config", "config.toml"),
+    `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n`,
+  );
   mkdirSync(repo);
   writeFileSync(join(repo, "saturn.toml"), `[commands]\nhello = "echo hello-from-$((40+2))"\n`);
   const git = (...a: string[]) => execFileSync("git", a, { cwd: repo, stdio: "ignore" });
@@ -78,6 +93,17 @@ beforeAll(async () => {
   const token = readToken(home);
   client = new SaturnClient(`ws://127.0.0.1:${port}`, token, false);
   await client.connect();
+
+  mkdirSync(join(odinHome, "config"), { recursive: true });
+  writeFileSync(join(odinHome, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "odin"\n`);
+  mkdirSync(odinRepo);
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: odinRepo, stdio: "ignore" });
+  const [o, odinPort] = await spawnDaemon(0, odinEnv);
+  odin = o;
+  const odinUrl = `ws://127.0.0.1:${odinPort}`;
+  const odinToken = readToken(odinHome);
+  odinClient = new SaturnClient(odinUrl, odinToken, false);
+  await odinClient.connect();
 
   server = Bun.serve({
     port: 0,
@@ -93,20 +119,20 @@ beforeAll(async () => {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   // Stands in for src/host.ts: the same Host interface, answered from the test instead of Electrobun's main process.
   await ctx.addInitScript(
-    ({ url, token, repo }) => {
+    ({ url, token, repo, machines }) => {
       const w = window as unknown as Record<string, unknown>;
       let clip = "";
       w.__opened = [];
       w.saturnHost = {
         platform: "linux",
-        connection: async () => ({ url, token, local: true, error: null }),
+        connection: async () => ({ url, token, local: true, error: null, machines }),
         pickFolder: async () => [repo],
         clipboardRead: async () => clip,
         clipboardWrite: async (t: string) => void (clip = t),
         openExternal: async (u: string) => void (w.__opened as string[]).push(u),
       };
     },
-    { url: `ws://127.0.0.1:${port}`, token, repo },
+    { url: `ws://127.0.0.1:${port}`, token, repo, machines: [{ name: "odin", url: odinUrl, token: odinToken, icon: "🛰️", error: null }] },
   );
   // A failing run leaves a Playwright trace (DOM snapshots, screenshots, console) at $SATURN_E2E_TRACE.
   if (process.env.SATURN_E2E_TRACE) await ctx.tracing.start({ screenshots: true, snapshots: true });
@@ -120,15 +146,18 @@ afterAll(async () => {
   if (process.env.SATURN_E2E_TRACE) await page?.context().tracing.stop({ path: process.env.SATURN_E2E_TRACE });
   await browser?.close();
   client?.close();
+  odinClient?.close();
   server?.stop(true);
   daemon?.kill("SIGTERM");
+  odin?.kill("SIGTERM");
   await daemon?.exited;
+  await odin?.exited;
   rmSync(root, { recursive: true, force: true });
 });
 
 describe("Saturn desktop", () => {
   it("connects to saturnd and adds a project from the folder picker", async () => {
-    await page.locator(".conn-open").waitFor();
+    await page.locator(".machine-here .conn-open").waitFor();
     await page.getByRole("heading", { name: "Welcome to Saturn" }).waitFor();
     await page.getByRole("button", { name: "Choose folders" }).click();
     await page.locator(".project-name", { hasText: "demo" }).waitFor();
@@ -157,7 +186,10 @@ describe("Saturn desktop", () => {
   });
 
   it("starts an agent chat from the composer and talks to it", async () => {
-    await page.getByRole("button", { name: /^New session/ }).first().click();
+    await page
+      .getByRole("button", { name: /^New session/ })
+      .first()
+      .click();
     const composer = page.getByRole("region", { name: "New session" });
     await composer.getByRole("button", { name: "Agent and model" }).click();
     await composer.getByRole("menuitemradio", { name: /^fake/ }).click();
@@ -202,7 +234,7 @@ describe("Saturn desktop", () => {
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();
-    await page.locator(".conn-open").waitFor();
+    await page.locator(".machine-here .conn-open").waitFor();
     await eventually("restored tabs", async () => (await page.locator(".tab-title").allTextContents()).join("|") === before.join("|"));
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
     const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
@@ -269,13 +301,35 @@ describe("Saturn desktop", () => {
     expect((await client.call("board.get", { ref: task.ref })).status).toBe("done");
   });
 
+  it("shows and drives sessions on another machine", async () => {
+    await odinClient.call("projects.add", { paths: [odinRepo] });
+    await page.locator(".project-on", { hasText: "odin" }).waitFor();
+    await page.getByRole("button", { name: "New shell in infra" }).click();
+    const shell = await eventually("a shell on odin", async () => (await odinClient.call("sessions.list", {})).find((s) => s.kind === "shell"));
+    expect((await sessions()).some((s) => s.id === shell.id)).toBe(false);
+    await page.locator(".srow.on .srow-ic", { hasText: "🛰️" }).waitFor();
+    await page.locator(".term:not(.hidden) .xterm-helper-textarea").waitFor({ state: "attached" });
+    await eventually("terminal focus", () => page.evaluate(() => document.activeElement?.classList.contains("xterm-helper-textarea")));
+    await page.keyboard.type("echo remote-$((20+1))\n");
+    await eventually("output on odin", async () =>
+      (await odinClient.call("pty.attach", { id: shell.id, cols: 120, rows: 32 })).scrollback.includes("remote-21"),
+    );
+
+    await page.locator(".sidebar-foot .machine").click();
+    const sheet = page.getByRole("dialog", { name: "Machines" });
+    await sheet.getByRole("button", { name: "Change icon for odin" }).click();
+    await sheet.getByRole("button", { name: "🦀" }).click();
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.locator(".srow.on .srow-ic", { hasText: "🦀" }).waitFor();
+  });
+
   it("reconnects when saturnd restarts", async () => {
     client.close();
     daemon.kill("SIGTERM");
     await daemon.exited;
     await page.getByText("Lost connection to saturnd. Retrying…").waitFor();
     await startDaemon(port);
-    await page.locator(".conn-open").waitFor({ timeout: 20_000 });
+    await page.locator(".machine-here .conn-open").waitFor({ timeout: 20_000 });
     await page.getByText("Lost connection to saturnd").waitFor({ state: "hidden" });
   });
 });

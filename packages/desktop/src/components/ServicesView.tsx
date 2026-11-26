@@ -2,7 +2,8 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup } from
 import { createStore, reconcile } from "solid-js/store";
 import { frameOf, groupLogs } from "@saturn/protocol";
 import type { Level, LogEntry, ServiceAction, ServiceInfo, Session } from "@saturn/protocol";
-import { activeSession, attempt, call, loadServices, openInEditor, openSession, setSt, st } from "../state.ts";
+import { activeSession, attempt, call, homeOf, loadServices, machineName, machineOf, openInEditor, openSession, servicesOf, setSt, st } from "../state.ts";
+import { machineIcon } from "../machines.ts";
 import { gb, shortPath } from "../format.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -232,9 +233,33 @@ function Logs(p: { session: Session; service: string }) {
   );
 }
 
+const projectName = (s: Session) => st.projects.find((p) => p.id === s.projectId)?.name;
+
+/** The checkout to show on a machine: the active session's when it is there, else the newest live one, in the same project if there is one. */
+function sessionOn(machine: string | null): Session | null {
+  const a = activeSession();
+  if (a && machineOf(a.id) === machine) return a;
+  const live = Object.values(st.sessions)
+    .filter((s) => machineOf(s.id) === machine && s.status !== "exited" && !s.parentId)
+    .sort((x, y) => y.lastActivity - x.lastActivity);
+  return (a && live.find((s) => projectName(s) === projectName(a))) ?? live[0] ?? null;
+}
+
+const HERE = "\u0000here";
+
 export function ServicesView() {
-  const session = () => activeSession();
-  const sv = () => (session() ? st.services[session()!.cwd] : undefined);
+  const [picked, setPicked] = createSignal<string | null>(null);
+  const machine = () => {
+    const p = picked();
+    if (p === null) return machineOf(activeSession()?.id);
+    return p === HERE ? null : p;
+  };
+  const session = () => sessionOn(machine());
+  const machines = () => [
+    { id: HERE, label: `${machineIcon(st.hello?.machine)} ${st.hello?.machine ?? "This machine"}` },
+    ...Object.values(st.machines).map((m) => ({ id: m.name, label: `${machineIcon(m.name)} ${m.name}` })),
+  ];
+  const sv = () => (session() ? servicesOf(session()!) : undefined);
   const services = () => sv()?.services ?? [];
   const current = createMemo(
     () =>
@@ -275,10 +300,13 @@ export function ServicesView() {
           <h1>Services</h1>
           <Show when={session()}>
             <p class="page-sub">
-              {st.projects.find((p) => p.id === session()!.projectId)?.name} · {session()!.branch ?? "no branch"}
+              {projectName(session()!)} · {session()!.branch ?? "no branch"}
             </p>
           </Show>
         </div>
+        <Show when={machines().length > 1}>
+          <Segmented label="Machine" value={machine() ?? HERE} options={machines()} onChange={setPicked} />
+        </Show>
         <Show when={sv()?.compose}>
           <button class="btn" disabled={busy()} onClick={() => void act(session()!, "up")}>
             Up all
@@ -297,7 +325,11 @@ export function ServicesView() {
         fallback={
           <div class="empty">
             <h2>No checkout</h2>
-            <p>Open a session first. Services follow the checkout of the session you are in.</p>
+            <p>
+              {picked() !== null
+                ? `Nothing is running on ${machine() ?? machineName(null)}. Open a session there first.`
+                : "Open a session first. Services follow the checkout of the session you are in."}
+            </p>
           </div>
         }
       >
@@ -307,7 +339,9 @@ export function ServicesView() {
             <div class="empty">
               <Show when={sv()} fallback={<p>Loading…</p>}>
                 <h2>No compose file</h2>
-                <p>Saturn looks in {shortPath(session()!.cwd, st.hello?.home)} for compose.yaml or docker-compose.yml, or the file named in saturn.toml:</p>
+                <p>
+                  Saturn looks in {shortPath(session()!.cwd, homeOf(session()!.id))} for compose.yaml or docker-compose.yml, or the file named in saturn.toml:
+                </p>
                 <pre class="code">{'[services]\ncompose = "ops/compose.dev.yaml"\nports = { API_PORT = 3000, DB_PORT = 5432 }'}</pre>
               </Show>
             </div>
@@ -318,7 +352,7 @@ export function ServicesView() {
               <div class="svc-head">
                 <div>Compose project {sv()!.project}</div>
                 <div class="muted small mono" title={sv()!.compose!}>
-                  {sv()!.compose!.startsWith(sv()!.cwd + "/") ? sv()!.compose!.slice(sv()!.cwd.length + 1) : shortPath(sv()!.compose!, st.hello?.home)}
+                  {sv()!.compose!.startsWith(sv()!.cwd + "/") ? sv()!.compose!.slice(sv()!.cwd.length + 1) : shortPath(sv()!.compose!, homeOf(session()!.id))}
                 </div>
               </div>
               <For each={services()}>

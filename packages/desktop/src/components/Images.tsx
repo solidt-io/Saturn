@@ -1,6 +1,6 @@
 import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
 import type { ImageUpload } from "@saturn/protocol";
-import { call, toast } from "../state.ts";
+import { callOn, toast } from "../state.ts";
 
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 const TYPES = IMAGE_ACCEPT.split(",");
@@ -114,23 +114,27 @@ export function PendingStrip(p: { images: PendingImages }) {
 /** Blob URLs for images in saturnd's store; they live as long as the window, since chats show them again and again. */
 const urls = new Map<string, Promise<string>>();
 
-function imageUrl(id: string): Promise<string> {
-  let u = urls.get(id);
+function imageUrl(machine: string | null, id: string): Promise<string> {
+  const key = `${machine ?? ""}:${id}`;
+  let u = urls.get(key);
   if (!u) {
-    u = call("images.get", { id }).then((img) => {
+    u = callOn(machine, "images.get", { id }).then((img) => {
       const bytes = Uint8Array.from(atob(img.data), (c) => c.charCodeAt(0));
       return URL.createObjectURL(new Blob([bytes], { type: img.mediaType }));
     });
-    u.catch(() => urls.delete(id));
-    urls.set(id, u);
+    u.catch(() => urls.delete(key));
+    urls.set(key, u);
   }
   return u;
 }
 
 const [zoomed, setZoomed] = createSignal<string | null>(null);
 
-function StoredImage(p: { id: string }) {
-  const [url] = createResource(() => p.id, (id) => imageUrl(id).catch(() => null));
+function StoredImage(p: { id: string; machine: string | null }) {
+  const [url] = createResource(
+    () => p.id,
+    (id) => imageUrl(p.machine, id).catch(() => null),
+  );
   return (
     <Show when={url()} fallback={<div class="img-thumb img-missing">{url.loading ? "" : "image gone"}</div>}>
       <button class="img-thumb" onClick={() => setZoomed(url()!)} aria-label="Open image" title="Open image">
@@ -140,10 +144,11 @@ function StoredImage(p: { id: string }) {
   );
 }
 
-export function MessageImages(p: { ids: string[] }) {
+/** `machine` is the one that stored the images, as for the session they were sent in. */
+export function MessageImages(p: { ids: string[]; machine: string | null }) {
   return (
     <div class="img-strip">
-      <For each={p.ids}>{(id) => <StoredImage id={id} />}</For>
+      <For each={p.ids}>{(id) => <StoredImage id={id} machine={p.machine} />}</For>
     </div>
   );
 }

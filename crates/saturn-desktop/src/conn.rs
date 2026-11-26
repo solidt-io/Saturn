@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use saturn_base::{config::load_config, paths, token::read_token};
+use saturn_base::config::{RemoteMachine, load_config};
+use saturn_base::{paths, token::read_token};
 use serde::Serialize;
 
 #[derive(Serialize)]
@@ -15,20 +16,57 @@ pub struct Connection {
     pub token: Option<String>,
     pub local: bool,
     pub error: Option<String>,
+    pub machines: Vec<Machine>,
+}
+
+#[derive(Serialize, Debug, PartialEq)]
+pub struct Machine {
+    pub name: String,
+    pub url: String,
+    pub token: Option<String>,
+    pub icon: Option<String>,
+    pub error: Option<String>,
+}
+
+fn machines(list: &[RemoteMachine]) -> Vec<Machine> {
+    list.iter()
+        .map(|m| {
+            let file = m.token_file.as_ref().map(|f| {
+                std::fs::read_to_string(f)
+                    .map(|t| t.trim().to_string())
+                    .map_err(|e| format!("could not read {f}: {e}"))
+            });
+            let (token, error) = match (&m.token, file) {
+                (Some(t), _) => (Some(t.clone()), None),
+                (None, Some(Ok(t))) => (Some(t), None),
+                (None, Some(Err(e))) => (None, Some(e)),
+                (None, None) => (None, None),
+            };
+            Machine {
+                name: m.name.clone(),
+                url: m.url.clone(),
+                token,
+                icon: m.icon.clone(),
+                error,
+            }
+        })
+        .collect()
 }
 
 /// `SATURN_URL` points at a remote saturnd; otherwise the local one, started first if it isn't answering.
+/// Either way the other machines come from `[machines]` in the local config.
 pub fn connection() -> anyhow::Result<Connection> {
+    let p = paths::paths();
+    let cfg = load_config(&p.config)?;
     if let Ok(url) = std::env::var("SATURN_URL") {
         return Ok(Connection {
             url,
             token: std::env::var("SATURN_TOKEN").ok(),
             local: false,
             error: None,
+            machines: machines(&cfg.machines),
         });
     }
-    let p = paths::paths();
-    let cfg = load_config(&p.config)?;
     let error = if healthy(cfg.port) {
         None
     } else {
@@ -39,6 +77,7 @@ pub fn connection() -> anyhow::Result<Connection> {
         token: read_token(&p),
         local: true,
         error,
+        machines: machines(&cfg.machines),
     })
 }
 
@@ -152,6 +191,37 @@ fn start_local_daemon(p: &paths::Paths, port: u16) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn machine_tokens_come_from_the_config_or_a_file() {
+        let dir = std::env::temp_dir().join(format!("saturn-conn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("odin.token");
+        std::fs::write(&file, "secret\n").unwrap();
+        let m = |token: Option<&str>, token_file: Option<String>| RemoteMachine {
+            name: "odin".into(),
+            url: "ws://odin:7318".into(),
+            token: token.map(Into::into),
+            token_file,
+            icon: None,
+        };
+        let got = machines(&[
+            m(Some("inline"), None),
+            m(None, Some(file.display().to_string())),
+            m(None, Some(dir.join("missing").display().to_string())),
+        ]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(got[0].token.as_deref(), Some("inline"));
+        assert_eq!(got[1].token.as_deref(), Some("secret"));
+        assert_eq!(got[2].token, None);
+        assert!(
+            got[2]
+                .error
+                .as_deref()
+                .unwrap()
+                .starts_with("could not read")
+        );
+    }
 
     #[test]
     fn health_probe_reads_the_status_line() {
