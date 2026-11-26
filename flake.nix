@@ -29,7 +29,8 @@
           };
           cargoLock.lockFile = ./Cargo.lock;
           nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook3 ];
-          buildInputs = webkitLibs pkgs ++ [ pkgs.gsettings-desktop-schemas ];
+          # rusqlite builds its own SQLite, but nixpkgs makes libsqlite3-sys link the system one.
+          buildInputs = webkitLibs pkgs ++ [ pkgs.gsettings-desktop-schemas pkgs.sqlite ];
           # The tests run git, sh and real sockets; run them with cargo test in the dev shell.
           doCheck = false;
         };
