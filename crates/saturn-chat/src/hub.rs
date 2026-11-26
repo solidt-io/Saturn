@@ -147,6 +147,7 @@ impl ChatHub {
         let serial = st.serial;
         let weak = Arc::downgrade(&self.inner);
         let (sid, tx) = (s.id.clone(), self.inner.tx.clone());
+        let (msid, mtx) = (s.id.clone(), self.inner.tx.clone());
         let exit_log = log.clone();
         let hooks = DriverHooks {
             log: log.clone(),
@@ -154,6 +155,12 @@ impl ChatHub {
                 let _ = tx.send(ChatEvent::Ref {
                     session_id: sid.clone(),
                     ref_: r,
+                });
+            }),
+            model: Arc::new(move |label| {
+                let _ = mtx.send(ChatEvent::Model {
+                    session_id: msid.clone(),
+                    label,
                 });
             }),
             exit: {

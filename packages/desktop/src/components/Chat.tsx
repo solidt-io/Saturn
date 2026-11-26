@@ -98,7 +98,7 @@ function TaskCard(p: { id: string }) {
       <div class={`chat-task task-${state()}`} aria-label={`Task: ${session()!.title}`}>
         <div class="chat-task-head">
           <span class={`dot ${{ running: "dot-busy", waiting: "dot-busy", failed: "dot-bad", done: "dot-ok", "": "" }[state()]}`} aria-hidden="true" />
-          <span class="chat-task-agent">{[session()!.agent, session()!.model].filter(Boolean).join(" · ")}</span>
+          <span class="chat-task-agent">{[session()!.agent, session()!.modelLabel ?? session()!.model].filter(Boolean).join(" · ")}</span>
           <span class="chat-task-title">{session()!.title}</span>
           <span class="small muted">{label[state()]}</span>
           <span class="chat-task-actions">
@@ -318,7 +318,7 @@ export function Chat(p: { id: string; visible: boolean }) {
         </div>
         <div class="chat-meta small muted">
           <span>
-            {[session()?.agent, session()?.model].filter(Boolean).join(" · ")}
+            {[session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ")}
             {({ full: " · full access", auto: " · auto mode", ask: " · asks before acting" } as const)[session()?.access ?? "ask"]}
           </span>
           <Show when={canSwitch(session())}>

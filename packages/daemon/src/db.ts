@@ -57,6 +57,7 @@ const COLUMNS: [string, string][] = [
   ["ref", "text"],
   ["access", "text not null default 'ask'"],
   ["parent_id", "text"],
+  ["model_label", "text"],
 ];
 
 export function ftsQuery(text: string): string | null {
@@ -84,6 +85,7 @@ function toSession(r: Row): Session {
     kind: s(r.kind) as Session["kind"],
     agent: ns(r.agent),
     model: ns(r.model),
+    modelLabel: ns(r.model_label),
     command: JSON.parse(s(r.command)),
     title: s(r.title),
     titleLocked: n(r.title_locked) === 1,
@@ -180,14 +182,14 @@ export class Store {
     this.db
       .prepare(
         `insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id)
-         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label)
+         values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
            status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
            last_activity = excluded.last_activity, command = excluded.command,
            settled_at = excluded.settled_at, summary_path = excluded.summary_path,
            view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
-           kind = excluded.kind, agent = excluded.agent`,
+           kind = excluded.kind, agent = excluded.agent, model_label = excluded.model_label`,
       )
       .run(
         x.id,
@@ -214,6 +216,7 @@ export class Store {
         x.ref,
         x.access,
         x.parentId,
+        x.modelLabel,
       );
   }
 

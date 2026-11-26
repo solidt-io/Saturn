@@ -5,7 +5,7 @@ import type { Access, ApprovalDecision, ChatItem } from "@saturn/protocol";
 import { claudeHome } from "./detect.ts";
 import { ItemBuffer } from "./log.ts";
 import type { Items } from "./log.ts";
-import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
+import { jsonProcess, lastLine, modelLabel, obj, str, write } from "./driver.ts";
 import { userItem } from "./driver.ts";
 import type { Driver, DriverHooks, DriverOpts, Json, McpServer, Prompt } from "./driver.ts";
 import type { ImageStore } from "../images.ts";
@@ -245,6 +245,18 @@ export class ClaudeDriver implements Driver {
     const env = o.mcp ? { MCP_TOOL_TIMEOUT: String(3600_000), ...o.env } : o.env;
     this.proc = jsonProcess({ ...o, env }, args, (m) => this.onMessage(m), (code, stderr) => this.onExit(code, stderr));
     this.ready = Promise.resolve();
+    this.askSettings();
+  }
+
+  /** The applied settings name the model an alias resolved to and the effort from flags, env or settings files. */
+  private askSettings(): void {
+    write(this.proc, { type: "control_request", request_id: `settings-${this.seq++}`, request: { subtype: "get_settings" } });
+  }
+
+  private onSettings(res: Json): void {
+    const applied = obj(obj(res.response).applied);
+    const label = modelLabel(str(applied.model), str(applied.effort));
+    if (label) this.hooks.model(label);
   }
 
   private onMessage(m: Json): void {
@@ -264,7 +276,14 @@ export class ClaudeDriver implements Driver {
         }
         this.requests.clear();
         log.setBusy(false);
+        // /model or /effort may have changed them during the turn.
+        this.askSettings();
         return;
+      case "control_response": {
+        const res = obj(m.response);
+        if (str(res.request_id).startsWith("settings-") && res.subtype === "success") this.onSettings(res);
+        return;
+      }
       case "control_request": {
         const req = obj(m.request);
         const id = str(m.request_id);

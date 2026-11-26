@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use crate::detect::claude_home;
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, exit_message, js_string, json_process, latch, now_ms, obj, str_,
-    truncate, truthy, user_item, write,
+    ProcEvent, Prompt, Ready, exit_message, js_string, json_process, latch, model_label, now_ms,
+    obj, str_, truncate, truthy, user_item, write,
 };
 use crate::log::{ItemBuffer, Items};
 
@@ -490,6 +490,7 @@ impl ClaudeDriver {
         let (ready_set, ready) = latch();
         ready_set.set(Ok(()));
         let (done_set, done) = latch();
+        shared.ask_settings();
         tokio::spawn(run(shared.clone(), events, done_set));
         Self {
             shared,
@@ -513,6 +514,15 @@ async fn run(s: Arc<Shared>, mut events: mpsc::UnboundedReceiver<ProcEvent>, don
 }
 
 impl Shared {
+    /// The applied settings name the model an alias resolved to and the effort from flags, env or settings files.
+    fn ask_settings(&self) {
+        let n = self.seq.fetch_add(1, Ordering::SeqCst);
+        write(
+            &self.proc,
+            &json!({ "type": "control_request", "request_id": format!("settings-{n}"), "request": { "subtype": "get_settings" } }),
+        );
+    }
+
     fn on_message(&self, m: &Json) {
         let Ok(mut st) = self.state.lock() else {
             return;
@@ -546,6 +556,19 @@ impl Shared {
                 }
                 st.requests.clear();
                 log.set_busy(false);
+                // /model or /effort may have changed them during the turn.
+                self.ask_settings();
+            }
+            "control_response" => {
+                let res = m.obj("response");
+                if res.str("request_id").starts_with("settings-") && res.str("subtype") == "success"
+                {
+                    let applied = res.obj("response").obj("applied");
+                    let label = model_label(applied.str("model"), applied.str("effort"));
+                    if !label.is_empty() {
+                        (self.hooks.model)(label);
+                    }
+                }
             }
             "control_request" => {
                 let req = m.obj("request");

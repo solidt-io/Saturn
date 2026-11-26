@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { relative } from "node:path";
 import { WebSocket } from "ws";
 import type { Access, ApprovalDecision, ChatItem } from "@saturn/protocol";
-import { jsonProcess, lastLine, obj, str, write } from "./driver.ts";
+import { jsonProcess, lastLine, modelLabel, obj, str, write } from "./driver.ts";
 import type { Driver, DriverHooks, DriverOpts, Json, McpServer, Prompt } from "./driver.ts";
 import type { ImageStore } from "../images.ts";
 
@@ -239,14 +239,20 @@ export class CodexDriver implements Driver {
     const policy = codexPolicy(o.access);
     const env = Object.fromEntries(Object.entries(o.env).map(([k, v]) => [`shell_environment_policy.set.${k}`, v]));
     const base = { cwd: o.cwd, ...policy, ...(o.model ? { model: o.model } : {}), config: { ...env, ...codexMcpConfig(o.mcp) } };
+    const report = (r: Json): void => {
+      const label = modelLabel(str(r.model), str(r.reasoningEffort));
+      if (label) this.hooks.model(label);
+    };
     if (o.ref) {
       const r = await this.call("thread/resume", { threadId: o.ref, ...base });
+      report(r);
       const thread = obj(r.thread);
       this.thread = str(thread.id) || o.ref;
       const items = (Array.isArray(thread.turns) ? thread.turns : []).flatMap((t) => (Array.isArray(obj(t).items) ? (obj(t).items as unknown[]) : []));
       this.hooks.log.reset(items.map((it) => codexItem(it, this.cwd, this.images)).filter((x): x is ChatItem => !!x && (x.kind !== "reasoning" || !!x.text)));
     } else {
       const r = await this.call("thread/start", base);
+      report(r);
       this.thread = str(obj(r.thread).id);
       this.hooks.ref(this.thread);
       this.hooks.log.reset(this.hooks.log.ready ? this.hooks.log.items() : []);

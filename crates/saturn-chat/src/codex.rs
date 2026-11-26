@@ -14,8 +14,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, exit_message, id_text, js_string, json_process, latch, obj,
-    stringify, truncate, truthy, write,
+    ProcEvent, Prompt, Ready, exit_message, id_text, js_string, json_process, latch, model_label,
+    obj, stringify, truncate, truthy, write,
 };
 use crate::log::Items;
 
@@ -489,6 +489,13 @@ impl Shared {
         rx
     }
 
+    fn report_model(&self, r: &Json) {
+        let label = model_label(r.str("model"), r.str("reasoningEffort"));
+        if !label.is_empty() {
+            (self.hooks.model)(label);
+        }
+    }
+
     async fn call(&self, method: &str, params: Value) -> Result<Json, String> {
         self.request(method, params)
             .await
@@ -533,6 +540,7 @@ impl Shared {
             params.insert("threadId".into(), json!(r));
             params.extend(base);
             let res = self.call("thread/resume", Value::Object(params)).await?;
+            self.report_model(&res);
             let thread = res.obj("thread");
             let id = if thread.str("id").is_empty() {
                 r.clone()
@@ -554,6 +562,7 @@ impl Shared {
             }
         } else {
             let res = self.call("thread/start", Value::Object(base)).await?;
+            self.report_model(&res);
             let id = res.obj("thread").str("id").to_string();
             if let Ok(mut st) = self.state.lock() {
                 st.thread = id.clone();

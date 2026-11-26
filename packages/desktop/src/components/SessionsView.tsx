@@ -22,7 +22,7 @@ function Hit(p: { hit: SessionHit }) {
           <span>{s().title}</span>
         </div>
         <div class="session-meta">
-          {[project()?.name ?? "removed project", s().branch, s().kind === "agent" ? [s().agent, s().model].filter(Boolean).join(" ") : s().kind]
+          {[project()?.name ?? "removed project", s().branch, s().kind === "agent" ? [s().agent, s().modelLabel ?? s().model].filter(Boolean).join(" ") : s().kind]
             .filter(Boolean)
             .join(" · ")}{" "}
           · {ago(s().lastActivity)}

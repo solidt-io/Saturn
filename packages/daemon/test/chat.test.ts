@@ -8,6 +8,7 @@ import { acpTool } from "../src/chat/acp.ts";
 import { ClaudeReader, claudeHistory, toolSummary } from "../src/chat/claude.ts";
 import { codexHistory, codexItem, innerCommand } from "../src/chat/codex.ts";
 import { accessOf, claudeSessionOf, codexRollout, codexThreadOf, descendants, parseStat } from "../src/chat/detect.ts";
+import { modelLabel, modelName } from "../src/chat/driver.ts";
 import { ItemBuffer } from "../src/chat/log.ts";
 import { ImageStore } from "../src/images.ts";
 import { inheritedEnv } from "../src/env.ts";
@@ -65,6 +66,14 @@ describe("claude chat", () => {
     expect(toolSummary("Bash", { command: "pnpm test\nmore" }, "/r")).toBe("pnpm test");
     expect(toolSummary("Grep", { pattern: "foo", path: "/r/src" }, "/r")).toBe("foo in src");
     expect(toolSummary("mcp__x__y", { q: "find me" }, "/r")).toBe("find me");
+  });
+
+  it("names models the way people say them, with their effort", () => {
+    expect(modelLabel("claude-opus-5-5", "medium")).toBe("Opus 5.5 · medium effort");
+    expect(modelName("claude-haiku-4-5-20251001")).toBe("Haiku 4.5");
+    expect(modelName("claude-sonnet-5")).toBe("Sonnet 5");
+    expect(modelName("claude-opus-5-5[1m]")).toBe("Opus 5.5 (1M)");
+    expect(modelLabel("gpt-6.2-sol", "")).toBe("gpt-6.2-sol");
   });
 });
 

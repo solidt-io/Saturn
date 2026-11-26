@@ -31,10 +31,14 @@ pub enum ChatEvent {
         session_id: String,
         ref_: String,
     },
+    Model {
+        session_id: String,
+        label: String,
+    },
 }
 
 impl ChatEvent {
-    /// The event name and payload as clients get them ("chat.reset", …); None for Ref.
+    /// The event name and payload as clients get them ("chat.reset", …); None for Ref and Model, which only change the session.
     pub fn wire(&self) -> Option<(&'static str, Value)> {
         Some(match self {
             Self::Reset(s) => ("chat.reset", serde_json::to_value(s).unwrap_or_default()),
@@ -58,7 +62,7 @@ impl ChatEvent {
                 "chat.status",
                 json!({ "sessionId": session_id, "busy": busy, "approvals": approvals }),
             ),
-            Self::Ref { .. } => return None,
+            Self::Ref { .. } | Self::Model { .. } => return None,
         })
     }
 
@@ -68,7 +72,8 @@ impl ChatEvent {
             Self::Item { session_id, .. }
             | Self::Delta { session_id, .. }
             | Self::Status { session_id, .. }
-            | Self::Ref { session_id, .. } => session_id,
+            | Self::Ref { session_id, .. }
+            | Self::Model { session_id, .. } => session_id,
         }
     }
 }

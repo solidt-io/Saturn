@@ -421,6 +421,7 @@ impl Core {
             ref_: input.ref_,
             access: input.access.unwrap_or(DEFAULT_ACCESS),
             parent_id: input.parent_id,
+            model_label: None,
         };
         self.store.save_session(&s);
         self.store.index(&s, None);

@@ -107,11 +107,42 @@ pub fn user_item(id: &str, p: &Prompt) -> ChatItem {
     }
 }
 
+/// "claude-opus-5-5" reads as "Opus 5.5", "claude-haiku-4-5-20251001" as "Haiku 4.5"; other ids are kept as they are.
+pub fn model_name(id: &str) -> String {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)^claude-([a-z]+)((?:-\d{1,2})+)(?:-\d{8})?(\[1m\])?$").unwrap()
+    });
+    let Some(m) = RE.captures(id) else {
+        return id.to_string();
+    };
+    let family = &m[1];
+    let version = m[2][1..].split('-').collect::<Vec<_>>().join(".");
+    let wide = if m.get(3).is_some() { " (1M)" } else { "" };
+    format!(
+        "{}{} {version}{wide}",
+        family[..1].to_uppercase(),
+        &family[1..]
+    )
+}
+
+pub fn model_label(model: &str, effort: &str) -> String {
+    let mut parts = Vec::new();
+    if !model.is_empty() {
+        parts.push(model_name(model));
+    }
+    if !effort.is_empty() {
+        parts.push(format!("{effort} effort"));
+    }
+    parts.join(" · ")
+}
+
 #[derive(Clone)]
 pub struct DriverHooks {
     pub log: SharedLog,
     /// The agent assigned or confirmed its session id.
     pub ref_: Arc<dyn Fn(String) + Send + Sync>,
+    /// The agent said which model and effort it runs, as text to show.
+    pub model: Arc<dyn Fn(String) + Send + Sync>,
     /// The process ended; the error is set when it did not end because Saturn stopped it.
     pub exit: Arc<dyn Fn(Option<String>) + Send + Sync>,
 }
@@ -512,5 +543,17 @@ mod tests {
         set.set(2);
         assert_eq!(h.await.ok().flatten(), Some(1));
         assert_eq!(l.get(), Some(1));
+    }
+
+    #[test]
+    fn names_models_the_way_people_say_them() {
+        assert_eq!(
+            model_label("claude-opus-5-5", "medium"),
+            "Opus 5.5 · medium effort"
+        );
+        assert_eq!(model_name("claude-haiku-4-5-20251001"), "Haiku 4.5");
+        assert_eq!(model_name("claude-sonnet-5"), "Sonnet 5");
+        assert_eq!(model_name("claude-opus-5-5[1m]"), "Opus 5.5 (1M)");
+        assert_eq!(model_label("gpt-6.2-sol", ""), "gpt-6.2-sol");
     }
 }

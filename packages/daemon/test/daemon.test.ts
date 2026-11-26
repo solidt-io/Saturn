@@ -130,6 +130,7 @@ describe("saturnd", () => {
       ["assistant", "echo: hello"],
     ]);
     expect(deltas).toBe("echo: hello");
+    expect((await client.call("sessions.list", {})).find((x) => x.id === s.id)).toMatchObject({ model: "m", modelLabel: "Opus 5.5 · medium effort" });
 
     const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
     const second = idle(() => sid);

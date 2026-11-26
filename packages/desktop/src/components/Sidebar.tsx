@@ -11,7 +11,7 @@ function dot(s: Session): string {
 }
 
 function kindLabel(s: Session): string {
-  if (s.kind === "agent") return [s.agent, s.model].filter(Boolean).join(" ");
+  if (s.kind === "agent") return [s.agent, s.modelLabel ?? s.model].filter(Boolean).join(" ");
   return s.kind;
 }
 

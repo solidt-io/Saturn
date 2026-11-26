@@ -484,6 +484,7 @@ mod tests {
             ref_: None,
             access: Access::Ask,
             parent_id: None,
+            model_label: None,
         }
     }
 

@@ -63,6 +63,7 @@ const COLUMNS: &[(&str, &str)] = &[
     ("ref", "text"),
     ("access", "text not null default 'ask'"),
     ("parent_id", "text"),
+    ("model_label", "text"),
 ];
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
@@ -100,6 +101,7 @@ fn to_session(r: &Row) -> rusqlite::Result<Session> {
         kind: SessionKind::parse(&r.get::<_, String>("kind")?),
         agent: r.get("agent")?,
         model: r.get("model")?,
+        model_label: r.get("model_label")?,
         command: serde_json::from_str(&command).unwrap_or_default(),
         title: r.get("title")?,
         title_locked: r.get::<_, i64>("title_locked")? == 1,
@@ -236,14 +238,14 @@ impl Store {
         let command = serde_json::to_string(&x.command).unwrap_or_else(|_| "[]".into());
         let r = self.conn().execute(
             "insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
                status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
                last_activity = excluded.last_activity, command = excluded.command,
                settled_at = excluded.settled_at, summary_path = excluded.summary_path,
                view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
-               kind = excluded.kind, agent = excluded.agent",
+               kind = excluded.kind, agent = excluded.agent, model_label = excluded.model_label",
             params![
                 x.id,
                 x.project_id,
@@ -269,6 +271,7 @@ impl Store {
                 x.ref_,
                 x.access.as_str(),
                 x.parent_id,
+                x.model_label,
             ],
         );
         if let Err(e) = r {

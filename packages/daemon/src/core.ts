@@ -130,6 +130,9 @@ export class Core {
         this.patch(sessionId, { status: busy ? "running" : "idle", lastActivity: Date.now() });
       },
       ref: (sid, ref) => this.patch(sid, { ref }),
+      model: (sid, modelLabel) => {
+        if (this.store.session(sid)?.modelLabel !== modelLabel) this.patch(sid, { modelLabel });
+      },
       opts: (s) => ({ ...this.chatCommand(s), label: s.agent ?? s.driver ?? "agent", cwd: s.cwd, model: s.model, access: s.access, env: this.sessionEnv(s), mcp: this.mcpFor(s) }),
     });
     for (const s of this.store.allSessions()) {
@@ -277,6 +280,7 @@ export class Core {
       ref: input.ref ?? null,
       access: input.access ?? DEFAULT_ACCESS,
       parentId: input.parentId ?? null,
+      modelLabel: null,
     };
     this.store.saveSession(s);
     this.store.index(s);

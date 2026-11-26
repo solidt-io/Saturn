@@ -17,6 +17,8 @@ export interface HubHost {
   status(sessionId: string, busy: boolean, approvals: ChatApproval[]): void;
   /** The agent assigned its own session id. */
   ref(sessionId: string, ref: string): void;
+  /** The agent reported the model and effort it runs. */
+  model(sessionId: string, label: string): void;
   /** How to start the agent for a session: binary, env and so on. */
   opts(s: Session): Omit<DriverOpts, "ref" | "images">;
   images: ImageStore;
@@ -69,6 +71,7 @@ export class ChatHub {
     const hooks = {
       log,
       ref: (id: string) => this.host.ref(s.id, id),
+      model: (label: string) => this.host.model(s.id, label),
       exit: (error: string | null) => {
         if (this.drivers.get(s.id) === driver) this.drivers.delete(s.id);
         if (error) log.notice(error);

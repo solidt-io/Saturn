@@ -163,6 +163,9 @@ pub struct Session {
     pub kind: SessionKind,
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// What the agent says it runs, with its effort, e.g. "Opus 5.5 · medium effort"; None until a chat agent reports it.
+    #[serde(default)]
+    pub model_label: Option<String>,
     pub command: Vec<String>,
     pub title: String,
     pub title_locked: bool,

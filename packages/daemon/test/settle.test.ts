@@ -35,6 +35,7 @@ function session(over: Partial<Session> = {}): Session {
     ref: null,
     access: "ask",
     parentId: null,
+    modelLabel: null,
     ...over,
   };
 }

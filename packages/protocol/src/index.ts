@@ -35,6 +35,8 @@ export interface Session {
   kind: SessionKind;
   agent: string | null;
   model: string | null;
+  /** What the agent says it runs, with its effort, e.g. "Opus 5.5 · medium effort"; null until a chat agent reports it. */
+  modelLabel: string | null;
   command: string[];
   title: string;
   titleLocked: boolean;

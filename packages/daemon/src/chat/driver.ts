@@ -45,6 +45,8 @@ export interface DriverHooks {
   log: ChatLog;
   /** The agent assigned or confirmed its session id. */
   ref(id: string): void;
+  /** The agent said which model and effort it runs, as text to show. */
+  model(label: string): void;
   /** The process ended; error is set when it did not end because Saturn stopped it. */
   exit(error: string | null): void;
 }
@@ -65,6 +67,18 @@ export type Json = Record<string, unknown>;
 
 export const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
 export const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** "claude-opus-5-5" reads as "Opus 5.5", "claude-haiku-4-5-20251001" as "Haiku 4.5"; other ids are kept as they are. */
+export function modelName(id: string): string {
+  const m = /^claude-([a-z]+)((?:-\d{1,2})+)(?:-\d{8})?(\[1m\])?$/i.exec(id);
+  if (!m) return id;
+  const version = m[2].slice(1).split("-").join(".");
+  return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${version}${m[3] ? " (1M)" : ""}`;
+}
+
+export function modelLabel(model: string, effort: string): string {
+  return [model ? modelName(model) : "", effort ? `${effort} effort` : ""].filter(Boolean).join(" · ");
+}
 
 /** Spawns a JSON-lines child process and keeps the end of its stderr for error messages. */
 export function jsonProcess(

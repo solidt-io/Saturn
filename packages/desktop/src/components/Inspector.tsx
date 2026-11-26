@@ -182,7 +182,7 @@ export function Inspector(p: { session: Session }) {
           </Show>
           <Show when={p.session.kind === "agent"}>
             <dt>agent</dt>
-            <dd>{[p.session.agent, p.session.model].filter(Boolean).join(" · ")}</dd>
+            <dd>{[p.session.agent, p.session.modelLabel ?? p.session.model].filter(Boolean).join(" · ")}</dd>
           </Show>
           <dt>started</dt>
           <dd>{agoText(p.session.createdAt)}</dd>

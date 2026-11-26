@@ -19,6 +19,17 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
                 let r = ref_.clone();
                 c.patch(session_id, |s| s.ref_ = Some(r));
             }
+            ChatEvent::Model { session_id, label } => {
+                if c.store
+                    .session(session_id)
+                    .and_then(|s| s.model_label)
+                    .as_deref()
+                    != Some(label)
+                {
+                    let l = label.clone();
+                    c.patch(session_id, |s| s.model_label = Some(l));
+                }
+            }
             ChatEvent::Status {
                 session_id, busy, ..
             } => {

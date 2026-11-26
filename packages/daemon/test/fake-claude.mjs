@@ -54,6 +54,8 @@ if (!args.includes("--input-format")) {
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
       else if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
       else reply(`echo: ${text}`);
+    } else if (m.type === "control_request" && m.request.subtype === "get_settings") {
+      out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { applied: { model: "claude-opus-5-5", effort: "medium" } } } });
     } else if (m.type === "control_response") {
       reply(m.response.response.behavior === "allow" ? "ran it" : "declined");
     }
