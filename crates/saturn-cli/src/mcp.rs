@@ -2,7 +2,7 @@ use std::future::Future;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use saturn_base::protocol::{AgentDef, Task, TaskStatus};
+use saturn_base::protocol::{AgentDef, BoardTask, Task, TaskStatus};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -133,6 +133,7 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
         listing
     };
     let task = json!({ "type": "string", "description": "The task id that delegate returned." });
+    let board_ref = json!({ "type": "string", "description": "The board task as \"project/id\", or an id in this project." });
     Ok(vec![
         Tool {
             name: "delegate",
@@ -175,7 +176,124 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
             description: "Stop a task's agent. Its conversation is kept, so the user can still read it.".into(),
             input_schema: json!({ "type": "object", "properties": { "task": task }, "required": ["task"] }),
         },
+        Tool {
+            name: "tasks_list",
+            description: "List the tasks on the user's Saturn board, a kanban of markdown files per project: status, what each waits for, and subtasks. The user plans work there; check it before starting something big, and add what you find with task_create.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "project": { "type": "string", "description": "A project name. Leave out for this project; \"*\" for every project." },
+                    "status": { "type": "string", "enum": BOARD_STATUSES, "description": "Only tasks in this column." },
+                },
+            }),
+        },
+        Tool {
+            name: "task_read",
+            description: "Read a board task in full: its markdown, subtasks and what it waits for. Without a task, the one you were sent to work on.".into(),
+            input_schema: json!({ "type": "object", "properties": { "task": board_ref } }),
+        },
+        Tool {
+            name: "task_create",
+            description: "Add a task to the board, for work found along the way that should not be done now, or that must be in place before something else. It starts in backlog.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string" },
+                    "description": { "type": "string", "description": "Markdown: the goal, context and what done means." },
+                    "subtasks": { "type": "array", "items": { "type": "string" }, "description": "Steps small enough to hand to one agent each." },
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Tasks that must be done first, as \"project/id\" or an id in the same project." },
+                    "project": { "type": "string", "description": "A project name. Leave out for this project." },
+                    "status": { "type": "string", "enum": ["backlog", "ready"], "description": "backlog (default) or ready to start." },
+                },
+                "required": ["title"],
+            }),
+        },
+        Tool {
+            name: "task_update",
+            description: "Change a board task: status, title, description, what it waits for, or add subtasks. Only the user moves a task to done; set review when the work is ready to check. Without a task, the one you were sent to work on.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "task": board_ref,
+                    "status": { "type": "string", "enum": ["backlog", "ready", "doing", "blocked", "review"] },
+                    "title": { "type": "string" },
+                    "description": { "type": "string", "description": "Replaces the markdown under the title, subtasks included; read the task first." },
+                    "blocked_by": { "type": "array", "items": { "type": "string" }, "description": "Replaces the list of tasks this one waits for." },
+                    "add_subtasks": { "type": "array", "items": { "type": "string" } },
+                },
+            }),
+        },
+        Tool {
+            name: "task_review",
+            description: "Say the subtask you were sent from the board is finished. It is marked for the user's review with your note; the user ticks it off.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "note": { "type": "string", "description": "What you did and what the user should check." } },
+                "required": ["note"],
+            }),
+        },
     ])
+}
+
+const BOARD_STATUSES: [&str; 6] = ["backlog", "ready", "doing", "blocked", "review", "done"];
+
+fn strings(v: Option<&Value>) -> Option<Vec<String>> {
+    match v? {
+        Value::Array(a) => Some(
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect(),
+        ),
+        Value::String(x) => Some(
+            x.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn board_text(t: &BoardTask, full: bool) -> String {
+    let column = if t.column != t.status {
+        format!("{} (blocked)", t.status.as_str())
+    } else {
+        t.status.as_str().to_string()
+    };
+    let done = t.subtasks.iter().filter(|s| s.done).count();
+    let mut head = format!("{} \"{}\": {column}", t.ref_, t.title);
+    if !t.subtasks.is_empty() {
+        head.push_str(&format!(", {done}/{} subtasks done", t.subtasks.len()));
+    }
+    if !t.waiting_on.is_empty() {
+        head.push_str(&format!(", waits for {}", t.waiting_on.join(", ")));
+    }
+    if !full {
+        return head;
+    }
+    let subs = t
+        .subtasks
+        .iter()
+        .map(|s| {
+            let state = if s.done {
+                "done"
+            } else if s.review {
+                "in review"
+            } else if s.session_id.is_some() {
+                "sent to an agent"
+            } else {
+                "open"
+            };
+            format!("{}. {} ({state})", s.index, s.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = head;
+    if !subs.is_empty() {
+        out.push_str(&format!("\n\nSubtasks:\n{subs}"));
+    }
+    out.push_str(&format!("\n\nFile: {}\n\n{}", t.path, t.body));
+    out
 }
 
 async fn list_tasks<C: Rpc>(c: &C, parent: &str) -> anyhow::Result<String> {
@@ -240,6 +358,91 @@ async fn run_tool<C: Rpc>(
         "stop" => Ok(task_text(
             &call_as(c, "tasks.stop", json!({ "id": task })).await?,
         )),
+        "tasks_list" => {
+            let p = match s(a.get("project")) {
+                "*" => json!({}),
+                "" => json!({ "session": parent }),
+                x => json!({ "project": x }),
+            };
+            let list: Vec<BoardTask> = call_as(c, "board.list", p).await?;
+            let want = s(a.get("status"));
+            let lines: Vec<String> = list
+                .iter()
+                .filter(|t| want.is_empty() || t.column.as_str() == want)
+                .map(|t| board_text(t, false))
+                .collect();
+            Ok(if lines.is_empty() {
+                "No tasks on the board here yet.".into()
+            } else {
+                lines.join("\n")
+            })
+        }
+        "task_read" => {
+            let t: BoardTask = call_as(
+                c,
+                "board.get",
+                json!({ "ref": s(a.get("task")), "session": parent }),
+            )
+            .await?;
+            Ok(board_text(&t, true))
+        }
+        "task_create" => {
+            let mut p = Map::new();
+            p.insert("session".into(), parent.into());
+            p.insert("title".into(), s(a.get("title")).into());
+            for (from, to) in [
+                ("description", "body"),
+                ("project", "project"),
+                ("status", "status"),
+            ] {
+                let v = s(a.get(from));
+                if !v.is_empty() {
+                    p.insert(to.into(), v.into());
+                }
+            }
+            if let Some(v) = strings(a.get("subtasks")) {
+                p.insert("subtasks".into(), json!(v));
+            }
+            if let Some(v) = strings(a.get("blocked_by")) {
+                p.insert("blockedBy".into(), json!(v));
+            }
+            let t: BoardTask = call_as(c, "board.create", Value::Object(p)).await?;
+            Ok(format!("Added {}", board_text(&t, false)))
+        }
+        "task_update" => {
+            let mut p = Map::new();
+            p.insert("session".into(), parent.into());
+            p.insert("ref".into(), s(a.get("task")).into());
+            for (from, to) in [
+                ("title", "title"),
+                ("status", "status"),
+                ("description", "body"),
+            ] {
+                if let Some(v) = a.get(from).and_then(Value::as_str) {
+                    p.insert(to.into(), v.into());
+                }
+            }
+            if let Some(v) = strings(a.get("blocked_by")) {
+                p.insert("blockedBy".into(), json!(v));
+            }
+            if let Some(v) = strings(a.get("add_subtasks")) {
+                p.insert("addSubtasks".into(), json!(v));
+            }
+            let t: BoardTask = call_as(c, "board.update", Value::Object(p)).await?;
+            Ok(format!("Updated {}", board_text(&t, false)))
+        }
+        "task_review" => {
+            let t: BoardTask = call_as(
+                c,
+                "board.review",
+                json!({ "session": parent, "note": s(a.get("note")) }),
+            )
+            .await?;
+            Ok(format!(
+                "Marked for review. The user ticks it off. {}",
+                board_text(&t, false)
+            ))
+        }
         _ => anyhow::bail!("unknown tool {name}"),
     }
 }
@@ -261,7 +464,7 @@ async fn handle<C: Rpc>(c: &C, parent: &str, m: Value) -> Option<Value> {
                     "protocolVersion": if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] },
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "saturn", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Saturn runs other coding agents as background tasks: delegate starts one, wait returns its answer.",
+                    "instructions": "Saturn runs other coding agents as background tasks: delegate starts one, wait returns its answer. The user also keeps a board of tasks per project (tasks_list, task_read, task_create, task_update); when you were sent a subtask from it, finish with task_review.",
                 },
             })
         }
@@ -492,7 +695,21 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["delegate", "wait", "status", "send", "stop"]);
+        assert_eq!(
+            names,
+            [
+                "delegate",
+                "wait",
+                "status",
+                "send",
+                "stop",
+                "tasks_list",
+                "task_read",
+                "task_create",
+                "task_update",
+                "task_review"
+            ]
+        );
         assert_eq!(
             tools[0]["inputSchema"]["properties"]["agent"]["enum"],
             json!(["fake", "solo"])

@@ -3,6 +3,7 @@ import { SaturnClient } from "@saturn/protocol/client";
 import type {
   AgentDef,
   Attachment,
+  BoardTask,
   ChatItem,
   ChatState,
   ForgeState,
@@ -36,7 +37,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings";
+export type View = "terminal" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings";
 
 export interface ComposerSeed {
   projectId: string;
@@ -63,6 +64,7 @@ export interface State {
   usage: Usage | null;
   wiki: WikiStatus | null;
   forge: ForgeState | null;
+  board: BoardTask[];
   services: Record<string, ServicesState>;
   agents: AgentDef[];
   composer: boolean;
@@ -93,6 +95,7 @@ export const [st, setSt] = createStore<State>({
   usage: null,
   wiki: null,
   forge: null,
+  board: [],
   services: {},
   agents: [],
   composer: false,
@@ -169,6 +172,7 @@ async function loadAll(): Promise<void> {
   ]);
   void call("forge.get", {}).then((f) => setSt("forge", reconcile(f)), () => {});
   void call("keys.get", {}).then((k) => setSt("keys", k), () => {});
+  loadBoard();
   const map: Record<string, Session> = {};
   for (const s of sessions) map[s.id] = s;
   setSt({ hello, projects, agents, wiki, error: null, chats: {} });
@@ -181,6 +185,18 @@ async function loadAll(): Promise<void> {
     if (latest) openSession(latest.id);
   }
   void refreshUsage(false);
+}
+
+let boardTimer: ReturnType<typeof setTimeout> | undefined;
+/** The board is read from the markdown files each time, so edits made by hand show up on the next load. */
+export function loadBoard(): void {
+  clearTimeout(boardTimer);
+  boardTimer = setTimeout(() => {
+    void call("board.list", {}).then(
+      (list) => setSt("board", reconcile(list, { key: "ref" })),
+      () => {},
+    );
+  }, 50);
 }
 
 export async function refreshUsage(refresh: boolean): Promise<void> {
@@ -252,6 +268,7 @@ export async function init(): Promise<void> {
   );
   client.on("usage.changed", (u) => setSt("usage", u));
   client.on("wiki.changed", (w) => setSt("wiki", w));
+  client.on("board.changed", () => loadBoard());
   client.on("forge.changed", (f) => setSt("forge", reconcile(f)));
   client.on("services.changed", (sv) => setSt("services", sv.cwd, reconcile(sv)));
   client.on("keys.changed", (k) => setSt("keys", k));

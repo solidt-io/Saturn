@@ -3,6 +3,7 @@ import type { Session } from "@saturn/protocol";
 import { activeSession, addProject, newShell, openSession, setSt, st } from "../state.ts";
 import { ago } from "../format.ts";
 import { forgeBadge } from "./ForgeView.tsx";
+import { boardBadge } from "./BoardView.tsx";
 import { keyOf, pretty, title } from "../keys.ts";
 
 function dot(s: Session): string {
@@ -63,6 +64,12 @@ export function Sidebar() {
       <div class="navlinks">
         <button classList={{ navlink: true, on: st.view === "terminal" }} onClick={() => setSt("view", "terminal")}>
           Workspace
+        </button>
+        <button classList={{ navlink: true, on: st.view === "board" }} onClick={() => setSt("view", "board")} title={title("Board", "view.board")}>
+          Board
+          <Show when={boardBadge()}>
+            <span class="count">{boardBadge()}</span>
+          </Show>
         </button>
         <button classList={{ navlink: true, on: st.view === "sessions" }} onClick={() => setSt("view", "sessions")} title={title("Sessions", "view.sessions")}>
           Sessions

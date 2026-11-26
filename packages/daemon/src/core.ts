@@ -66,6 +66,10 @@ export type Emit = <E extends EventName>(event: E, data: Events[E]) => void;
 
 type Handlers = { [M in Method]: (p: Params<M>) => Result<M> | Promise<Result<M>> };
 
+const rustOnly = (): never => {
+  throw new Error("the board needs the Rust saturnd");
+};
+
 function id(): string {
   return randomBytes(6).toString("base64url");
 }
@@ -1215,6 +1219,14 @@ export class Core {
       "forge.open": ({ forge, repo, number, mode }) => this.forgeOpen(forge, repo, number, mode),
       "forge.approve": ({ forge, repo, number }) => this.forgeApprove(forge, repo, number),
       "forge.clone": ({ forge, repo, dir }) => this.forgeClone(forge, repo, dir),
+      "board.list": rustOnly,
+      "board.get": rustOnly,
+      "board.create": rustOnly,
+      "board.update": rustOnly,
+      "board.subtask": rustOnly,
+      "board.send": rustOnly,
+      "board.review": rustOnly,
+      "board.remove": rustOnly,
       "projects.clone": ({ url, dir }) => this.projectClone(url, dir),
     };
   }

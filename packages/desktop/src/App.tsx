@@ -15,6 +15,7 @@ import { SettleModal } from "./components/SettleModal.tsx";
 import { AddProject } from "./components/AddProject.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
+import { BoardView } from "./components/BoardView.tsx";
 import { ServicesView } from "./components/ServicesView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { KeysHelp } from "./components/KeysHelp.tsx";
@@ -124,6 +125,9 @@ export function App() {
         <Sidebar />
         <main class="center">
           <Switch>
+            <Match when={st.view === "board"}>
+              <BoardView />
+            </Match>
             <Match when={st.view === "usage"}>
               <UsageView />
             </Match>

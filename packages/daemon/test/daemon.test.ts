@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -374,6 +374,67 @@ describe("saturnd", () => {
     const cfg = readFileSync(join(paths().config, "config.toml"), "utf8");
     expect(cfg).toContain("03:30");
     expect(cfg).toContain("[agents.echo]");
+  });
+
+  it.skipIf(!process.env.SATURN_DAEMON_BIN)("keeps a board of markdown tasks that agents read and update over MCP", async () => {
+    const tasksDir = join(root, "wiki", "projects", "demo", "tasks");
+    const main = await client.call("board.create", {
+      project: "demo",
+      title: "Terminal provider",
+      body: "Why it matters.",
+      blockedBy: ["dinero-access"],
+      subtasks: ["PTY adapter", "Tests"],
+    });
+    expect(main).toMatchObject({ ref: "demo/terminal-provider", status: "backlog", column: "blocked", waitingOn: ["demo/dinero-access"] });
+    const dep = await client.call("board.create", { project: project.id, title: "Dinero access", status: "ready" });
+    expect(dep.ref).toBe("demo/dinero-access");
+    await client.call("board.update", { ref: dep.ref, status: "done" });
+    expect((await client.call("board.get", { ref: main.ref })).column).toBe("backlog");
+
+    const file = join(tasksDir, "terminal-provider.md");
+    expect(readFileSync(file, "utf8")).toContain("## Subtasks\n\n- [ ] PTY adapter\n- [ ] Tests\n");
+    appendFileSync(file, "- [ ] Written by hand\n");
+    expect((await client.call("board.get", { ref: main.ref })).subtasks.map((s) => s.text)).toEqual(["PTY adapter", "Tests", "Written by hand"]);
+
+    const sent = await client.call("board.send", { ref: main.ref, index: 0, agent: "fake", model: "m" });
+    expect(sent.task.status).toBe("doing");
+    expect(sent.task.subtasks[0].sessionId).toBe(sent.session.id);
+    expect(sent.session.prompt).toContain("Subtask: PTY adapter");
+    await expect(client.call("board.send", { ref: main.ref, index: 0, agent: "fake" })).rejects.toThrow(/already has/);
+
+    const cli = join(process.env.SATURN_DAEMON_BIN!, "..", "saturn");
+    const mcp = Bun.spawn([cli, "mcp", "--parent", sent.session.id], {
+      env: { ...process.env, SATURN_URL: `ws://127.0.0.1:${daemon.port}` },
+      stdin: "pipe",
+      stdout: "pipe",
+    });
+    const lines = createInterface({ input: Readable.fromWeb(mcp.stdout as never) })[Symbol.asyncIterator]();
+    let n = 0;
+    const rpc = async (method: string, params: object = {}): Promise<Record<string, any>> => {
+      mcp.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: ++n, method, params }) + "\n");
+      return JSON.parse((await lines.next()).value as string);
+    };
+    const tool = async (name: string, args: object) => (await rpc("tools/call", { name, arguments: args })).result;
+    await rpc("initialize", { protocolVersion: "2025-06-18" });
+    const names = (await rpc("tools/list")).result.tools.map((t: { name: string }) => t.name);
+    expect(names).toEqual(expect.arrayContaining(["tasks_list", "task_read", "task_create", "task_update", "task_review"]));
+
+    expect((await tool("task_read", {})).content[0].text).toContain("0. PTY adapter (sent to an agent)");
+    expect(await tool("task_update", { status: "done" })).toMatchObject({ isError: true });
+    expect((await tool("task_create", { title: "Dinero webhook", subtasks: "a, b" })).content[0].text).toContain("demo/dinero-webhook");
+    expect((await tool("tasks_list", {})).content[0].text).toContain('demo/dinero-webhook "Dinero webhook": backlog');
+    expect((await tool("task_review", { note: "adapter in src/pty.ts" })).content[0].text).toContain("Marked for review");
+    mcp.stdin.end();
+    await mcp.exited;
+
+    const reviewed = await client.call("board.get", { ref: main.ref });
+    expect(reviewed.subtasks[0]).toMatchObject({ review: true, done: false });
+    expect(readFileSync(file, "utf8")).toContain("  > fake: adapter in src/pty.ts");
+    const ticked = await client.call("board.subtask", { ref: main.ref, index: 0, done: true });
+    expect(ticked.subtasks[0]).toMatchObject({ review: false, done: true });
+    expect((await client.call("board.list", { project: "demo" })).map((t) => t.id)).toEqual(["dinero-access", "dinero-webhook", "terminal-provider"]);
+    await client.call("board.remove", { ref: "demo/dinero-webhook" });
+    expect(existsSync(join(tasksDir, "dinero-webhook.md"))).toBe(false);
   });
 
   it("settles a session into the project wiki and finds it again", async () => {

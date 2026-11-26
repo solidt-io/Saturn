@@ -41,6 +41,7 @@ export const ACTIONS: Action[] = [
   { id: "tab.close", group: "Tabs", label: "Close tab (session keeps running)", keys: "Ctrl+Shift+W", run: () => st.active && closeTab(st.active) },
   { id: "tab.next", group: "Tabs", label: "Next tab", keys: "Ctrl+Tab", run: () => cycleTab(1) },
   { id: "tab.prev", group: "Tabs", label: "Previous tab", keys: "Ctrl+Shift+Tab", run: () => cycleTab(-1) },
+  { id: "view.board", group: "Views", label: "Board: tasks per project", keys: "Ctrl+Shift+B", run: view("board") },
   { id: "view.sessions", group: "Views", label: "Sessions: search all", keys: "Ctrl+Shift+S", run: view("sessions") },
   { id: "view.forge", group: "Views", label: "Forge: reviews, PRs and issues", keys: "Ctrl+Shift+G", run: view("forge") },
   { id: "view.services", group: "Views", label: "Services for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
@@ -222,8 +223,8 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 export function handleKey(e: KeyboardEvent): boolean {
   if (st.capturing) return false;
   const c = combo(e);
-  // An open menu inside a dialog closes itself first.
-  if (c === "Escape" && document.querySelector("[data-popover=open]")) return false;
+  // An open menu inside a dialog, or a dialog that handles Escape itself, closes itself first.
+  if (c === "Escape" && document.querySelector("[data-popover=open], [data-escape=self]")) return false;
   if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding)) {
     setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false });
     return true;

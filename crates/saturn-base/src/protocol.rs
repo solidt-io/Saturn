@@ -765,3 +765,80 @@ pub struct RpcRequest {
     #[serde(default)]
     pub params: Option<serde_json::Value>,
 }
+
+/// A column on the project board. Only the user moves a task to done; an agent stops at review.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BoardStatus {
+    #[default]
+    Backlog,
+    Ready,
+    Doing,
+    Blocked,
+    Review,
+    Done,
+}
+
+impl BoardStatus {
+    pub const ALL: [BoardStatus; 6] = [
+        Self::Backlog,
+        Self::Ready,
+        Self::Doing,
+        Self::Blocked,
+        Self::Review,
+        Self::Done,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Backlog => "backlog",
+            Self::Ready => "ready",
+            Self::Doing => "doing",
+            Self::Blocked => "blocked",
+            Self::Review => "review",
+            Self::Done => "done",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s.trim())
+    }
+}
+
+/// A checklist line in a task's markdown.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Subtask {
+    pub index: usize,
+    pub text: String,
+    pub done: bool,
+    /// The agent it was sent to says it is finished; the user ticks it off.
+    pub review: bool,
+    pub session_id: Option<String>,
+    /// The quoted lines under it, such as the note an agent left with its review.
+    pub notes: Vec<String>,
+}
+
+/// A task on the board: one markdown file in the project's wiki folder, tasks/<id>.md.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardTask {
+    /// "<project>/<id>", which blocked_by lines use too.
+    #[serde(rename = "ref")]
+    pub ref_: String,
+    pub id: String,
+    pub project_id: String,
+    pub title: String,
+    pub status: BoardStatus,
+    /// Where it shows: blocked while a task it waits for is not done, otherwise its status.
+    pub column: BoardStatus,
+    pub blocked_by: Vec<String>,
+    /// The tasks in blocked_by that are not done, or that Saturn cannot find.
+    pub waiting_on: Vec<String>,
+    /// The markdown under the title, subtasks included.
+    pub body: String,
+    pub subtasks: Vec<Subtask>,
+    pub created: Option<String>,
+    pub updated_at: i64,
+    pub path: String,
+}

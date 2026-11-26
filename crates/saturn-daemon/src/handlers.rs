@@ -28,6 +28,87 @@ struct Id {
 }
 
 #[derive(Deserialize)]
+struct BoardList {
+    project: Option<String>,
+    session: Option<String>,
+}
+
+/// `session` is set when an agent calls through its MCP tools: it gives the home project, the task it was sent for,
+/// and holds it back from marking anything done.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardGet {
+    #[serde(rename = "ref")]
+    ref_: Option<String>,
+    session: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardCreate {
+    project: Option<String>,
+    session: Option<String>,
+    title: String,
+    body: Option<String>,
+    status: Option<BoardStatus>,
+    blocked_by: Option<Vec<String>>,
+    #[serde(default)]
+    subtasks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardUpdate {
+    #[serde(rename = "ref")]
+    ref_: Option<String>,
+    session: Option<String>,
+    title: Option<String>,
+    status: Option<BoardStatus>,
+    body: Option<String>,
+    blocked_by: Option<Vec<String>>,
+    #[serde(default)]
+    add_subtasks: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardSubtask {
+    #[serde(rename = "ref")]
+    ref_: String,
+    index: usize,
+    text: Option<String>,
+    done: Option<bool>,
+    #[serde(default)]
+    remove: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardSend {
+    #[serde(rename = "ref")]
+    ref_: String,
+    index: usize,
+    agent: String,
+    model: Option<String>,
+    repo: Option<String>,
+    branch: Option<String>,
+    access: Option<Access>,
+}
+
+#[derive(Deserialize)]
+struct BoardReview {
+    session: String,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BoardRef {
+    #[serde(rename = "ref")]
+    ref_: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProjectsAdd {
     name: Option<String>,
@@ -677,6 +758,113 @@ impl Core {
                 let sid = a.id.clone();
                 tokio::spawn(async move { me.chat.stop(&sid).await });
                 ok(c.task(&c.session(&a.id)?))
+            }
+
+            "board.list" => {
+                let a: BoardList = p(params)?;
+                let home = c.board_home(a.session.as_deref())?.map(|h| h.id);
+                ok(c.board_list(a.project.as_deref().or(home.as_deref()))?)
+            }
+            "board.get" => {
+                let a: BoardGet = p(params)?;
+                let home = c.board_home(a.session.as_deref())?;
+                match (a.ref_.filter(|r| !r.trim().is_empty()), &a.session) {
+                    (Some(r), _) => ok(c.board_get(&r, home.as_ref())?),
+                    (None, Some(sid)) => match c.board_for_session(sid) {
+                        Some((t, _)) => ok(t),
+                        None => anyhow::bail!(
+                            "this conversation was not sent a task from the board; name one"
+                        ),
+                    },
+                    (None, None) => anyhow::bail!("which task?"),
+                }
+            }
+            "board.create" => {
+                let a: BoardCreate = p(params)?;
+                let project = match (
+                    a.project.filter(|x| !x.trim().is_empty()),
+                    c.board_home(a.session.as_deref())?,
+                ) {
+                    (Some(x), _) => c.find_project(&x)?,
+                    (None, Some(h)) => h,
+                    (None, None) => anyhow::bail!("which project?"),
+                };
+                ok(c.board_create(
+                    &project,
+                    &a.title,
+                    crate::board::Patch {
+                        status: a.status,
+                        body: a.body,
+                        blocked_by: a.blocked_by,
+                        add_subtasks: a.subtasks,
+                        ..Default::default()
+                    },
+                )?)
+            }
+            "board.update" => {
+                let a: BoardUpdate = p(params)?;
+                let home = c.board_home(a.session.as_deref())?;
+                let r = match (a.ref_.filter(|r| !r.trim().is_empty()), &a.session) {
+                    (Some(r), _) => r,
+                    (None, Some(sid)) => {
+                        c.board_for_session(sid)
+                            .map(|(t, _)| t.ref_)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!(
+                                    "this conversation was not sent a task from the board; name one"
+                                )
+                            })?
+                    }
+                    (None, None) => anyhow::bail!("which task?"),
+                };
+                ok(c.board_update(
+                    &r,
+                    home.as_ref(),
+                    crate::board::Patch {
+                        title: a.title,
+                        status: a.status,
+                        body: a.body,
+                        blocked_by: a.blocked_by,
+                        add_subtasks: a.add_subtasks,
+                    },
+                    a.session.is_some(),
+                )?)
+            }
+            "board.subtask" => {
+                let a: BoardSubtask = p(params)?;
+                ok(c.board_subtask(
+                    &a.ref_,
+                    a.index,
+                    crate::board::SubtaskEdit {
+                        text: a.text,
+                        done: a.done,
+                        remove: a.remove,
+                    },
+                )?)
+            }
+            "board.send" => {
+                let a: BoardSend = p(params)?;
+                let (task, session) = c.board_send(
+                    &a.ref_,
+                    a.index,
+                    crate::board::Send {
+                        agent: a.agent,
+                        model: a.model,
+                        repo: a.repo,
+                        branch: a.branch,
+                        access: a.access,
+                    },
+                )?;
+                ok(json!({ "task": task, "session": session }))
+            }
+            "board.review" => {
+                let a: BoardReview = p(params)?;
+                ok(c.board_review(&a.session, a.note.as_deref().unwrap_or(""))?)
+            }
+            "board.remove" => {
+                let a: BoardRef = p(params)?;
+                c.board_remove(&a.ref_)?;
+                Ok(Value::Null)
             }
 
             "config.repo" => {

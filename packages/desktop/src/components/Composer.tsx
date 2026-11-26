@@ -14,7 +14,7 @@ const ACCESS: { value: Access; label: string; title: string }[] = [
   { value: "full", label: "Full access", title: "Runs commands and edits files without asking." },
 ];
 
-function remembered(): { agent: string; model: string; view?: SessionView } | null {
+export function remembered(): { agent: string; model: string; view?: SessionView } | null {
   try {
     return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
   } catch {

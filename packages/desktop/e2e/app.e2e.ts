@@ -223,6 +223,53 @@ describe("Saturn desktop", () => {
     expect(existsSync(join(root, "clones", "shared", "saturn.toml"))).toBe(true);
   });
 
+  it.skipIf(!process.env.SATURN_DAEMON_BIN)("tracks a task on the board and sends a subtask to an agent", async () => {
+    await page.locator(".navlink", { hasText: "Board" }).click();
+    await page.getByRole("heading", { name: "Board" }).waitFor();
+    await page.getByRole("button", { name: "New task" }).click();
+    const form = page.getByRole("dialog", { name: "New task" });
+    await form.getByLabel("Project").selectOption({ label: "demo" });
+    await form.getByLabel("Title").fill("Set up API keys");
+    await form.getByLabel(/Subtasks/).fill("Make a sandbox account\nWrite the client");
+    await form.getByRole("button", { name: "Create" }).click();
+
+    const detail = page.getByRole("dialog", { name: "Set up API keys" });
+    await detail.getByText("Make a sandbox account").waitFor();
+    const [task] = await client.call("board.list", {});
+    expect(task.ref).toBe("demo/set-up-api-keys");
+    expect(task.path.endsWith("/tasks/set-up-api-keys.md")).toBe(true);
+
+    await detail.getByRole("checkbox", { name: "Done: Make a sandbox account" }).check();
+    await eventually("the first subtask done", async () => (await client.call("board.get", { ref: task.ref })).subtasks[0].done);
+
+    const second = detail.locator(".board-sub", { hasText: "Write the client" });
+    await second.getByRole("button", { name: "Send to agent" }).click();
+    await second.getByRole("button", { name: "Start" }).click();
+    const sent = await eventually("the subtask linked to a session", async () => {
+      const t = await client.call("board.get", { ref: task.ref });
+      return t.subtasks[1].sessionId ? t : null;
+    });
+    expect(sent.status).toBe("doing");
+    await second.getByRole("button", { name: "Open" }).waitFor();
+
+    await client.call("board.review", { session: sent.subtasks[1].sessionId!, note: "client written" });
+    await second.getByText("fake: client written").waitFor();
+    await eventually("the task in review", async () => (await client.call("board.get", { ref: task.ref })).status === "review");
+    await second.getByRole("button", { name: "Approve" }).click();
+    await eventually("the subtask approved", async () => (await client.call("board.get", { ref: task.ref })).subtasks[1].done);
+
+    await page.keyboard.press("Escape");
+    await detail.waitFor({ state: "hidden" });
+    const card = page.getByRole("button", { name: "Task: Set up API keys" });
+    await page.getByRole("region", { name: "Review" }).getByRole("button", { name: "Task: Set up API keys" }).waitFor();
+    const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+    await card.dispatchEvent("dragstart", { dataTransfer });
+    await page.getByRole("region", { name: "Done" }).dispatchEvent("dragover", { dataTransfer });
+    await page.getByRole("region", { name: "Done" }).dispatchEvent("drop", { dataTransfer });
+    await page.getByRole("region", { name: "Done" }).getByRole("button", { name: "Task: Set up API keys" }).waitFor();
+    expect((await client.call("board.get", { ref: task.ref })).status).toBe("done");
+  });
+
   it("reconnects when saturnd restarts", async () => {
     client.close();
     daemon.kill("SIGTERM");

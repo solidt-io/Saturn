@@ -387,6 +387,43 @@ export interface Attachment {
   value: string;
 }
 
+/** A column on the project board. Only the user moves a task to done; an agent stops at review. */
+export type BoardStatus = "backlog" | "ready" | "doing" | "blocked" | "review" | "done";
+export const BOARD_COLUMNS: BoardStatus[] = ["backlog", "ready", "doing", "blocked", "review", "done"];
+
+/** A checklist line in a task's markdown. */
+export interface Subtask {
+  index: number;
+  text: string;
+  done: boolean;
+  /** The agent it was sent to says it is finished; the user ticks it off. */
+  review: boolean;
+  sessionId: string | null;
+  /** The quoted lines under it, such as the note an agent left with its review. */
+  notes: string[];
+}
+
+/** A task on the board: one markdown file in the project's wiki folder, tasks/<id>.md. */
+export interface BoardTask {
+  /** "<project>/<id>", which blocked_by lines use too. */
+  ref: string;
+  id: string;
+  projectId: string;
+  title: string;
+  status: BoardStatus;
+  /** Where it shows: blocked while a task it waits for is not done, otherwise its status. */
+  column: BoardStatus;
+  blockedBy: string[];
+  /** The tasks in blockedBy that are not done, or that Saturn cannot find. */
+  waitingOn: string[];
+  /** The markdown under the title, subtasks included. */
+  body: string;
+  subtasks: Subtask[];
+  created: string | null;
+  updatedAt: number;
+  path: string;
+}
+
 export interface Methods {
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };
@@ -472,6 +509,25 @@ export interface Methods {
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
   "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };
+  /** `project` is an id, a name or the slug in refs; left out, every project. */
+  "board.list": { params: { project?: string; session?: string }; result: BoardTask[] };
+  "board.get": { params: { ref?: string; session?: string }; result: BoardTask };
+  "board.create": {
+    params: { project?: string; session?: string; title: string; body?: string; status?: BoardStatus; blockedBy?: string[]; subtasks?: string[] };
+    result: BoardTask;
+  };
+  /** With `session` (an agent's MCP call) the task can reach review, not done. */
+  "board.update": {
+    params: { ref?: string; session?: string; title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[] };
+    result: BoardTask;
+  };
+  "board.subtask": { params: { ref: string; index: number; text?: string; done?: boolean; remove?: boolean }; result: BoardTask };
+  "board.send": {
+    params: { ref: string; index: number; agent: string; model?: string; repo?: string; branch?: string; access?: Access };
+    result: { task: BoardTask; session: Session };
+  };
+  "board.review": { params: { session: string; note?: string }; result: BoardTask };
+  "board.remove": { params: { ref: string }; result: null };
 }
 
 export type Method = keyof Methods;
@@ -494,6 +550,7 @@ export interface Events {
   "test.changed": TestRun;
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
+  "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;
   "services.changed": ServicesState;
   "keys.changed": KeyConfig;

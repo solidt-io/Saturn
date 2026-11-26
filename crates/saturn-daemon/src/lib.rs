@@ -1,3 +1,4 @@
+pub mod board;
 pub mod chat;
 pub mod core;
 pub mod db;

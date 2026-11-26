@@ -186,9 +186,35 @@ Saturn also notices Claude Code or Codex running in any terminal, including one 
 
 ### Delegating to other agents
 
-A chat can hand work to other agents without you opening more windows. Every chat gets Saturn's MCP server (`saturn mcp`) with five tools: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does.
+A chat can hand work to other agents without you opening more windows. Every chat gets Saturn's MCP server (`saturn mcp`) with tools for delegating and for the [board](#board). The five for delegating: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does.
 
 Each task is a chat session of its own, hidden from the sidebar and shown as a card in the chat that started it, with the agent, its status, the latest answer and Stop / Open. When a task's agent asks before acting, the Allow / Deny card shows up in that card, and `wait` tells the calling agent that it waits for you. A task works in the same folder as its caller, or in a worktree of its own when the caller gives a `branch`, and gets the caller's access setting. Tasks can start tasks two levels down, and archiving or settling a session archives its tasks with it. Only `SATURN_URL` and `SATURN_HOME` are passed to the MCP server; it reads the token from the state folder like the CLI does.
+
+## Board
+
+The **Board** keeps track of tasks per project, for work that spans repos or has to wait for something else first. Each task is a markdown file in the wiki, `projects/<project>/tasks/<task>.md` (or under Saturn's data folder when no wiki is set up), so you can also edit it in your editor:
+
+```markdown
+---
+status: doing
+blocked_by: [dinero/api-keys]
+created: 2026-11-26
+---
+
+# Terminal provider
+
+What it is and why.
+
+## Subtasks
+
+- [x] Sketch the protocol
+- [ ] Write the client <!-- saturn session=BsS_gz59 review -->
+  > codex: client written, tests pass
+```
+
+- **Columns** are Backlog, Ready, Doing, Blocked, Review and Done. A task shows under Blocked while anything in `blocked_by` is not done; refs are `<project>/<task>`, or just `<task>` in the same project. Drag a card to move it.
+- **Subtasks** are the checklist in the file. **Send to agent** starts a chat on one, in the project's folder or a worktree branch, and links the session in the file. The agent marks it for review when it is done and leaves a note; you tick it off with **Approve**. When every subtask is done or in review, the task moves to Review. Only you move a task to Done.
+- **Agents** get five MCP tools for the board: `tasks_list`, `task_read`, `task_create`, `task_update` and `task_review`. An agent working on a subtask finds its task without a ref, and can file new tasks it runs into, also in other projects.
 
 ## Wiki
 
@@ -321,6 +347,7 @@ A provider without a login is left out. A window turns amber when you use it fas
 | Ctrl+Shift+T | Run the first test of the current session |
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |
+| Ctrl+Shift+B | Board: tasks per project |
 | Ctrl+Shift+G | Forge: reviews, pull requests, issues |
 | Ctrl+Shift+D | Services for the current checkout |
 | Ctrl+Shift+U | Usage |
