@@ -1,0 +1,629 @@
+use std::future::Future;
+
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
+use saturn_base::protocol::{AgentDef, Task, TaskStatus};
+use serde_json::{Map, Value, json};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+
+use crate::client::SaturnClient;
+
+const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+const MAX_WAIT: f64 = 3000.0;
+
+/// What serve_mcp needs from saturnd: one RPC call. SaturnClient implements it over the websocket; the daemon's tests
+/// can implement it on anything that answers the same methods.
+pub trait Rpc: Sync {
+    fn call(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = anyhow::Result<Value>> + Send;
+}
+
+impl Rpc for SaturnClient {
+    fn call(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> impl Future<Output = anyhow::Result<Value>> + Send {
+        SaturnClient::call(self, method, params)
+    }
+}
+
+async fn call_as<C: Rpc, T: serde::de::DeserializeOwned>(
+    c: &C,
+    method: &str,
+    params: Value,
+) -> anyhow::Result<T> {
+    serde_json::from_value(c.call(method, params).await?)
+        .map_err(|e| anyhow::anyhow!("unexpected answer to {method}: {e}"))
+}
+
+fn status_name(s: TaskStatus) -> &'static str {
+    match s {
+        TaskStatus::Running => "running",
+        TaskStatus::Waiting => "waiting",
+        TaskStatus::Done => "done",
+        TaskStatus::Failed => "failed",
+        TaskStatus::Stopped => "stopped",
+    }
+}
+
+pub fn task_text(t: &Task) -> String {
+    let who = [Some(t.agent.as_str()), t.model.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|x| !x.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let head = format!(
+        "Task {} ({who}, \"{}\"): {}",
+        t.id,
+        t.title,
+        status_name(t.status)
+    );
+    match t.status {
+        TaskStatus::Waiting => {
+            format!(
+                "{head}. It waits for the user to approve: {}. The user is shown this in Saturn. Call wait again later.",
+                t.waiting_for.join("; ")
+            )
+        }
+        TaskStatus::Running => format!("{head}. Call wait again to keep waiting."),
+        _ => match t.result.as_deref().filter(|r| !r.is_empty()) {
+            Some(r) => format!("{head}\n\n{r}"),
+            None => head,
+        },
+    }
+}
+
+fn s(v: Option<&Value>) -> &str {
+    v.and_then(Value::as_str).unwrap_or("")
+}
+
+/// Like JS Number(): what a model may send as timeout_seconds.
+fn js_number(v: Option<&Value>) -> f64 {
+    match v {
+        None => f64::NAN,
+        Some(Value::Null) => 0.0,
+        Some(Value::Bool(b)) => f64::from(u8::from(*b)),
+        Some(Value::Number(n)) => n.as_f64().unwrap_or(f64::NAN),
+        Some(Value::String(x)) if x.trim().is_empty() => 0.0,
+        Some(Value::String(x)) => x.trim().parse().unwrap_or(f64::NAN),
+        Some(_) => f64::NAN,
+    }
+}
+
+fn number(n: f64) -> Value {
+    if n.fract() == 0.0 {
+        json!(n as i64)
+    } else {
+        json!(n)
+    }
+}
+
+struct Tool {
+    name: &'static str,
+    description: String,
+    input_schema: Value,
+}
+
+async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
+    let agents: Vec<AgentDef> = call_as(c, "agents.list", json!({})).await?;
+    let agents: Vec<AgentDef> = agents
+        .into_iter()
+        .filter(|a| a.chat.is_some() && a.installed != Some(false))
+        .collect();
+    let names: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();
+    let listing = agents
+        .iter()
+        .map(|a| {
+            if a.models.is_empty() {
+                a.name.clone()
+            } else {
+                format!("{} (models: {})", a.name, a.models.join(", "))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    let listing = if listing.is_empty() {
+        "none installed".into()
+    } else {
+        listing
+    };
+    let task = json!({ "type": "string", "description": "The task id that delegate returned." });
+    Ok(vec![
+        Tool {
+            name: "delegate",
+            description: format!(
+                "Start another coding agent on a task in this project. It works in the background in a conversation of its own, which the user sees as a card in this chat. Returns a task id at once; call wait with it to get the agent's answer. Write the prompt as a full brief: the agent sees nothing of this conversation. Agents: {listing}."
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent": { "type": "string", "enum": names, "description": "Which agent does the work." },
+                    "prompt": { "type": "string", "description": "The whole task: goal, context, files, and what to report back." },
+                    "model": { "type": "string", "description": "A model of that agent. Leave out for its default." },
+                    "title": { "type": "string", "description": "A short title for the card." },
+                    "branch": { "type": "string", "description": "Work on this branch in a git worktree of its own. Leave out to share this session's folder." },
+                },
+                "required": ["agent", "prompt"],
+            }),
+        },
+        Tool {
+            name: "wait",
+            description: "Wait for a task to finish and return the agent's answer. Returns early if the task needs the user to approve something.".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "task": task, "timeout_seconds": { "type": "number", "description": format!("How long to wait, at most {MAX_WAIT}. Default 600.") } },
+                "required": ["task"],
+            }),
+        },
+        Tool {
+            name: "status",
+            description: "Show where a task is without waiting, or every task this conversation started when no task is given.".into(),
+            input_schema: json!({ "type": "object", "properties": { "task": task } }),
+        },
+        Tool {
+            name: "send",
+            description: "Send a follow-up message to a task's agent, for instance to answer its question or ask for changes. Call wait afterwards.".into(),
+            input_schema: json!({ "type": "object", "properties": { "task": task, "message": { "type": "string" } }, "required": ["task", "message"] }),
+        },
+        Tool {
+            name: "stop",
+            description: "Stop a task's agent. Its conversation is kept, so the user can still read it.".into(),
+            input_schema: json!({ "type": "object", "properties": { "task": task }, "required": ["task"] }),
+        },
+    ])
+}
+
+async fn list_tasks<C: Rpc>(c: &C, parent: &str) -> anyhow::Result<String> {
+    let list: Vec<Task> = call_as(c, "tasks.list", json!({ "parent": parent })).await?;
+    Ok(if list.is_empty() {
+        "No tasks yet.".into()
+    } else {
+        list.iter()
+            .map(task_text)
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n")
+    })
+}
+
+async fn run_tool<C: Rpc>(
+    c: &C,
+    parent: &str,
+    name: &str,
+    a: &Map<String, Value>,
+) -> anyhow::Result<String> {
+    let task = s(a.get("task"));
+    match name {
+        "delegate" => {
+            let mut p = Map::new();
+            p.insert("parent".into(), parent.into());
+            p.insert("agent".into(), s(a.get("agent")).into());
+            p.insert("prompt".into(), s(a.get("prompt")).into());
+            for k in ["model", "title", "branch"] {
+                let v = s(a.get(k));
+                if !v.is_empty() {
+                    p.insert(k.into(), v.into());
+                }
+            }
+            let t: Task = call_as(c, "tasks.start", Value::Object(p)).await?;
+            // The chat card looks for this phrase (TASK_STARTED).
+            Ok(format!(
+                "Started task {} with {}. Call wait with task \"{}\" for its answer.",
+                t.id, t.agent, t.id
+            ))
+        }
+        "wait" => {
+            let n = js_number(a.get("timeout_seconds"));
+            let n = if n.is_nan() || n == 0.0 { 600.0 } else { n };
+            let wait = MAX_WAIT.min(n.max(1.0));
+            Ok(task_text(
+                &call_as(c, "tasks.get", json!({ "id": task, "wait": number(wait) })).await?,
+            ))
+        }
+        "status" if !task.is_empty() => Ok(task_text(
+            &call_as(c, "tasks.get", json!({ "id": task })).await?,
+        )),
+        "status" => list_tasks(c, parent).await,
+        "send" => {
+            let t: Task = call_as(
+                c,
+                "tasks.send",
+                json!({ "id": task, "text": s(a.get("message")) }),
+            )
+            .await?;
+            Ok(format!("Sent to task {}. Call wait for the answer.", t.id))
+        }
+        "stop" => Ok(task_text(
+            &call_as(c, "tasks.stop", json!({ "id": task })).await?,
+        )),
+        _ => anyhow::bail!("unknown tool {name}"),
+    }
+}
+
+async fn handle<C: Rpc>(c: &C, parent: &str, m: Value) -> Option<Value> {
+    let id = m.get("id").filter(|v| !v.is_null())?.clone();
+    let params = m
+        .get("params")
+        .filter(|p| !p.is_null())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let method = s(m.get("method"));
+    let reply = match method {
+        "initialize" => {
+            let asked = s(params.get("protocolVersion"));
+            json!({
+                "id": id,
+                "result": {
+                    "protocolVersion": if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] },
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "saturn", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": "Saturn runs other coding agents as background tasks: delegate starts one, wait returns its answer.",
+                },
+            })
+        }
+        "ping" => json!({ "id": id, "result": {} }),
+        "tools/list" => match tools(c).await {
+            Ok(list) => json!({
+                "id": id,
+                "result": { "tools": list.into_iter().map(|t| json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })).collect::<Vec<_>>() },
+            }),
+            Err(e) => json!({ "id": id, "error": { "code": -32603, "message": e.to_string() } }),
+        },
+        "tools/call" => {
+            let name = s(params.get("name"));
+            match tools(c).await {
+                Err(e) => {
+                    json!({ "id": id, "error": { "code": -32603, "message": e.to_string() } })
+                }
+                Ok(list) if !list.iter().any(|t| t.name == name) => {
+                    json!({ "id": id, "error": { "code": -32602, "message": format!("unknown tool {name}") } })
+                }
+                Ok(_) => {
+                    let args = params
+                        .get("arguments")
+                        .and_then(Value::as_object)
+                        .cloned()
+                        .unwrap_or_default();
+                    match run_tool(c, parent, name, &args).await {
+                        Ok(text) => {
+                            json!({ "id": id, "result": { "content": [{ "type": "text", "text": text }] } })
+                        }
+                        Err(e) => {
+                            json!({ "id": id, "result": { "content": [{ "type": "text", "text": e.to_string() }], "isError": true } })
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            json!({ "id": id, "error": { "code": -32601, "message": format!("method not found: {method}") } })
+        }
+    };
+    Some(reply)
+}
+
+async fn send<W: AsyncWrite + Unpin>(out: &mut W, m: Value) -> std::io::Result<()> {
+    let mut msg = Map::new();
+    msg.insert("jsonrpc".into(), "2.0".into());
+    if let Value::Object(rest) = m {
+        msg.extend(rest);
+    }
+    let mut line = Value::Object(msg).to_string();
+    line.push('\n');
+    out.write_all(line.as_bytes()).await?;
+    out.flush().await
+}
+
+/// An MCP server over stdio that lets an agent hand work to other agents through saturnd. Each task is a chat session
+/// of its own, which the user sees as a card in the chat of the session that started it.
+///
+/// Requests are handled concurrently, so a long `wait` does not hold up a ping. It returns when the input closes,
+/// without waiting for calls still in flight.
+pub async fn serve_mcp<C: Rpc, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    c: &C,
+    parent: &str,
+    mut input: R,
+    mut output: W,
+) -> std::io::Result<()> {
+    let mut inflight = FuturesUnordered::new();
+    let mut buf: Vec<u8> = Vec::new();
+    loop {
+        tokio::select! {
+            n = input.read_until(b'\n', &mut buf) => {
+                if n? == 0 {
+                    return Ok(());
+                }
+                let raw = String::from_utf8_lossy(&buf).into_owned();
+                buf.clear();
+                let line = raw.trim_end_matches(['\n', '\r']);
+                if line.trim().is_empty() {
+                    continue;
+                }
+                match serde_json::from_str::<Value>(line) {
+                    Ok(m) => inflight.push(handle(c, parent, m)),
+                    Err(_) => send(&mut output, json!({ "id": null, "error": { "code": -32700, "message": "parse error" } })).await?,
+                }
+            }
+            Some(reply) = inflight.next(), if !inflight.is_empty() => {
+                if let Some(r) = reply {
+                    send(&mut output, r).await?;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncWriteExt, BufReader, DuplexStream};
+
+    use super::*;
+    use crate::fake::{Fake, Reply};
+
+    fn task(id: &str, status: &str, result: Option<&str>) -> Value {
+        json!({ "id": id, "agent": "fake", "model": "m", "title": "Thing", "status": status, "result": result, "waitingFor": [] })
+    }
+
+    async fn daemon() -> Fake {
+        let started = Arc::new(AtomicUsize::new(0));
+        let state: Arc<Mutex<Vec<Value>>> = Arc::default();
+        Fake::start("tok", move |method, p| {
+            let mut tasks = state.lock().unwrap();
+            match method {
+                "agents.list" => Reply::ok(json!([
+                    { "name": "fake", "run": "fake {prompt}", "models": ["m", "n"], "chat": "claude" },
+                    { "name": "plain", "run": "plain", "models": [] },
+                    { "name": "gone", "run": "gone", "models": [], "chat": "codex", "installed": false },
+                    { "name": "solo", "run": "solo", "models": [], "chat": "acp" },
+                ])),
+                "tasks.list" => Reply::ok(Value::Array(tasks.clone())),
+                "tasks.start" if p["agent"] != "fake" => Reply::err(format!("unknown agent {}", p["agent"].as_str().unwrap_or(""))),
+                "tasks.start" => {
+                    let id = format!("T{}", started.fetch_add(1, Ordering::Relaxed) + 1);
+                    let t = task(&id, "running", None);
+                    tasks.push(t.clone());
+                    Reply::ok(t)
+                }
+                "tasks.get" if p.get("wait").is_some() => Reply::ok(task(p["id"].as_str().unwrap_or(""), "done", Some("echo: do the thing"))).delay(300),
+                "tasks.get" => Reply::ok(task(p["id"].as_str().unwrap_or(""), "waiting", None)).event("x", json!(null)),
+                "tasks.send" => Reply::ok(task(p["id"].as_str().unwrap_or(""), "running", None)),
+                "tasks.stop" => Reply::ok(task(p["id"].as_str().unwrap_or(""), "stopped", None)),
+                _ => Reply::err(format!("unknown method {method}")),
+            }
+        })
+        .await
+    }
+
+    struct Mcp {
+        input: DuplexStream,
+        replies: tokio::io::Lines<BufReader<DuplexStream>>,
+        n: u64,
+    }
+
+    impl Mcp {
+        async fn write(&mut self, line: &str) {
+            self.input
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .unwrap();
+        }
+
+        async fn read(&mut self) -> Value {
+            serde_json::from_str(&self.replies.next_line().await.unwrap().unwrap()).unwrap()
+        }
+
+        async fn rpc(&mut self, method: &str, params: Value) -> Value {
+            self.n += 1;
+            let n = self.n;
+            self.write(
+                &json!({ "jsonrpc": "2.0", "id": n, "method": method, "params": params })
+                    .to_string(),
+            )
+            .await;
+            self.read().await
+        }
+
+        async fn call(&mut self, name: &str, args: Value) -> String {
+            let r = self
+                .rpc("tools/call", json!({ "name": name, "arguments": args }))
+                .await;
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    }
+
+    async fn start(
+        fake: &Fake,
+    ) -> (
+        Mcp,
+        tokio::task::JoinHandle<std::io::Result<()>>,
+        SaturnClient,
+    ) {
+        let c = SaturnClient::new(&fake.url(), Some("tok"), false).unwrap();
+        c.connect().await.unwrap();
+        let (input, server_in) = tokio::io::duplex(1 << 16);
+        let (server_out, output) = tokio::io::duplex(1 << 16);
+        let client = c.clone();
+        let served = tokio::spawn(async move {
+            serve_mcp(&client, "P1", BufReader::new(server_in), server_out).await
+        });
+        (
+            Mcp {
+                input,
+                replies: BufReader::new(output).lines(),
+                n: 0,
+            },
+            served,
+            c,
+        )
+    }
+
+    #[tokio::test]
+    async fn lets_a_chat_hand_tasks_to_other_agents() {
+        let fake = daemon().await;
+        let (mut m, served, c) = start(&fake).await;
+
+        let init = m
+            .rpc("initialize", json!({ "protocolVersion": "2025-03-26" }))
+            .await;
+        assert_eq!(init["jsonrpc"], "2.0");
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["serverInfo"]["name"], "saturn");
+        assert_eq!(
+            m.rpc("initialize", json!({ "protocolVersion": "1999-01-01" }))
+                .await["result"]["protocolVersion"],
+            "2025-06-18"
+        );
+        assert_eq!(m.rpc("ping", json!({})).await["result"], json!({}));
+
+        let tools = m.rpc("tools/list", json!({})).await["result"]["tools"].clone();
+        let names: Vec<&str> = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["delegate", "wait", "status", "send", "stop"]);
+        assert_eq!(
+            tools[0]["inputSchema"]["properties"]["agent"]["enum"],
+            json!(["fake", "solo"])
+        );
+        assert!(
+            tools[0]["description"]
+                .as_str()
+                .unwrap()
+                .ends_with("Agents: fake (models: m, n); solo.")
+        );
+        assert_eq!(
+            tools[1]["inputSchema"]["properties"]["timeout_seconds"]["description"],
+            "How long to wait, at most 3000. Default 600."
+        );
+        assert!(tools[0].get("run").is_none());
+
+        assert_eq!(m.call("status", json!({})).await, "No tasks yet.");
+        let started = m
+            .call(
+                "delegate",
+                json!({ "agent": "fake", "prompt": "do the thing", "title": "Thing", "model": "" }),
+            )
+            .await;
+        assert_eq!(
+            started,
+            "Started task T1 with fake. Call wait with task \"T1\" for its answer."
+        );
+        let (_, p) = fake
+            .calls()
+            .into_iter()
+            .find(|(m, _)| m == "tasks.start")
+            .unwrap();
+        assert_eq!(
+            p,
+            json!({ "parent": "P1", "agent": "fake", "prompt": "do the thing", "title": "Thing" })
+        );
+
+        assert_eq!(
+            m.call("wait", json!({ "task": "T1", "timeout_seconds": 20 }))
+                .await,
+            "Task T1 (fake m, \"Thing\"): done\n\necho: do the thing"
+        );
+        assert_eq!(
+            m.call("status", json!({ "task": "T1" })).await,
+            "Task T1 (fake m, \"Thing\"): waiting. It waits for the user to approve: . The user is shown this in Saturn. Call wait again later."
+        );
+        assert_eq!(
+            m.call("status", json!({})).await,
+            "Task T1 (fake m, \"Thing\"): running. Call wait again to keep waiting."
+        );
+        assert_eq!(
+            m.call("send", json!({ "task": "T1", "message": "again" }))
+                .await,
+            "Sent to task T1. Call wait for the answer."
+        );
+        assert_eq!(
+            m.call("stop", json!({ "task": "T1" })).await,
+            "Task T1 (fake m, \"Thing\"): stopped"
+        );
+
+        let bad = m
+            .rpc(
+                "tools/call",
+                json!({ "name": "delegate", "arguments": { "agent": "echo", "prompt": "x" } }),
+            )
+            .await;
+        assert_eq!(
+            bad["result"],
+            json!({ "content": [{ "type": "text", "text": "unknown agent echo" }], "isError": true })
+        );
+        let unknown = m.rpc("tools/call", json!({ "name": "explode" })).await;
+        assert_eq!(
+            unknown["error"],
+            json!({ "code": -32602, "message": "unknown tool explode" })
+        );
+        assert_eq!(
+            m.rpc("resources/list", json!({})).await["error"],
+            json!({ "code": -32601, "message": "method not found: resources/list" })
+        );
+
+        let waits: Vec<Value> = fake
+            .calls()
+            .into_iter()
+            .filter(|(m, p)| m == "tasks.get" && p.get("wait").is_some())
+            .map(|(_, p)| p["wait"].clone())
+            .collect();
+        assert_eq!(waits, [json!(20)]);
+
+        drop(m);
+        served.await.unwrap().unwrap();
+        c.close();
+    }
+
+    #[tokio::test]
+    async fn answers_while_a_wait_is_in_flight_and_skips_notifications() {
+        let fake = daemon().await;
+        let (mut m, served, _c) = start(&fake).await;
+        m.write("").await;
+        m.write("{not json").await;
+        assert_eq!(
+            m.read().await,
+            json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "parse error" } })
+        );
+        m.write(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string())
+            .await;
+        m.write(&json!({ "jsonrpc": "2.0", "id": "w", "method": "tools/call", "params": { "name": "wait", "arguments": { "task": "T9", "timeout_seconds": "abc" } } }).to_string()).await;
+        m.write(&json!({ "jsonrpc": "2.0", "id": "p", "method": "ping" }).to_string())
+            .await;
+        assert_eq!(
+            m.read().await,
+            json!({ "jsonrpc": "2.0", "id": "p", "result": {} })
+        );
+        assert_eq!(m.read().await["id"], "w");
+        let waits: Vec<Value> = fake
+            .calls()
+            .into_iter()
+            .filter(|(m, _)| m == "tasks.get")
+            .map(|(_, p)| p["wait"].clone())
+            .collect();
+        assert_eq!(waits, [json!(600)]);
+        drop(m);
+        served.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn reads_timeouts_like_number() {
+        assert!(js_number(None).is_nan());
+        assert_eq!(js_number(Some(&json!("20"))), 20.0);
+        assert_eq!(js_number(Some(&json!(null))), 0.0);
+        assert_eq!(js_number(Some(&json!(2.5))), 2.5);
+        assert_eq!(number(600.0), json!(600));
+        assert_eq!(number(2.5), json!(2.5));
+    }
+}
