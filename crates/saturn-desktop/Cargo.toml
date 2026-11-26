@@ -6,6 +6,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+saturn-base.workspace = true
 anyhow.workspace = true
+libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tao = { version = "0.38", default-features = false, features = ["rwh_06", "x11"] }
+wry = { version = "0.58", features = ["devtools"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
