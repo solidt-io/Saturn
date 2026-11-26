@@ -3705,3 +3705,102 @@ button.img-thumb:focus-visible {
 .foot-row .machine .srow-ic .dot {
   box-shadow: 0 0 0 2px var(--side);
 }
+
+/* Snapshots: the capture bar above a session */
+.snapbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 4px 10px 4px 14px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--win);
+  overflow-x: auto;
+}
+.snap-mark {
+  color: var(--sec);
+  flex: none;
+}
+.snap-note {
+  color: var(--sec);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.snap-window {
+  max-width: 340px;
+  flex: 0 1 auto;
+}
+.snap-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding-left: 10px;
+  border-left: 1px solid var(--sep);
+}
+.snap-group .btn {
+  gap: 6px;
+}
+.icon-btn.sel {
+  background: var(--fill-2);
+  color: var(--text);
+}
+.snap-color {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--c);
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.18);
+}
+.snap-color.sel {
+  border-color: var(--win);
+  box-shadow: 0 0 0 2px var(--c);
+}
+.snap-color:disabled,
+.snap-group .icon-btn:disabled {
+  opacity: 0.4;
+}
+.snap-colors {
+  display: inline-flex;
+  gap: 10px;
+  padding: 0 4px;
+}
+.rec-dot {
+  color: var(--red);
+}
+.snap-list {
+  flex: 1 1 auto;
+  min-width: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  overflow: hidden;
+}
+.snap-chip {
+  width: 44px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--fill-2);
+  color: var(--sec);
+  box-shadow: inset 0 0 0 1px var(--sep);
+}
+.snap-chip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.snap-chip:hover {
+  box-shadow: inset 0 0 0 1px var(--acc);
+}
+.chip.ok {
+  background: color-mix(in srgb, var(--green) 16%, transparent);
+  color: var(--green);
+}

@@ -1,4 +1,4 @@
-import type { Host } from "./state.ts";
+import type { CaptureCheck, CaptureFile, CaptureWindow, DrawSettings, Host } from "./state.ts";
 
 type Connection = Awaited<ReturnType<Host["connection"]>>;
 type None = Record<string, never>;
@@ -12,12 +12,23 @@ interface Requests {
   clipboardWrite: { params: { text: string }; response: void };
   openExternal: { params: { url: string }; response: void };
   devtools: { params: None; response: void };
+  captureCheck: { params: None; response: CaptureCheck };
+  captureWindows: { params: None; response: CaptureWindow[] };
+  captureOverlay: { params: { target: string | null }; response: void };
+  captureDraw: { params: DrawSettings; response: void };
+  captureOverlayCommand: { params: { cmd: "clear" | "undo" }; response: void };
+  captureShoot: { params: { target: string }; response: CaptureFile };
+  captureRecord: { params: { target: string; fps: number }; response: void };
+  captureStop: { params: None; response: CaptureFile };
+  captureRead: { params: { file: string; offset: number; length: number }; response: { data: string; eof: boolean } };
+  captureDiscard: { params: { file: string }; response: void };
 }
 
 declare global {
   interface Window {
     ipc?: { postMessage(message: string): void };
     __saturnReply?: (id: number, ok: boolean, value: unknown) => void;
+    __saturnEvent?: (name: string, value: unknown) => void;
   }
 }
 
@@ -45,6 +56,10 @@ if (ipc) {
       pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
       ipc.postMessage(JSON.stringify({ id, method, params }));
     });
+  const listeners = new Set<(e: { event: string }) => void>();
+  window.__saturnEvent = (name, value) => {
+    if (name === "capture") listeners.forEach((f) => f(value as { event: string }));
+  };
   const host: Host = {
     connection: () => request("connection", {}),
     pickFolder: () => request("pickFolder", {}),
@@ -52,6 +67,22 @@ if (ipc) {
     clipboardWrite: (text) => request("clipboardWrite", { text }),
     openExternal: (url) => request("openExternal", { url }),
     platform: platform(),
+    capture: {
+      check: () => request("captureCheck", {}),
+      windows: () => request("captureWindows", {}),
+      overlay: (target) => request("captureOverlay", { target }),
+      draw: (d) => request("captureDraw", d),
+      command: (cmd) => request("captureOverlayCommand", { cmd }),
+      shoot: (target) => request("captureShoot", { target }),
+      record: (target, fps) => request("captureRecord", { target, fps }),
+      stop: () => request("captureStop", {}),
+      read: (file, offset, length) => request("captureRead", { file, offset, length }),
+      discard: (file) => request("captureDiscard", { file }),
+      on(f) {
+        listeners.add(f);
+        return () => listeners.delete(f);
+      },
+    },
   };
   window.saturnHost = host;
   window.addEventListener(

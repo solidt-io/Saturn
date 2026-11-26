@@ -1058,3 +1058,21 @@ pub struct TaskPr {
     pub ci: Option<CiState>,
     pub review: Option<ReviewState>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum SnapshotKind {
+    Image,
+    Video,
+}
+
+/// A screenshot or recording in a session's tmp folder; the folder goes when the session is settled.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
+    pub at: i64,
+    pub kind: SnapshotKind,
+}

@@ -2,7 +2,7 @@ import { ICONS } from "./icons.ts";
 
 export type IconName = keyof typeof ICONS;
 
-const FILLED = new Set<IconName>(["play", "stop", "more"]);
+const FILLED = new Set<IconName>(["play", "stop", "more", "record"]);
 
 export function Icon(p: { name: IconName; size?: number; class?: string; title?: string }) {
   const s = (): number => p.size ?? 16;

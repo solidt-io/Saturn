@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'" />
+    <title>Saturn overlay</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        user-select: none;
+        font:
+          12px/1.3 system-ui,
+          sans-serif;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+      }
+      .frame {
+        position: fixed;
+        inset: 0;
+        border: 2px dashed #0a84ff;
+        pointer-events: none;
+        display: none;
+      }
+      .hint {
+        position: fixed;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 5px 12px;
+        border-radius: 99px;
+        background: rgba(20, 22, 26, 0.86);
+        color: #fff;
+        pointer-events: none;
+        display: none;
+      }
+      body.draw {
+        cursor: crosshair;
+      }
+      body.draw .frame,
+      body.draw .hint {
+        display: block;
+      }
+      body.bare .frame,
+      body.bare .hint {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <div class="frame"></div>
+    <div class="hint">Drawing · Esc to stop · Ctrl+Z to undo</div>
+    <script type="module" src="./overlay.ts"></script>
+  </body>
+</html>

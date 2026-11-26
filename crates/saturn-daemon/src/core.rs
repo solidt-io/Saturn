@@ -149,6 +149,11 @@ impl Core {
                 });
             }
         }
+        saturn_tools::snapshots::sweep(&core.paths.state, |id| {
+            core.store
+                .session(id)
+                .is_some_and(|s| s.settled_at.is_none())
+        });
         if let Some(saved) = core.store.get("forge.state")
             && let Ok(f) = serde_json::from_str::<ForgeState>(&saved)
         {
@@ -1212,6 +1217,7 @@ impl Core {
         self.pty.kill(sid);
         self.chat.forget(sid);
         self.archive_tasks(sid);
+        let _ = saturn_tools::snapshots::clear(&self.paths.state, sid);
         let p2 = path.clone();
         let next = self
             .patch(sid, |x| {

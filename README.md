@@ -292,6 +292,14 @@ Saturn fills in "What was done", "Decisions" and "Open threads" when it finishes
 
 **Sessions** (Ctrl+Shift+S, or `saturn search <words>`) searches every session, live, archived or settled, by title, prompt and settle summary. A settled session has **Continue**, which opens the composer on the same project, branch and agent with the summary attached.
 
+## Snapshots
+
+**Snapshots** (Ctrl+Alt+S, or the camera in the title bar) opens a bar above the current session for showing an agent what you see. Pick a window, draw on it with a pen, arrows or boxes, then take a **Screenshot** or **Record** it. Saturn lays a see-through window over the one you picked, so the drawing is in the picture. The frame and hint around it are not.
+
+Everything goes to the session's tmp folder on the session's machine, `~/.local/state/saturn/tmp/<session>/snapshots/`, so a session on a server gets the files there too. A screenshot goes into a chat message as an image; a recording, or anything for a terminal session, goes in as its path. The bar keeps the session's snapshots, and from each one you can add it again, copy its path, open it or delete it. When the session is settled, its tmp folder is deleted.
+
+**Settings › Snapshots** sets what happens after a screenshot (add it to the message, or only keep it), a countdown before it is taken, the recording's frame rate and length limit, and the pen. Snapshots need Hyprland, with `grim` for screenshots and `wf-recorder` for recordings; the Nix package brings both. Hyprland sends `wf-recorder` frames only when something on the screen changes, so a window that stays still gives an empty recording.
+
 ## Forge
 
 **Forge** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Repos are sorted by how much needs you, and a repo you have cloned is linked to its Saturn project by its remote URL.
@@ -428,6 +436,7 @@ Every call returns a function that undoes it. Everything a plugin registered is 
 | Ctrl+Shift+T | Run the first test of the current session |
 | Ctrl+Shift+S | Sessions: search everything |
 | Ctrl+Shift+E | Settle the current session |
+| Ctrl+Alt+S | Snapshots: capture a window for the session |
 | Ctrl+Shift+B | Board: tasks per project |
 | Ctrl+Shift+G | Forge: reviews, pull requests, issues |
 | Ctrl+Shift+D | Services for the current checkout |

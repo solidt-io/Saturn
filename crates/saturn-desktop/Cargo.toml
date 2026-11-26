@@ -9,6 +9,7 @@ license.workspace = true
 saturn-base.workspace = true
 anyhow.workspace = true
 libc.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tao = { version = "0.38", default-features = false, features = ["rwh_06", "x11"] }

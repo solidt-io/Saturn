@@ -31,6 +31,10 @@
           nativeBuildInputs = [ pkgs.pkg-config pkgs.wrapGAppsHook3 ];
           # rusqlite builds its own SQLite, but nixpkgs makes libsqlite3-sys link the system one.
           buildInputs = webkitLibs pkgs ++ [ pkgs.gsettings-desktop-schemas pkgs.sqlite ];
+          # Snapshots run grim and wf-recorder; ones the user has installed come first.
+          preFixup = ''
+            gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim pkgs.wf-recorder ]})
+          '';
           # The tests run git, sh and real sockets; run them with cargo test in the dev shell.
           doCheck = false;
         };
@@ -39,7 +43,8 @@
 
       devShells = each (pkgs: {
         default = pkgs.mkShell {
-          packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ];
+          packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.wf-recorder ];
           # The desktop host (wry/tao) links WebKitGTK and GTK.
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (webkitLibs pkgs);
           # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;

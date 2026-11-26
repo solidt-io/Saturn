@@ -31,7 +31,57 @@ import type {
 
 export type RemoteInfo = MachineInfo;
 
+export interface CaptureWindow {
+  id: string;
+  title: string;
+  app: string;
+  workspace: string;
+  width: number;
+  height: number;
+  saturn: boolean;
+}
+
+export interface CaptureCheck {
+  screenshot: boolean;
+  record: boolean;
+  missing: string[];
+}
+
+/** A screenshot or recording waiting on the desktop until it has gone to the session's machine. */
+export interface CaptureFile {
+  file: string;
+  size: number;
+  kind: "image" | "video";
+}
+
+export type DrawTool = "pen" | "arrow" | "box";
+
+export interface DrawSettings {
+  draw: boolean;
+  tool: DrawTool;
+  color: string;
+  width: number;
+}
+
+/** Snapshots, where the desktop can take them (Hyprland with grim and wf-recorder). */
+export interface CaptureHost {
+  check(): Promise<CaptureCheck>;
+  windows(): Promise<CaptureWindow[]>;
+  /** Lays the drawing overlay over a window, or closes it with null. */
+  overlay(target: string | null): Promise<void>;
+  draw(d: DrawSettings): Promise<void>;
+  command(cmd: "clear" | "undo"): Promise<void>;
+  shoot(target: string): Promise<CaptureFile>;
+  record(target: string, fps: number): Promise<void>;
+  stop(): Promise<CaptureFile>;
+  read(file: string, offset: number, length: number): Promise<{ data: string; eof: boolean }>;
+  discard(file: string): Promise<void>;
+  /** "escape" when you press Esc while drawing, "gone" when the window closed, "closed" when the overlay did. */
+  on(f: (e: { event: string }) => void): () => void;
+}
+
 export interface Host {
+  capture?: CaptureHost;
   connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
   pickFolder(): Promise<string[]>;
   openExternal(url: string): Promise<void>;

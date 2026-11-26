@@ -324,6 +324,15 @@ export interface SyncBundle {
 }
 
 /** What an import changed; all false when the other machine already had the same. */
+/** A screenshot or recording in a session's tmp folder on the session's machine. It goes when the session is settled. */
+export interface Snapshot {
+  name: string;
+  path: string;
+  size: number;
+  at: number;
+  kind: "image" | "video";
+}
+
 export interface SyncResult {
   app: boolean;
   keys: boolean;
@@ -653,6 +662,11 @@ export interface Methods {
   "app.get": { params: Record<string, never>; result: AppConfig };
   /** null removes a setting, so it falls back to the app's default. */
   "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
+  "snapshots.list": { params: { session: string }; result: Snapshot[] };
+  /** data is base64; append adds to the end, so a long recording can go in pieces under the message size limit. */
+  "snapshots.write": { params: { session: string; name: string; data: string; append?: boolean }; result: Snapshot };
+  "snapshots.read": { params: { session: string; name: string }; result: ImageUpload };
+  "snapshots.remove": { params: { session: string; name: string }; result: null };
   "plugins.get": { params: Record<string, never>; result: PluginState };
   /** Reads the plugin folders again and tells every window, for after you edit a plugin. */
   "plugins.reload": { params: Record<string, never>; result: PluginState };
@@ -720,6 +734,7 @@ export interface Events {
   "wiki.pages": { path: string };
   "app.changed": AppConfig;
   "machines.changed": MachineInfo[];
+  "snapshots.changed": { session: string };
   "plugins.changed": PluginState;
   "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;

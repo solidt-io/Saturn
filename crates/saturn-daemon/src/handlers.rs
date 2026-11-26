@@ -367,6 +367,26 @@ fn machines_changed(c: &Core) -> Vec<MachineInfo> {
 }
 
 #[derive(Deserialize)]
+struct SnapshotWrite {
+    session: String,
+    name: String,
+    data: String,
+    #[serde(default)]
+    append: bool,
+}
+
+#[derive(Deserialize)]
+struct SnapshotRef {
+    session: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct SessionRef {
+    session: String,
+}
+
+#[derive(Deserialize)]
 struct AppSet {
     patch: serde_json::Map<String, Value>,
 }
@@ -1318,6 +1338,55 @@ impl Core {
                     c.emit("plugins.changed", &c.plugins());
                 }
                 ok(r)
+            }
+            "snapshots.list" => {
+                let a: SessionRef = p(params)?;
+                c.session(&a.session)?;
+                ok(saturn_tools::snapshots::list(&c.paths.state, &a.session)?)
+            }
+            "snapshots.write" => {
+                use base64::Engine;
+                let a: SnapshotWrite = p(params)?;
+                let s = c.session(&a.session)?;
+                anyhow::ensure!(
+                    s.settled_at.is_none(),
+                    "{} is settled; its snapshots are gone",
+                    s.title
+                );
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(a.data.as_bytes())
+                    .map_err(|e| anyhow::anyhow!("the snapshot is not valid base64: {e}"))?;
+                let snap = saturn_tools::snapshots::write(
+                    &c.paths.state,
+                    &a.session,
+                    &a.name,
+                    &bytes,
+                    a.append,
+                )?;
+                c.emit("snapshots.changed", &json!({ "session": a.session }));
+                ok(snap)
+            }
+            "snapshots.read" => {
+                use base64::Engine;
+                let a: SnapshotRef = p(params)?;
+                c.session(&a.session)?;
+                let bytes =
+                    saturn_tools::snapshots::read_image(&c.paths.state, &a.session, &a.name)?;
+                ok(json!({
+                    "mediaType": match a.name.rsplit_once('.').map(|x| x.1.to_ascii_lowercase()).as_deref() {
+                        Some("jpg" | "jpeg") => "image/jpeg",
+                        Some("webp") => "image/webp",
+                        _ => "image/png",
+                    },
+                    "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            }
+            "snapshots.remove" => {
+                let a: SnapshotRef = p(params)?;
+                c.session(&a.session)?;
+                saturn_tools::snapshots::remove(&c.paths.state, &a.session, &a.name)?;
+                c.emit("snapshots.changed", &json!({ "session": a.session }));
+                Ok(Value::Null)
             }
             "app.get" => ok(app_settings(&read_raw(&c.paths.config)?)),
             "app.set" => {

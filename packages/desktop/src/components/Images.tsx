@@ -129,6 +129,7 @@ function imageUrl(machine: string | null, id: string): Promise<string> {
 }
 
 const [zoomed, setZoomed] = createSignal<string | null>(null);
+export const zoom = (url: string): void => void setZoomed(url);
 
 function StoredImage(p: { id: string; machine: string | null }) {
   const [url] = createResource(

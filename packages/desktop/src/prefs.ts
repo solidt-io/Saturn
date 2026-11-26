@@ -7,6 +7,8 @@ export type WhileBusy = "queue" | "steer";
 export type Fold = "collapsed" | "expanded" | "hidden";
 export type ChatWidth = "narrow" | "comfortable" | "wide";
 export type NewSession = "last" | "fixed";
+export type SnapAfter = "attach" | "keep";
+export type PenWidth = "thin" | "medium" | "thick";
 
 /** The app's settings with their defaults. They live under [app] in this machine's config.toml, so they follow the
  * config file and Environments can copy them to other machines. A setting equal to its default is left out of the file. */
@@ -26,6 +28,12 @@ export const DEFAULTS = {
   sync_parts: ["app", "keys", "plugins"] as SyncPart[],
   sync_to: [] as string[],
   sync_auto: false,
+  snap_after: "attach" as SnapAfter,
+  snap_delay: 0,
+  snap_fps: 30,
+  snap_limit: 5,
+  snap_pen: "medium" as PenWidth,
+  snap_color: "#ff3b30",
 };
 
 export type Prefs = typeof DEFAULTS;
@@ -39,6 +47,8 @@ const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   chat_width: ["narrow", "comfortable", "wide"],
   new_session: ["last", "fixed"],
   default_view: ["chat", "terminal"],
+  snap_after: ["attach", "keep"],
+  snap_pen: ["thin", "medium", "thick"],
 };
 
 const CACHE = "saturn.app";

@@ -8,6 +8,7 @@ import { ACCESS } from "./Composer.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { prefs } from "../prefs.ts";
+import { handoff, setHandoff } from "../snapshots.ts";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
 type Queued = { text: string; images: ImageUpload[] };
@@ -143,6 +144,13 @@ export function Chat(p: { id: string; visible: boolean }) {
   const [dragging, setDragging] = createSignal(false);
   const images = usePending();
   const [queue, setQueue] = createSignal<Queued[]>([]);
+  createEffect(() => {
+    const h = handoff();
+    if (!h || h.sid !== p.id) return;
+    setHandoff(null);
+    if (h.files.length) void images.add(h.files);
+    if (h.text) setText((t) => (t.trim() ? `${t.trimEnd()} ${h.text}` : h.text));
+  });
   let stick = true;
 
   const chat = () => st.chats[p.id];

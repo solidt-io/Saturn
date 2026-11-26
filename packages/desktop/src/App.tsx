@@ -46,6 +46,8 @@ import { Segmented } from "./ui/Segmented.tsx";
 import { PluginPage, Slot } from "./components/PluginHost.tsx";
 import { layout, startPlugins } from "./plugins.ts";
 import { startSync } from "./sync.ts";
+import { canCapture, snap, toggleSnapshots } from "./snapshots.ts";
+import { SnapBar } from "./components/SnapBar.tsx";
 
 function TitleBar() {
   const s = () => activeSession();
@@ -118,6 +120,18 @@ function TitleBar() {
         <Show when={s()}>
           <button class="icon-btn" onClick={more} title="More" aria-label="Session actions">
             <Icon name="more" />
+          </button>
+        </Show>
+        <Show when={canCapture()}>
+          <button
+            classList={{ "icon-btn": true, on: !!s() && snap.sid === s()!.id }}
+            onClick={() => void toggleSnapshots(s()?.id)}
+            title={title("Snapshots", "snapshots")}
+            aria-label="Snapshots"
+            aria-pressed={!!s() && snap.sid === s()!.id}
+            disabled={!s()}
+          >
+            <Icon name="camera" />
           </button>
         </Show>
         <button
@@ -231,6 +245,7 @@ export function App() {
         </Switch>
         <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
           <TitleBar />
+          <SnapBar />
           <div class="ws-body">
             <div class="terms">
               <For each={st.tabs}>

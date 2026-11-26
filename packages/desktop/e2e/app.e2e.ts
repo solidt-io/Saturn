@@ -132,7 +132,37 @@ beforeAll(async () => {
         clipboardRead: async () => clip,
         clipboardWrite: async (t: string) => void (clip = t),
         openExternal: async (u: string) => void (w.__opened as string[]).push(u),
+        capture: fakeCapture(w),
       };
+      // Stands in for Hyprland, grim and wf-recorder: a 1x1 PNG and a few bytes of video, with every call written down.
+      function fakeCapture(w: Record<string, unknown>) {
+        const log: unknown[][] = [];
+        w.__capture = log;
+        const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        const files = new Map<string, string>();
+        let n = 0;
+        const made = (kind: "image" | "video", data: string) => {
+          const file = `${kind === "image" ? "shot" : "rec"}-${++n}.${kind === "image" ? "png" : "mp4"}`;
+          files.set(file, data);
+          return { file, size: atob(data).length, kind };
+        };
+        const note =
+          (name: string, f: (...a: never[]) => unknown = () => undefined) =>
+          async (...a: never[]) => (log.push([name, ...a]), f(...a));
+        return {
+          check: note("check", () => ({ screenshot: true, record: true, missing: [] })),
+          windows: note("windows", () => [{ id: "0xfeed", title: "Demo app", app: "demo", workspace: "1", width: 800, height: 600, saturn: false }]),
+          overlay: note("overlay"),
+          draw: note("draw"),
+          command: note("command"),
+          shoot: note("shoot", () => made("image", png)),
+          record: note("record"),
+          stop: note("stop", () => made("video", btoa("fake mp4 bytes"))),
+          read: note("read", (file: string) => ({ data: files.get(file) ?? "", eof: true })),
+          discard: note("discard", (file: string) => void files.delete(file)),
+          on: () => () => {},
+        };
+      }
     },
     { url: `ws://127.0.0.1:${port}`, token, repo, machines: [{ name: "odin", url: odinUrl, token: odinToken, icon: "🛰️", error: null }] },
   );
@@ -297,6 +327,89 @@ describe("Saturn desktop", () => {
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
     const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
     await eventually("the image after the reload", () => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 2000));
+  });
+
+  it("takes screenshots and recordings for a session, and drops them when the session is settled", async () => {
+    const calls = () => page.evaluate(() => (window as unknown as { __capture: unknown[][] }).__capture.map((c) => c[0]));
+    const chat = await eventually("the chat", async () => (await sessions()).find((s) => s.view === "chat" && !s.archived));
+    const bar = page.getByRole("toolbar", { name: "Snapshots" });
+    await page.getByRole("button", { name: "Snapshots", exact: true }).click();
+    await bar.waitFor();
+    await bar.getByLabel("Window to capture").selectOption("0xfeed");
+    await bar.getByRole("button", { name: "Draw on the window" }).click();
+    await eventually("drawing on", async () => (await bar.getByRole("button", { name: "Draw on the window" }).getAttribute("aria-pressed")) === "true");
+
+    await bar.getByRole("button", { name: "Screenshot" }).click();
+    const box = page.locator(".chat:not(.hidden) .chat-input");
+    await eventually("the screenshot in the message", async () => (await box.locator(".img-thumb img").count()) === 1);
+    const shots = await client.call("snapshots.list", { session: chat.id });
+    expect(shots.map((s) => [s.name, s.kind])).toEqual([["shot-1.png", "image"]]);
+    expect(shots[0]!.path).toBe(join(home, "state", "tmp", chat.id, "snapshots", "shot-1.png"));
+    await box.getByRole("button", { name: "Remove shot-1.png" }).click();
+
+    await bar.getByRole("button", { name: "Record" }).click();
+    await bar.getByRole("button", { name: /^Stop/ }).click();
+    await eventually("the recording's path in the message", async () => (await box.locator("textarea").inputValue()).endsWith("rec-2.mp4"));
+    await box.locator("textarea").fill("");
+    expect((await client.call("snapshots.list", { session: chat.id })).map((s) => s.kind)).toEqual(["image", "video"]);
+    await eventually("two snapshots in the bar", async () => (await bar.locator(".snap-chip").count()) === 2);
+    expect(await calls()).toEqual(expect.arrayContaining(["overlay", "draw", "shoot", "read", "discard", "record", "stop"]));
+
+    // A terminal gets the path typed in, and settling the session deletes its tmp folder.
+    const had = new Set((await sessions()).map((s) => s.id));
+    await page.getByTitle("New shell in this project").click();
+    const shell = await eventually("a new shell", async () => (await sessions()).find((s) => !had.has(s.id)));
+    await eventually("the shell is active", async () => !(await bar.isVisible()));
+    await page.getByRole("button", { name: "Snapshots", exact: true }).click();
+    await bar.getByLabel("Window to capture").selectOption("0xfeed");
+    await bar.getByRole("button", { name: "Screenshot" }).click();
+    await scrollback(shell.id, `tmp/${shell.id}/snapshots/shot-3.png`);
+    expect(existsSync(join(home, "state", "tmp", shell.id))).toBe(true);
+    await client.call("sessions.settle", { id: shell.id });
+    expect(existsSync(join(home, "state", "tmp", shell.id))).toBe(false);
+    await bar.waitFor({ state: "hidden" });
+    expect(existsSync(join(home, "state", "tmp", chat.id, "snapshots", "rec-2.mp4"))).toBe(true);
+  });
+
+  it("draws on the capture overlay only in draw mode, and hides the frame for a capture", async () => {
+    const o = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    await o.addInitScript(() => {
+      const w = window as unknown as { told: string[]; ipc: { postMessage(m: string): void } };
+      w.told = [];
+      w.ipc = { postMessage: (m) => w.told.push(JSON.parse(m).event) };
+    });
+    await o.goto(`http://127.0.0.1:${server.port}/overlay.html`);
+    const red = () =>
+      o.evaluate(() => {
+        const c = document.querySelector("canvas")!;
+        const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 0; i < d.length; i += 4) if (d[i]! > 200 && d[i + 3]! > 200) n++;
+        return n;
+      });
+    const drag = async () => {
+      await o.mouse.move(50, 150);
+      await o.mouse.down();
+      await o.mouse.move(200, 150, { steps: 5 });
+      await o.mouse.move(350, 160, { steps: 5 });
+      await o.mouse.up();
+    };
+    await drag();
+    expect(await red()).toBe(0);
+    await o.evaluate(() => window.__overlay!({ draw: true, tool: "pen", color: "#ff0000", width: 8 }));
+    expect(await o.locator(".frame").isVisible()).toBe(true);
+    await drag();
+    const drawn = await red();
+    expect(drawn).toBeGreaterThan(500);
+    await o.evaluate(() => window.__overlay!({ bare: true }));
+    expect(await o.locator(".frame").isVisible()).toBe(false);
+    expect(await o.locator(".hint").isVisible()).toBe(false);
+    expect(await red()).toBe(drawn);
+    await o.keyboard.press("Control+z");
+    expect(await red()).toBe(0);
+    await o.keyboard.press("Escape");
+    expect(await o.evaluate(() => (window as unknown as { told: string[] }).told)).toEqual(["ready", "escape"]);
+    await o.close();
   });
 
   it("clones a git repo from the Add project dialog", async () => {
