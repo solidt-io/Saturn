@@ -21,8 +21,8 @@ const { appearance, setAppearance, scheme } = createRoot(() => {
   const [scheme, setScheme] = createSignal<Scheme>(resolve(appearance()));
   const apply = () => {
     const s = resolve(appearance());
-    setScheme(s);
     document.documentElement.dataset.theme = s;
+    setScheme(s);
   };
   media.addEventListener("change", apply);
   apply();
@@ -86,4 +86,21 @@ const LIGHT = {
   brightWhite: "#AEAEB2",
 };
 
-export const termTheme = (): typeof DARK => (scheme() === "dark" ? DARK : LIGHT);
+const [rev, setRev] = createSignal(0);
+
+/** Called when plugin styles change, so colours read from CSS are read again. */
+export const bumpTheme = (): void => void setRev((n) => n + 1);
+
+const cssName = (k: string) => (k === "background" ? "--term" : `--term-${k.replace(/[A-Z]/g, (m) => `-${m.toLowerCase()}`)}`);
+
+/** The terminal's colours: Saturn's own for the scheme, with any --term-* a theme sets on top (--term-red, --term-bright-blue, …). */
+export const termTheme = (): typeof DARK => {
+  rev();
+  const out = { ...(scheme() === "dark" ? DARK : LIGHT) };
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of Object.keys(out) as (keyof typeof DARK)[]) {
+    const v = cs.getPropertyValue(cssName(k)).trim();
+    if (v) out[k] = v;
+  }
+  return out;
+};

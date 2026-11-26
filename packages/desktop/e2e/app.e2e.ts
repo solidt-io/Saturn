@@ -391,6 +391,52 @@ describe("Saturn desktop", () => {
     expect((await client.call("wiki.skill", { name: "release" })).text).toContain("Tag, then push.");
   });
 
+  it("runs a plugin that changes the layout, and switches themes", async () => {
+    const dir = join(home, "config", "plugins", "e2e-layout");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "plugin.toml"), `name = "E2E layout"\ndescription = "Moves things around"\n`);
+    writeFileSync(
+      join(dir, "main.js"),
+      `export default function activate(saturn) {
+  saturn.layout({ sidebar: "right", tabs: "top" });
+  saturn.css(".navlink-label { letter-spacing: 1px; }");
+  saturn.slot("statusbar", (el) => { el.textContent = "Projects: " + saturn.state.projects.length; });
+  saturn.view({ id: "hello", title: "Hello", icon: "sparkle", mount: (el) => { el.innerHTML = "<h1>Plugin page</h1>"; } });
+  saturn.command({ id: "hi", title: "Plugin says hi", run: () => saturn.toast("hi from " + saturn.id) });
+}
+`,
+    );
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Plugins" }).click();
+    await page.getByRole("button", { name: "Reload plugins" }).click();
+    await page.getByRole("switch", { name: "Turn on E2E layout" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Turn on" }).click();
+    await page.locator('.slot[data-slot="statusbar"]', { hasText: "Projects:" }).waitFor();
+    expect(await page.locator(".app").getAttribute("data-sidebar")).toBe("right");
+    expect(await page.locator(".app").getAttribute("data-tabs")).toBe("top");
+
+    await page.locator(".navlink", { hasText: "Hello" }).click();
+    await page.getByRole("heading", { name: "Plugin page" }).waitFor();
+    await page.keyboard.press("Control+Shift+P");
+    const search = page.getByRole("dialog", { name: "Command palette" }).getByLabel("Search");
+    await search.fill("Plugin says hi");
+    await search.press("Enter");
+    await page.locator(".toast", { hasText: "hi from e2e-layout" }).waitFor();
+
+    const win = () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--win").trim());
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await page.getByRole("radio", { name: /^Nord/ }).click();
+    await eventually("the Nord colours", async () => ["#2e3440", "#eceff4"].includes(await win()));
+    await page.getByRole("radio", { name: /^Saturn/ }).click();
+    await eventually("Saturn's colours", async () => !["#2e3440", "#eceff4"].includes(await win()));
+
+    await page.getByRole("switch", { name: "Turn on E2E layout" }).click();
+    await eventually("the plugin gone", async () => (await page.locator(".app").getAttribute("data-sidebar")) === "left");
+    expect(await page.locator('.slot[data-slot="statusbar"]').count()).toBe(0);
+    expect(await page.locator(".navlink", { hasText: "Hello" }).count()).toBe(0);
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain("enabled = []");
+  });
+
   it("reconnects when saturnd restarts", async () => {
     client.close();
     daemon.kill("SIGTERM");

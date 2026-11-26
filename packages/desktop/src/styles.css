@@ -1631,6 +1631,104 @@ b.tone-high,
   font-size: 11.5px;
 }
 
+/* plugins: layout switches a plugin can flip, the slots it can fill, and its settings */
+.app[data-sidebar="right"] {
+  flex-direction: row-reverse;
+}
+.app[data-sidebar="right"] > .sidebar {
+  border-right: 0;
+  border-left: 1px solid var(--sep);
+}
+.app[data-sidebar="hidden"] > .sidebar {
+  display: none;
+}
+.app[data-inspector="left"] .ws-body {
+  flex-direction: row-reverse;
+}
+.app[data-inspector="left"] .inspector {
+  border-left: 0;
+  border-right: 1px solid var(--sep);
+}
+.app[data-tabs="top"] .titlebar {
+  order: -2;
+}
+.app[data-tabs="top"] .tabbar {
+  order: -1;
+  border-top: 0;
+  border-bottom: 1px solid var(--sep);
+}
+.slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.slot[data-slot^="sidebar"] {
+  flex-direction: column;
+  align-items: stretch;
+}
+.slot[data-slot="statusbar"] {
+  flex: none;
+  height: 24px;
+  padding: 0 12px;
+  border-top: 1px solid var(--sep);
+  background: var(--win);
+  font-size: 11.5px;
+  color: var(--sec);
+}
+.plugin-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.plugin-error {
+  font-size: 11.5px;
+  margin-top: 2px;
+}
+.settings-actions {
+  display: flex;
+  gap: 8px;
+}
+.switch {
+  appearance: none;
+  flex: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--fill);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  transition: transform 0.15s;
+}
+.switch:checked {
+  background: var(--acc);
+}
+.switch:checked::after {
+  transform: translateX(14px);
+}
+.switch:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.switch:focus-visible {
+  box-shadow: 0 0 0 3px var(--acc-soft);
+}
+
 /* wiki: page list beside a markdown editor */
 .wiki-split {
   flex: 1;

@@ -25,6 +25,8 @@ import { keyOf, pretty, title } from "../keys.ts";
 import { machineIcon } from "../machines.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { type MenuItem, showMenu } from "../ui/Menu.tsx";
+import { Slot } from "./PluginHost.tsx";
+import { pluginViews, viewKey } from "../plugins.ts";
 
 export function statusDot(s: Session): string {
   if (s.status === "exited") return s.exitCode === 0 || s.exitCode === null ? "dot-off" : "dot-bad";
@@ -208,6 +210,7 @@ export function Sidebar() {
         <span>Search</span>
       </button>
 
+      <Slot name="sidebar.top" />
       <div class="navlinks">
         <NavLink view="terminal" icon="terminal" label="Workspace" />
         <NavLink view="board" icon="board" label="Board" key="view.board" count={boardBadge()} />
@@ -216,6 +219,7 @@ export function Sidebar() {
         <NavLink view="services" icon="services" label="Services" key="view.services" count={svcErrors()} bad />
         <NavLink view="usage" icon="usage" label="Usage" key="view.usage" />
         <NavLink view="wiki" icon="wiki" label="Wiki" key="view.wiki" />
+        <For each={pluginViews()}>{(v) => <NavLink view={viewKey(v)} icon={v.icon} label={v.title} />}</For>
       </div>
 
       <div class="side-head">
@@ -281,6 +285,7 @@ export function Sidebar() {
         </Show>
       </div>
 
+      <Slot name="sidebar.bottom" />
       <Footer />
     </nav>
   );

@@ -1,7 +1,8 @@
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
-import { activeSession, addProject, newShell, openSession, runCommand, runTest, setSt, st } from "../state.ts";
+import { activeSession, addProject, attempt, call, newShell, openSession, runCommand, runTest, setSt, st } from "../state.ts";
 import { bindings, pretty } from "../keys.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { pluginCommands } from "../plugins.ts";
 
 const HEADS: Record<string, string> = {
   Test: "Tests",
@@ -10,6 +11,7 @@ const HEADS: Record<string, string> = {
   Shell: "New shell",
   Action: "Actions",
   Shortcut: "Shortcuts",
+  Plugin: "Plugins",
 };
 
 interface Item {
@@ -92,6 +94,19 @@ export function Palette() {
           keys: pretty(k.keys),
           run: k.run,
         });
+    for (const c of pluginCommands())
+      out.push({
+        group: "Plugin",
+        label: c.title,
+        detail: st.plugins?.plugins.find((x) => x.id === c.owner)?.name ?? c.owner,
+        run: c.run,
+      });
+    out.push({
+      group: "Action",
+      label: "Reload plugins",
+      detail: "Read the plugin folders again",
+      run: () => void attempt(call("plugins.reload", {})),
+    });
     out.push({
       group: "Action",
       label: "Add project",

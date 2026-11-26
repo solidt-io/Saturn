@@ -304,6 +304,37 @@ export interface WikiStatus {
   maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
+export type PluginKind = "theme" | "plugin";
+
+/** A folder in ~/.config/saturn/plugins (or one shipped with Saturn) with a plugin.toml, a style.css and/or a main.js. */
+export interface PluginInfo {
+  id: string;
+  name: string;
+  description: string;
+  version: string;
+  kind: PluginKind;
+  css: boolean;
+  js: boolean;
+  builtin: boolean;
+  /** On for a plugin listed in [plugins] enabled, or the theme picked in [plugins] theme. */
+  active: boolean;
+  error: string | null;
+}
+
+export interface PluginCode {
+  id: string;
+  css: string | null;
+  js: string | null;
+}
+
+export interface PluginState {
+  dir: string;
+  theme: string | null;
+  plugins: PluginInfo[];
+  /** The code the app runs: the theme first, then each active plugin in [plugins] enabled order. */
+  code: PluginCode[];
+}
+
 export interface WikiPage {
   path: string;
   updatedAt: number;
@@ -582,6 +613,12 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "plugins.get": { params: Record<string, never>; result: PluginState };
+  /** Reads the plugin folders again and tells every window, for after you edit a plugin. */
+  "plugins.reload": { params: Record<string, never>; result: PluginState };
+  /** Turns a plugin on or off; for a theme, on picks it and off goes back to Saturn's own colours. */
+  "plugins.set": { params: { id: string; active: boolean }; result: PluginState };
+  "plugins.create": { params: { id: string; kind: PluginKind }; result: PluginState };
   "wiki.pages": { params: Record<string, never>; result: WikiPage[] };
   "wiki.read": { params: { path: string }; result: WikiFile };
   /** With updatedAt, a page changed on disk since it was read is refused instead of overwritten. */
@@ -641,6 +678,7 @@ export interface Events {
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
   "wiki.pages": { path: string };
+  "plugins.changed": PluginState;
   "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;
   "services.changed": ServicesState;

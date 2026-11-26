@@ -329,6 +329,18 @@ struct KeysSet {
 }
 
 #[derive(Deserialize)]
+struct PluginSet {
+    id: String,
+    active: bool,
+}
+
+#[derive(Deserialize)]
+struct PluginCreate {
+    id: String,
+    kind: PluginKind,
+}
+
+#[derive(Deserialize)]
 struct WikiPath {
     path: String,
 }
@@ -1179,6 +1191,55 @@ impl Core {
                 ok(c.wiki_status())
             }
             "wiki.maintain" => ok(c.maintain()?),
+            "plugins.get" => ok(c.plugins()),
+            "plugins.reload" => {
+                let st = c.plugins();
+                c.emit("plugins.changed", &st);
+                ok(st)
+            }
+            "plugins.set" => {
+                let a: PluginSet = p(params)?;
+                let Some(kind) = c
+                    .plugins()
+                    .plugins
+                    .into_iter()
+                    .find(|x| x.id == a.id)
+                    .map(|x| x.kind)
+                else {
+                    anyhow::bail!("no plugin named {:?}", a.id)
+                };
+                update_config(&c.paths.config, |raw| {
+                    let t = sub_table(raw, &["plugins"]);
+                    if kind == PluginKind::Theme {
+                        set_or_remove(t, "theme", a.active.then(|| a.id.clone()));
+                        return;
+                    }
+                    let mut on: Vec<String> = t
+                        .get("enabled")
+                        .and_then(toml::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|x| x.as_str().filter(|x| *x != a.id).map(String::from))
+                        .collect();
+                    if a.active {
+                        on.push(a.id.clone());
+                    }
+                    t.insert(
+                        "enabled".into(),
+                        toml::Value::Array(on.into_iter().map(toml::Value::String).collect()),
+                    );
+                })?;
+                let st = c.plugins();
+                c.emit("plugins.changed", &st);
+                ok(st)
+            }
+            "plugins.create" => {
+                let a: PluginCreate = p(params)?;
+                saturn_tools::plugins::create(&c.paths.config, &a.id, a.kind)?;
+                let st = c.plugins();
+                c.emit("plugins.changed", &st);
+                ok(st)
+            }
             "wiki.pages" => ok(saturn_tools::wiki::pages(&wiki_root(c)?)),
             "wiki.read" => {
                 let a: WikiPath = p(params)?;

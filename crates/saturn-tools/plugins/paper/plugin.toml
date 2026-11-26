@@ -1,0 +1,4 @@
+name = "Paper"
+description = "Warm paper and ink, with a serif for reading."
+version = "1.0.0"
+kind = "theme"

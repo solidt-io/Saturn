@@ -47,6 +47,13 @@ pub struct ForgeConfig {
     pub accounts: Vec<ForgeAccountConfig>,
 }
 
+/// [plugins] in config.toml: which plugins run in the app, and the one theme.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PluginsConfig {
+    pub enabled: Vec<String>,
+    pub theme: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub host: String,
@@ -59,6 +66,7 @@ pub struct Config {
     pub settle_run: Option<String>,
     pub forge: ForgeConfig,
     pub machines: Vec<RemoteMachine>,
+    pub plugins: PluginsConfig,
 }
 
 fn def(
@@ -283,6 +291,13 @@ pub fn parse_config(raw: &Table) -> Config {
             accounts: forge_accounts(forge),
         },
         machines: machines(table(raw, "machines")),
+        plugins: PluginsConfig {
+            enabled: table(raw, "plugins")
+                .get("enabled")
+                .map(strings)
+                .unwrap_or_default(),
+            theme: str_of(table(raw, "plugins"), "theme"),
+        },
     }
 }
 

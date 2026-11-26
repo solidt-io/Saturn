@@ -43,6 +43,8 @@ import { Icon } from "./ui/Icon.tsx";
 import { MenuHost, showMenu } from "./ui/Menu.tsx";
 import { ConfirmHost } from "./ui/Confirm.tsx";
 import { Segmented } from "./ui/Segmented.tsx";
+import { PluginPage, Slot } from "./components/PluginHost.tsx";
+import { layout, startPlugins } from "./plugins.ts";
 
 function TitleBar() {
   const s = () => activeSession();
@@ -100,6 +102,7 @@ function TitleBar() {
         </div>
       </Show>
       <div class="tb-tools">
+        <Slot name="titlebar" />
         <Show when={canSwitch(s() ?? undefined)}>
           <Segmented<SessionView>
             label="Show as"
@@ -179,6 +182,7 @@ export function App() {
   };
   onMount(() => {
     window.addEventListener("keydown", onKey, true);
+    startPlugins();
     void init();
   });
   onCleanup(() => window.removeEventListener("keydown", onKey, true));
@@ -188,7 +192,7 @@ export function App() {
   });
 
   return (
-    <div class="app">
+    <div class="app" data-sidebar={layout().sidebar} data-inspector={layout().inspector} data-tabs={layout().tabs}>
       <Sidebar />
       <div class="main">
         <Show when={st.error}>
@@ -218,6 +222,9 @@ export function App() {
           </Match>
           <Match when={st.view === "settings"}>
             <SettingsView />
+          </Match>
+          <Match when={st.view.startsWith("plugin:")}>
+            <PluginPage />
           </Match>
         </Switch>
         <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
@@ -249,6 +256,7 @@ export function App() {
         <Show when={st.composer}>
           <Composer />
         </Show>
+        <Slot name="statusbar" />
       </div>
       <Show when={st.palette}>
         <Palette />

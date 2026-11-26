@@ -348,6 +348,55 @@ The Usage page and `saturn status` show plan limits for every provider you are l
 
 A provider without a login is left out. A window turns amber when you use it faster than it resets, and red above 85%. Saturn only reads these logins and never refreshes them. If one has expired, start that CLI once. Keyring entries are read with `secret-tool`.
 
+## Plugins
+
+A plugin is a folder in `~/.config/saturn/plugins/<id>/` with a `plugin.toml` and a `style.css`, a `main.js` or both. The id is the folder name: lowercase letters, digits, `-` and `_`. **Settings › Plugins** lists them, makes new ones from a template and reloads them after you edit the files.
+
+```toml
+# plugin.toml
+name = "Zen"
+description = "Hides the sidebar"
+version = "0.1.0"
+kind = "plugin"   # or "theme"
+```
+
+**Themes** are plugins with `kind = "theme"` and only a `style.css`. One theme is active at a time, picked under Settings › General or Settings › Plugins. Nord and Paper are built in. A folder with the same id replaces the built-in one. A theme sets Saturn's colour tokens, the dark ones on `:root` and the light ones on `:root[data-theme="light"]`. `packages/desktop/src/styles.css` lists every token. The terminal reads `--term` for its background and `--term-foreground`, `--term-cursor`, `--term-selection-background` and `--term-<colour>` (`black`, `red` … `bright-white`) for the rest.
+
+**Plugins** with a `main.js` run inside the app. Their code gets the same access as Saturn itself, so each one is turned on separately and asks first. Their `style.css`, if any, loads after the theme. `config.toml` keeps the choice:
+
+```toml
+[plugins]
+theme = "nord"
+enabled = ["zen"]   # in load order; later plugins win
+```
+
+`main.js` is an ES module whose default export gets the API:
+
+```js
+export default function activate(saturn) {
+  saturn.layout({ sidebar: "right", tabs: "top" });
+  saturn.slot("statusbar", (el) => saturn.effect(() => (el.textContent = `${saturn.state.projects.length} projects`)));
+  saturn.view({ id: "notes", title: "Notes", icon: "wiki", mount: (el) => (el.innerHTML = "<h1>Notes</h1>") });
+  saturn.command({ id: "hi", title: "Say hi", run: () => saturn.toast("hi") });
+}
+```
+
+| Call | Does |
+| --- | --- |
+| `css(text)` | Adds a stylesheet. |
+| `layout({ sidebar, inspector, tabs })` | Moves or hides parts of the window: `sidebar` is `left`, `right` or `hidden`, `inspector` `right` or `left`, `tabs` `bottom` or `top`. |
+| `slot(name, mount)` | Mounts an element in `sidebar.top`, `sidebar.bottom`, `titlebar` or `statusbar`. |
+| `view({ id, title, icon, mount })` | Adds a page with a link in the sidebar. `icon` is one of Saturn's icon names. |
+| `command({ id, title, run })` | Adds a command to the palette. |
+| `effect(fn)` | Runs `fn` again whenever the parts of `state` it read change. |
+| `on(event, fn)` | Listens to a saturnd event, for example `session.changed` or `wiki.pages`. |
+| `call(method, params)` | Calls saturnd, the same RPC the app uses (`packages/protocol`). |
+| `open({ view })` / `open({ session })` | Shows a page (`board`, `wiki`, `<plugin>/<view>` …) or a session. |
+| `toast(text, kind)` | Shows a message. |
+| `state`, `id` | The app's live state, read-only, and the plugin's id. |
+
+Every call returns a function that undoes it. Everything a plugin registered is also undone when it is turned off or reloaded, and so is a function `activate` returns. A `mount` may return a cleanup function too. Errors show next to the plugin in Settings.
+
 ## Keys
 
 **Ctrl+Shift+/** shows every shortcut, including your own, with a filter. The app shortcuts use Ctrl+Shift or Alt, so plain Ctrl+letter still reaches the terminal (Ctrl+C, Ctrl+R, Ctrl+W in a shell or in nvim).

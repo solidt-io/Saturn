@@ -979,6 +979,10 @@ impl Core {
         p
     }
 
+    pub fn plugins(&self) -> PluginState {
+        saturn_tools::plugins::state(&self.paths.config, &self.config().plugins)
+    }
+
     pub fn wiki_status(&self) -> WikiStatus {
         let w = self.config().wiki;
         let num = |k: &str| self.store.get(k).and_then(|v| v.parse::<i64>().ok());

@@ -9,6 +9,7 @@ import { agoText, shortPath } from "../format.ts";
 import { MachineList } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
+import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -272,6 +273,15 @@ function General() {
             />
           </span>
         </div>
+        <div class="form-row">
+          <span class="form-label">
+            Theme
+            <small>Themes are plugins; more under Plugins.</small>
+          </span>
+          <span class="form-ctl">
+            <ThemeSelect />
+          </span>
+        </div>
       </div>
       <h2 class="label">This machine</h2>
       <div class="group">
@@ -367,13 +377,14 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "providers" | "machines" | "wiki" | "keyboard";
+export type Pane = "general" | "providers" | "machines" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
   { id: "providers", label: "Providers", icon: "sparkle" },
   { id: "machines", label: "Machines", icon: "laptop" },
   { id: "wiki", label: "Wiki", icon: "wiki" },
+  { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
 ];
 
@@ -414,6 +425,9 @@ export function SettingsView() {
           </Match>
           <Match when={pane() === "wiki"}>
             <Wiki />
+          </Match>
+          <Match when={pane() === "plugins"}>
+            <PluginsPane />
           </Match>
           <Match when={pane() === "keyboard"}>
             <Keyboard />

@@ -7,11 +7,14 @@ import type {
   BoardTask,
   ChatItem,
   ChatState,
+  EventName,
+  Events,
   ForgeState,
   Hello,
   KeyConfig,
   Method,
   Params,
+  PluginState,
   Project,
   RepoConfig,
   Result,
@@ -46,7 +49,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings";
+export type View = "terminal" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
 
 export interface ComposerSeed {
   projectId: string;
@@ -87,6 +90,7 @@ export interface State {
   wiki: WikiStatus | null;
   /** Bumped when a wiki page is written or removed, so open lists reload. */
   wikiRev: number;
+  plugins: PluginState | null;
   forge: ForgeState | null;
   board: BoardTask[];
   services: Record<string, ServicesState>;
@@ -134,6 +138,7 @@ export const [st, setSt] = createStore<State>({
   usage: null,
   wiki: null,
   wikiRev: 0,
+  plugins: null,
   forge: null,
   board: [],
   services: {},
@@ -217,6 +222,11 @@ function route(params: unknown): string | null {
   return null;
 }
 
+/** Follows an event from this machine's saturnd. */
+export function listen<E extends EventName>(event: E, fn: (data: Events[E]) => void): () => void {
+  return client ? client.on(event, fn) : () => {};
+}
+
 /** Sends a request to the machine that owns the session or project it names. */
 export function call<M extends Method>(method: M, params: Params<M>): Promise<Result<M>> {
   return callOn(route(params), method, params);
@@ -292,6 +302,10 @@ async function loadAll(): Promise<void> {
   );
   void call("keys.get", {}).then(
     (k) => setSt("keys", k),
+    () => {},
+  );
+  void call("plugins.get", {}).then(
+    (p) => setSt("plugins", p),
     () => {},
   );
   loadBoard();
@@ -420,6 +434,7 @@ function wire(c: SaturnClient, machine: string | null): void {
   c.on("usage.changed", (u) => setSt("usage", u));
   c.on("wiki.changed", (w) => setSt("wiki", w));
   c.on("wiki.pages", () => setSt("wikiRev", (n) => n + 1));
+  c.on("plugins.changed", (p) => setSt("plugins", p));
   c.on("board.changed", () => loadBoard());
   c.on("forge.changed", (f) => {
     setSt("forge", reconcile(f));

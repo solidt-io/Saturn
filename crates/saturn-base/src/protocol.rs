@@ -570,6 +570,48 @@ pub struct WikiMaintainer {
     pub last_session: Option<String>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginKind {
+    Theme,
+    Plugin,
+}
+
+/// A folder in ~/.config/saturn/plugins (or one shipped with Saturn) with a plugin.toml, a style.css and/or a main.js.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub kind: PluginKind,
+    pub css: bool,
+    pub js: bool,
+    pub builtin: bool,
+    /// On for a plugin listed in [plugins] enabled, or the theme picked in [plugins] theme.
+    pub active: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginCode {
+    pub id: String,
+    pub css: Option<String>,
+    pub js: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginState {
+    pub dir: String,
+    pub theme: Option<String>,
+    pub plugins: Vec<PluginInfo>,
+    /// The code the app runs, theme first, then each active plugin in [plugins] enabled order.
+    pub code: Vec<PluginCode>,
+}
+
 /// A markdown file in the wiki, by its path inside it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
