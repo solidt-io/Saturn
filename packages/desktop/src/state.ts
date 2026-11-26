@@ -85,6 +85,8 @@ export interface State {
   repoCfg: Record<string, RepoConfig>;
   usage: Usage | null;
   wiki: WikiStatus | null;
+  /** Bumped when a wiki page is written or removed, so open lists reload. */
+  wikiRev: number;
   forge: ForgeState | null;
   board: BoardTask[];
   services: Record<string, ServicesState>;
@@ -131,6 +133,7 @@ export const [st, setSt] = createStore<State>({
   repoCfg: {},
   usage: null,
   wiki: null,
+  wikiRev: 0,
   forge: null,
   board: [],
   services: {},
@@ -416,6 +419,7 @@ function wire(c: SaturnClient, machine: string | null): void {
   }
   c.on("usage.changed", (u) => setSt("usage", u));
   c.on("wiki.changed", (w) => setSt("wiki", w));
+  c.on("wiki.pages", () => setSt("wikiRev", (n) => n + 1));
   c.on("board.changed", () => loadBoard());
   c.on("forge.changed", (f) => {
     setSt("forge", reconcile(f));

@@ -1631,6 +1631,149 @@ b.tone-high,
   font-size: 11.5px;
 }
 
+/* wiki: page list beside a markdown editor */
+.wiki-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.wiki-nav {
+  flex: none;
+  width: 240px;
+  padding: 20px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-right: 1px solid var(--sep);
+  min-height: 0;
+}
+.wiki-nav .seg {
+  align-self: stretch;
+}
+.wiki-nav .seg button {
+  flex: 1;
+}
+.wiki-filter,
+.wiki-new-input {
+  width: 100%;
+}
+.wiki-items {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.wiki-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 5px 10px;
+  border-radius: 6px;
+  text-align: left;
+  color: var(--text);
+  min-width: 0;
+}
+.wiki-item:hover {
+  background: var(--fill-2);
+}
+.wiki-item.on {
+  background: var(--acc);
+  color: #fff;
+}
+.wiki-item-name,
+.wiki-item-sub {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wiki-item-sub {
+  font-size: 11px;
+  color: var(--sec);
+}
+.wiki-item.on .wiki-item-sub {
+  color: rgba(255, 255, 255, 0.75);
+}
+.wiki-new {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--sec);
+}
+.wiki-new-error {
+  font-size: 11px;
+}
+.wiki-section {
+  margin: 10px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--sec);
+}
+.wiki-empty {
+  margin: 4px 10px;
+  font-size: 12px;
+}
+.wiki-guide-hint {
+  margin: 0 4px;
+}
+.wiki-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 20px 28px;
+  gap: 14px;
+}
+.wiki-editor {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.wiki-editor-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wiki-editor-title {
+  margin-right: auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.wiki-editor-title h2 {
+  font-size: 15px;
+}
+.wiki-editor-title .muted {
+  font-size: 11.5px;
+}
+.wiki-text,
+.wiki-preview {
+  flex: 1;
+  min-height: 0;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  background: var(--content);
+  padding: 14px 16px;
+}
+.wiki-text {
+  resize: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text);
+}
+.wiki-preview {
+  overflow-y: auto;
+}
+.wiki-none {
+  margin-top: 18vh;
+}
+
 /* wiki, settings: System Settings-style forms */
 .narrow-page > * {
   width: 100%;

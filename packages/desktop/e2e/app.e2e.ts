@@ -2,7 +2,7 @@
 // `bun e2e` from the repo root builds saturnd and the UI and runs this; SATURN_E2E_BROWSER=chromium switches engine.
 import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium, webkit } from "playwright";
@@ -346,6 +346,49 @@ describe("Saturn desktop", () => {
     await sheet.getByRole("button", { name: "🦀" }).click();
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.locator(".srow.on .srow-ic", { hasText: "🦀" }).waitFor();
+  });
+
+  it("edits wiki pages, AGENTS.md and skills", async () => {
+    const wiki = join(root, "wiki");
+    await client.call("wiki.setup", { path: wiki });
+    await page.locator(".navlink", { hasText: "Wiki" }).click();
+    const nav = page.getByRole("navigation", { name: "Wiki" });
+    await nav.getByRole("button", { name: "index" }).waitFor();
+
+    await nav.getByRole("button", { name: "New page" }).click();
+    await nav.getByRole("textbox", { name: "New page" }).fill("notes/plan");
+    await nav.getByRole("textbox", { name: "New page" }).press("Enter");
+    const text = page.getByRole("textbox", { name: "Text of notes/plan.md" });
+    await text.fill("# Plan\n\nShip **it**.\n");
+    await text.press("Control+s");
+    await eventually("the page on disk", async () => readFileSync(join(wiki, "notes/plan.md"), "utf8").includes("Ship **it**."));
+    await page.getByRole("radio", { name: "Preview" }).click();
+    await page.locator(".wiki-preview strong", { hasText: "it" }).waitFor();
+    await page.getByRole("radio", { name: "Write" }).click();
+
+    writeFileSync(join(wiki, "notes/plan.md"), "edited by an agent\n");
+    await text.fill("mine");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.locator(".toast", { hasText: "changed on disk" }).waitFor();
+    expect(readFileSync(join(wiki, "notes/plan.md"), "utf8")).toBe("edited by an agent\n");
+
+    await page.getByRole("radio", { name: "Agents" }).click();
+    await page.getByRole("button", { name: "Discard" }).click();
+    const agents = page.getByRole("textbox", { name: "Text of AGENTS.md" });
+    await agents.fill("Use bun, never npm.\n");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await nav.getByRole("button", { name: "New skill" }).click();
+    await nav.getByRole("textbox", { name: "New skill" }).fill("release");
+    await nav.getByRole("textbox", { name: "New skill" }).press("Enter");
+    const skill = page.getByRole("textbox", { name: "Text of skills/release/SKILL.md" });
+    await skill.fill("---\nname: release\ndescription: How we cut a release\n---\n\nTag, then push.\n");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await nav.locator(".wiki-item-sub", { hasText: "How we cut a release" }).waitFor();
+    expect(await client.call("wiki.guide", {})).toEqual({
+      agents: "Use bun, never npm.\n",
+      skills: [{ name: "release", description: "How we cut a release", path: "skills/release/SKILL.md" }],
+    });
+    expect((await client.call("wiki.skill", { name: "release" })).text).toContain("Tag, then push.");
   });
 
   it("reconnects when saturnd restarts", async () => {

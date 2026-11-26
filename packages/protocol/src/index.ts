@@ -304,6 +304,30 @@ export interface WikiStatus {
   maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
+export interface WikiPage {
+  path: string;
+  updatedAt: number;
+}
+
+export interface WikiFile {
+  path: string;
+  text: string;
+  /** 0 when the page does not exist yet. */
+  updatedAt: number;
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  path: string;
+}
+
+/** AGENTS.md and the skills in the wiki, which Saturn hands every agent it starts. */
+export interface Guide {
+  agents: string | null;
+  skills: Skill[];
+}
+
 export type CiState = "success" | "failure" | "pending" | null;
 export type ReviewState = "approved" | "changes" | "required" | null;
 export type ForgeKind = "github" | "forgejo";
@@ -558,6 +582,13 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "wiki.pages": { params: Record<string, never>; result: WikiPage[] };
+  "wiki.read": { params: { path: string }; result: WikiFile };
+  /** With updatedAt, a page changed on disk since it was read is refused instead of overwritten. */
+  "wiki.write": { params: { path: string; text: string; updatedAt?: number | null }; result: WikiFile };
+  "wiki.remove": { params: { path: string }; result: Record<string, never> };
+  "wiki.guide": { params: Record<string, never>; result: Guide };
+  "wiki.skill": { params: { name: string }; result: WikiFile };
   "services.get": { params: { sessionId: string }; result: ServicesState };
   "services.action": { params: { sessionId: string; action: ServiceAction; service?: string }; result: ServicesState };
   "services.logs": { params: { sessionId: string; service: string; since?: string | null; tail?: number }; result: { lines: string[] } };
@@ -609,6 +640,7 @@ export interface Events {
   "test.changed": TestRun;
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
+  "wiki.pages": { path: string };
   "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;
   "services.changed": ServicesState;

@@ -570,6 +570,39 @@ pub struct WikiMaintainer {
     pub last_session: Option<String>,
 }
 
+/// A markdown file in the wiki, by its path inside it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiPage {
+    pub path: String,
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WikiFile {
+    pub path: String,
+    pub text: String,
+    pub updated_at: i64,
+}
+
+/// skills/<name>/SKILL.md in the wiki: what an agent reads before a kind of work.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Skill {
+    pub name: String,
+    pub description: String,
+    pub path: String,
+}
+
+/// What Saturn hands every agent it starts: AGENTS.md from the wiki and the skills next to it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Guide {
+    pub agents: Option<String>,
+    pub skills: Vec<Skill>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiStatus {

@@ -2,7 +2,7 @@ use std::future::Future;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use saturn_base::protocol::{AgentDef, BoardStatus, BoardTask, Task, TaskStatus};
+use saturn_base::protocol::{AgentDef, BoardStatus, BoardTask, Guide, Task, TaskStatus, WikiFile};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -134,7 +134,7 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
     };
     let task = json!({ "type": "string", "description": "The task id that delegate returned." });
     let board_ref = json!({ "type": "string", "description": "The board task as \"project/id\", or an id in this project." });
-    Ok(vec![
+    let mut out = vec![
         Tool {
             name: "delegate",
             description: format!(
@@ -232,7 +232,55 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
                 "required": ["note"],
             }),
         },
-    ])
+    ];
+    if let Some(g) = guide(c).await.filter(|g| !g.skills.is_empty()) {
+        let listing = g
+            .skills
+            .iter()
+            .map(|k| format!("{}: {}", k.name, k.description))
+            .collect::<Vec<_>>()
+            .join("; ");
+        out.push(Tool {
+            name: "skill",
+            description: format!("Reads one of the user's skills from their wiki: how they want a kind of work done. Read the matching one before you start such work. Skills: {listing}."),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "name": { "type": "string", "enum": g.skills.iter().map(|k| k.name.as_str()).collect::<Vec<_>>() } },
+                "required": ["name"],
+            }),
+        });
+    }
+    Ok(out)
+}
+
+/// The wiki's AGENTS.md and skills, or nothing when the user has no wiki: an agent works fine without them.
+async fn guide<C: Rpc>(c: &C) -> Option<Guide> {
+    call_as(c, "wiki.guide", json!({})).await.ok()
+}
+
+const BASE_INSTRUCTIONS: &str = "Saturn runs other coding agents as background tasks: delegate starts one, wait returns its answer. The user also keeps a board of tasks per project (tasks_list, task_read, task_create, task_update); when you were sent a subtask from it, finish with task_review.";
+const MAX_GUIDE: usize = 32_000;
+
+async fn instructions<C: Rpc>(c: &C) -> String {
+    let mut out = BASE_INSTRUCTIONS.to_string();
+    let Some(g) = guide(c).await else {
+        return out;
+    };
+    if let Some(text) = g.agents {
+        let cut: String = text.chars().take(MAX_GUIDE).collect();
+        out.push_str("\n\nThe user's AGENTS.md, shared by every agent Saturn starts:\n\n");
+        out.push_str(cut.trim_end());
+        if cut.len() < text.len() {
+            out.push_str("\n\n[cut short; the rest is in AGENTS.md in the wiki]");
+        }
+    }
+    if !g.skills.is_empty() {
+        out.push_str("\n\nThe user's skills, read with the skill tool before such work:");
+        for k in &g.skills {
+            out.push_str(&format!("\n- {}: {}", k.name, k.description));
+        }
+    }
+    out
 }
 
 const BOARD_STATUSES: [&str; 8] = [
@@ -462,6 +510,10 @@ async fn run_tool<C: Rpc>(
                 board_text(&t, false)
             ))
         }
+        "skill" => {
+            let f: WikiFile = call_as(c, "wiki.skill", json!({ "name": s(a.get("name")) })).await?;
+            Ok(f.text)
+        }
         _ => anyhow::bail!("unknown tool {name}"),
     }
 }
@@ -483,7 +535,7 @@ async fn handle<C: Rpc>(c: &C, parent: &str, m: Value) -> Option<Value> {
                     "protocolVersion": if VERSIONS.contains(&asked) { asked } else { VERSIONS[0] },
                     "capabilities": { "tools": {} },
                     "serverInfo": { "name": "saturn", "version": env!("CARGO_PKG_VERSION") },
-                    "instructions": "Saturn runs other coding agents as background tasks: delegate starts one, wait returns its answer. The user also keeps a board of tasks per project (tasks_list, task_read, task_create, task_update); when you were sent a subtask from it, finish with task_review.",
+                    "instructions": instructions(c).await,
                 },
             })
         }
@@ -687,6 +739,51 @@ mod tests {
             served,
             c,
         )
+    }
+
+    #[tokio::test]
+    async fn hands_every_agent_the_wiki_agents_md_and_skills() {
+        let fake = Fake::start("tok", |method, p| match method {
+            "agents.list" => Reply::ok(json!([])),
+            "wiki.guide" => Reply::ok(json!({
+                "agents": "Use bun, never npm.\n",
+                "skills": [{ "name": "release", "description": "How we cut a release", "path": "skills/release/SKILL.md" }],
+            })),
+            "wiki.skill" if p["name"] == "release" => Reply::ok(json!({ "path": "skills/release/SKILL.md", "text": "Tag, then push.", "updatedAt": 1 })),
+            "wiki.skill" => Reply::err("no skill named \"x\" in the wiki"),
+            _ => Reply::err(format!("unknown method {method}")),
+        })
+        .await;
+        let (mut m, served, c) = start(&fake).await;
+        let init = m.rpc("initialize", json!({})).await;
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.starts_with(BASE_INSTRUCTIONS));
+        assert!(
+            text.contains("AGENTS.md, shared by every agent Saturn starts:\n\nUse bun, never npm.")
+        );
+        assert!(text.ends_with("\n- release: How we cut a release"));
+        let tools = m.rpc("tools/list", json!({})).await["result"]["tools"].clone();
+        let skill = tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "skill")
+            .unwrap();
+        assert_eq!(
+            skill["inputSchema"]["properties"]["name"]["enum"],
+            json!(["release"])
+        );
+        assert_eq!(
+            m.call("skill", json!({ "name": "release" })).await,
+            "Tag, then push."
+        );
+        assert_eq!(
+            m.call("skill", json!({ "name": "x" })).await,
+            "no skill named \"x\" in the wiki"
+        );
+        drop(m);
+        served.await.unwrap().unwrap();
+        c.close();
     }
 
     #[tokio::test]

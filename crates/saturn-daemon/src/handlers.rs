@@ -329,6 +329,25 @@ struct KeysSet {
 }
 
 #[derive(Deserialize)]
+struct WikiPath {
+    path: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WikiWrite {
+    path: String,
+    text: String,
+    #[serde(default)]
+    updated_at: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SkillName {
+    name: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WikiSetup {
     path: String,
@@ -392,6 +411,13 @@ struct ForgeClone {
 struct ProjectsClone {
     url: String,
     dir: Option<String>,
+}
+
+fn wiki_root(c: &Core) -> R<String> {
+    match c.config().wiki.path {
+        Some(p) if exists(&p) => Ok(p),
+        _ => anyhow::bail!("set up the wiki first"),
+    }
 }
 
 fn set_or_remove(t: &mut toml::Table, key: &str, v: Option<String>) {
@@ -1153,6 +1179,35 @@ impl Core {
                 ok(c.wiki_status())
             }
             "wiki.maintain" => ok(c.maintain()?),
+            "wiki.pages" => ok(saturn_tools::wiki::pages(&wiki_root(c)?)),
+            "wiki.read" => {
+                let a: WikiPath = p(params)?;
+                ok(saturn_tools::wiki::read_page(&wiki_root(c)?, &a.path)?)
+            }
+            "wiki.write" => {
+                let a: WikiWrite = p(params)?;
+                let f =
+                    saturn_tools::wiki::write_page(&wiki_root(c)?, &a.path, &a.text, a.updated_at)?;
+                c.emit("wiki.pages", &json!({ "path": f.path }));
+                ok(f)
+            }
+            "wiki.remove" => {
+                let a: WikiPath = p(params)?;
+                saturn_tools::wiki::remove_page(&wiki_root(c)?, &a.path)?;
+                c.emit("wiki.pages", &json!({ "path": a.path }));
+                ok(json!({}))
+            }
+            "wiki.guide" => ok(saturn_tools::wiki::guide(&wiki_root(c)?)),
+            "wiki.skill" => {
+                let a: SkillName = p(params)?;
+                let root = wiki_root(c)?;
+                let path = saturn_tools::wiki::skill_path(a.name.trim());
+                let f = saturn_tools::wiki::read_page(&root, &path)?;
+                if f.updated_at == 0 {
+                    anyhow::bail!("no skill named {:?} in the wiki", a.name);
+                }
+                ok(f)
+            }
 
             "services.get" => {
                 let a: SessionOnly = p(params)?;

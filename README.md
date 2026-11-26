@@ -248,8 +248,15 @@ at = "03:00"
 
 - **Sync** commits as "Saturn", runs `pull --rebase --autostash`, then pushes. Each machine running saturnd does the same, so the remote is how servers share the wiki. If you only want a local history, leave out `remote`.
 - **Maintainer** is any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, so you can open it and read what it did. Saturn syncs when it finishes.
-- Missed runs, for example while the laptop was asleep, catch up within 12 hours. **Sync now** and **Run maintainer now** are on the Wiki page, and also available as `saturn wiki sync` and `saturn wiki maintain`.
+- Missed runs, for example while the laptop was asleep, catch up within 12 hours. **Sync now** and **Run maintainer** are on the Wiki page, and also available as `saturn wiki sync` and `saturn wiki maintain`.
+- The **Wiki** page lists the pages and edits them as markdown, with a preview. Board tasks are left to the Board. If a page changed on disk after you opened it, for example because an agent edited it, saving is refused instead of overwriting; reload and edit again.
 - The wiki also shows up as a project, so you can open a shell or an agent in it.
+
+### Agents.md and skills
+
+`AGENTS.md` at the top of the wiki and `skills/<name>/SKILL.md` next to it are shared by every agent Saturn starts, whatever the CLI. Edit them on the Wiki page under **Agents**. Saturn's MCP server, which every chat session gets, puts `AGENTS.md` and the list of skills in its instructions and adds a `skill` tool that reads one. A skill's description is the `description:` line of its frontmatter, else its first line of text.
+
+Nothing is written to `~/.claude`, `~/.codex` or other agents' config folders, so agents you start outside Saturn are not affected. Shell sessions where you run an agent CLI yourself do not get them either.
 
 ## Settle and session search
 
