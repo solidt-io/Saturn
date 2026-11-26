@@ -30,7 +30,8 @@ let page: Page;
 let client: SaturnClient;
 
 async function startDaemon(at: number): Promise<number> {
-  daemon = Bun.spawn([process.execPath, daemonMain, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
+  const cmd = process.env.SATURN_DAEMON_BIN ? [process.env.SATURN_DAEMON_BIN] : [process.execPath, daemonMain];
+  daemon = Bun.spawn([...cmd, "--host", "127.0.0.1", "--port", String(at)], { env, stdout: "pipe", stderr: "inherit" });
   const reader = daemon.stdout.getReader();
   const utf8 = new TextDecoder();
   let out = "";

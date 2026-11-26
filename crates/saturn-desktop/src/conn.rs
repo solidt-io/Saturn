@@ -20,19 +20,38 @@ pub struct Connection {
 /// `SATURN_URL` points at a remote saturnd; otherwise the local one, started first if it isn't answering.
 pub fn connection() -> anyhow::Result<Connection> {
     if let Ok(url) = std::env::var("SATURN_URL") {
-        return Ok(Connection { url, token: std::env::var("SATURN_TOKEN").ok(), local: false, error: None });
+        return Ok(Connection {
+            url,
+            token: std::env::var("SATURN_TOKEN").ok(),
+            local: false,
+            error: None,
+        });
     }
     let p = paths::paths();
     let cfg = load_config(&p.config)?;
-    let error = if healthy(cfg.port) { None } else { start_local_daemon(&p, cfg.port) };
-    Ok(Connection { url: format!("ws://127.0.0.1:{}", cfg.port), token: read_token(&p), local: true, error })
+    let error = if healthy(cfg.port) {
+        None
+    } else {
+        start_local_daemon(&p, cfg.port)
+    };
+    Ok(Connection {
+        url: format!("ws://127.0.0.1:{}", cfg.port),
+        token: read_token(&p),
+        local: true,
+        error,
+    })
 }
 
 fn healthy(port: u16) -> bool {
     let deadline = Instant::now() + Duration::from_millis(800);
     let probe = || -> std::io::Result<bool> {
-        let mut s = TcpStream::connect_timeout(&SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(800))?;
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+        let mut s = TcpStream::connect_timeout(
+            &SocketAddr::from(([127, 0, 0, 1], port)),
+            Duration::from_millis(800),
+        )?;
+        let left = deadline
+            .saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(1));
         s.set_read_timeout(Some(left))?;
         s.set_write_timeout(Some(left))?;
         s.write_all(b"GET /health HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
@@ -51,14 +70,28 @@ fn healthy(port: u16) -> bool {
 }
 
 /// What starts saturnd: `SATURN_DAEMON` (a saturnd binary, or a .ts/.js entry run with `SATURN_BUN` or `bun`),
-/// by default this checkout's TypeScript daemon.
+/// by default the saturnd installed next to this binary, so a package or `cargo build` keeps the two in step.
 fn daemon_command() -> (PathBuf, Option<String>) {
+    let sibling = || {
+        std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("saturnd")))
+    };
     let entry = std::env::var_os("SATURN_DAEMON")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(paths::normalize(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/daemon/src/main.ts"))));
-    let script = matches!(entry.extension().and_then(|e| e.to_str()), Some("ts" | "js" | "mjs"));
-    let bun = script.then(|| std::env::var("SATURN_BUN").ok().filter(|b| !b.is_empty()).unwrap_or_else(|| "bun".into()));
+        .or_else(sibling)
+        .unwrap_or_else(|| PathBuf::from("saturnd"));
+    let script = matches!(
+        entry.extension().and_then(|e| e.to_str()),
+        Some("ts" | "js" | "mjs")
+    );
+    let bun = script.then(|| {
+        std::env::var("SATURN_BUN")
+            .ok()
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "bun".into())
+    });
     (entry, bun)
 }
 
@@ -94,7 +127,12 @@ fn start_local_daemon(p: &paths::Paths, port: u16) -> Option<String> {
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return Some(format!("could not start saturnd with {}: {e}", program.display())),
+        Err(e) => {
+            return Some(format!(
+                "could not start saturnd with {}: {e}",
+                program.display()
+            ));
+        }
     };
     let mut up = false;
     for _ in 0..50 {
@@ -120,7 +158,10 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let t = std::thread::spawn(move || {
-            for reply in ["HTTP/1.1 200 OK\r\n\r\nok", "HTTP/1.1 503 Service Unavailable\r\n\r\n"] {
+            for reply in [
+                "HTTP/1.1 200 OK\r\n\r\nok",
+                "HTTP/1.1 503 Service Unavailable\r\n\r\n",
+            ] {
                 let (mut s, _) = l.accept().unwrap();
                 let mut buf = [0u8; 256];
                 let _ = s.read(&mut buf).unwrap();

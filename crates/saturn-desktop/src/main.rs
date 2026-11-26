@@ -38,7 +38,12 @@ struct Origins {
 
 impl Origins {
     fn inside(&self, url: &str) -> bool {
-        let under = |base: &str| url == base || url.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'));
+        let under = |base: &str| {
+            url == base
+                || url
+                    .strip_prefix(base)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        };
         under(ui::ORIGIN) || self.dev.as_deref().is_some_and(under)
     }
 }
@@ -49,7 +54,10 @@ fn main() -> anyhow::Result<()> {
     gtk::glib::set_application_name("Saturn");
 
     let origins = Rc::new(Origins {
-        dev: std::env::var("SATURN_DEV_URL").ok().filter(|u| !u.is_empty()).map(|u| u.trim_end_matches('/').to_owned()),
+        dev: std::env::var("SATURN_DEV_URL")
+            .ok()
+            .filter(|u| !u.is_empty())
+            .map(|u| u.trim_end_matches('/').to_owned()),
     });
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -103,7 +111,11 @@ fn main() -> anyhow::Result<()> {
             }
         })
         .with_url(url)
-        .build_gtk(window.default_vbox().ok_or_else(|| anyhow::anyhow!("the window has no GTK box for the webview"))?)?;
+        .build_gtk(
+            window
+                .default_vbox()
+                .ok_or_else(|| anyhow::anyhow!("the window has no GTK box for the webview"))?,
+        )?;
 
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
@@ -113,7 +125,9 @@ fn main() -> anyhow::Result<()> {
                     Ok(v) => (true, v),
                     Err(e) => (false, Value::String(e)),
                 };
-                if let Err(e) = webview.evaluate_script(&format!("window.__saturnReply?.({id}, {ok}, {value})")) {
+                if let Err(e) =
+                    webview.evaluate_script(&format!("window.__saturnReply?.({id}, {ok}, {value})"))
+                {
                     eprintln!("saturn-desktop: could not answer host request {id}: {e}");
                 }
             }
@@ -124,7 +138,11 @@ fn main() -> anyhow::Result<()> {
                     webview.open_devtools();
                 }
             }
-            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } if window_id == window.id() => {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                window_id,
+                ..
+            } if window_id == window.id() => {
                 *flow = ControlFlow::Exit;
             }
             _ => {}

@@ -7,13 +7,14 @@
     "packages/*"
   ],
   "scripts": {
-    "daemon": "bun packages/daemon/src/main.ts",
-    "saturn": "bun packages/daemon/src/cli.ts",
+    "daemon": "cargo run -q -p saturn-daemon --bin saturnd --",
+    "saturn": "cargo run -q -p saturn-cli --bin saturn --",
     "desktop": "bun --filter @saturn/desktop start",
     "build": "bun --filter @saturn/desktop build",
     "typecheck": "tsc -p packages/daemon && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck",
     "test": "bun test",
-    "e2e": "bun --filter @saturn/desktop e2e"
+    "e2e": "bun --filter @saturn/desktop e2e",
+    "test:rust": "cargo build -p saturn-daemon -p saturn-cli && cargo test --workspace && SATURN_DAEMON_BIN=$PWD/target/debug/saturnd bun test packages/daemon/test/daemon.test.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

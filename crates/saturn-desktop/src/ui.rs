@@ -13,7 +13,10 @@ pub fn dist_dir() -> Result<PathBuf, Vec<PathBuf>> {
     if let Some(dir) = std::env::var_os("SATURN_UI").filter(|v| !v.is_empty()) {
         tried.push(PathBuf::from(dir));
     }
-    if let Some(prefix) = std::env::current_exe().ok().and_then(|e| e.parent()?.parent().map(Path::to_path_buf)) {
+    if let Some(prefix) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent()?.parent().map(Path::to_path_buf))
+    {
         tried.push(prefix.join("share/saturn/ui"));
     }
     tried.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packages/desktop/dist"));
@@ -24,7 +27,10 @@ pub fn dist_dir() -> Result<PathBuf, Vec<PathBuf>> {
 }
 
 pub fn missing_page(tried: &[PathBuf]) -> String {
-    let list: String = tried.iter().map(|p| format!("<li><code>{}</code></li>", escape(&p.to_string_lossy()))).collect();
+    let list: String = tried
+        .iter()
+        .map(|p| format!("<li><code>{}</code></li>", escape(&p.to_string_lossy())))
+        .collect();
     format!(
         "<!doctype html><meta charset=utf-8><title>Saturn</title>\
          <body style=\"background:#0f1115;color:#e6e8eb;font:14px system-ui;padding:32px\">\
@@ -34,7 +40,9 @@ pub fn missing_page(tried: &[PathBuf]) -> String {
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 pub fn serve(root: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>> {
@@ -55,7 +63,9 @@ pub fn serve(root: &Path, req: &Request<Vec<u8>>) -> Response<Cow<'static, [u8]>
 }
 
 fn status(code: StatusCode) -> Response<Cow<'static, [u8]>> {
-    let mut r = Response::new(Cow::Borrowed(code.canonical_reason().unwrap_or("").as_bytes()));
+    let mut r = Response::new(Cow::Borrowed(
+        code.canonical_reason().unwrap_or("").as_bytes(),
+    ));
     *r.status_mut() = code;
     r
 }
@@ -77,7 +87,10 @@ fn decode(s: &str) -> String {
     while i < b.len() {
         let hex = |c: u8| (c as char).to_digit(16);
         if b[i] == b'%'
-            && let (Some(h), Some(l)) = (b.get(i + 1).and_then(|&c| hex(c)), b.get(i + 2).and_then(|&c| hex(c)))
+            && let (Some(h), Some(l)) = (
+                b.get(i + 1).and_then(|&c| hex(c)),
+                b.get(i + 2).and_then(|&c| hex(c)),
+            )
         {
             out.push((h * 16 + l) as u8);
             i += 3;
@@ -90,7 +103,13 @@ fn decode(s: &str) -> String {
 }
 
 fn mime(p: &Path) -> &'static str {
-    match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+    match p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "html" | "htm" => "text/html; charset=utf-8",
         "js" | "mjs" => "text/javascript; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -132,10 +151,22 @@ mod tests {
         let r = get(&root, "saturn://app/");
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
-        assert_eq!(&*get(&root, "saturn://app/assets/a%20b.js?v=1").into_body(), b"1");
-        assert_eq!(get(&root, "saturn://app/../secret").status(), StatusCode::NOT_FOUND);
-        assert_eq!(get(&root, "saturn://app/%2e%2e/secret").status(), StatusCode::NOT_FOUND);
-        assert_eq!(get(&root, "saturn://app/assets").status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            &*get(&root, "saturn://app/assets/a%20b.js?v=1").into_body(),
+            b"1"
+        );
+        assert_eq!(
+            get(&root, "saturn://app/../secret").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&root, "saturn://app/%2e%2e/secret").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            get(&root, "saturn://app/assets").status(),
+            StatusCode::NOT_FOUND
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 }

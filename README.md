@@ -5,42 +5,53 @@ A terminal-first, keyboard-driven workspace for coding agents. Sessions are real
 Saturn has two parts:
 
 - **saturnd** is a small headless daemon. It owns the PTYs, git worktrees, test runs, usage polling and the wiki schedule. Sessions keep running when the window closes. You can run it on a server and connect from elsewhere.
-- **Saturn desktop** is a lean [Electrobun](https://electrobun.dev) + Solid + xterm.js client. Its main process is Bun, and the page runs in the system webview (WebKitGTK on Linux, WKWebView on macOS, WebView2 on Windows) instead of a bundled Chromium. It talks to saturnd over a WebSocket, and so does the `saturn` CLI.
+- **Saturn desktop** is a lean Solid + xterm.js client in a small Rust host ([wry](https://github.com/tauri-apps/wry) + tao) around the system WebKitGTK, instead of a bundled Chromium. It talks to saturnd over a WebSocket, and so does the `saturn` CLI. The desktop host is Linux only for now.
+
+saturnd, the CLI and the desktop host are Rust; the UI is TypeScript.
 
 ```
+crates/
+  saturn-base/      protocol types, paths, config, git, images
+  saturn-chat/      chat drivers for Claude Code, Codex and ACP agents
+  saturn-forge/     GitHub/Forgejo and plan usage
+  saturn-repo/      saturn.toml and detection, test runs, compose services, logs
+  saturn-tools/     settle, wiki, keybindings
+  saturn-daemon/    saturnd: sessions, PTYs, sqlite, the WebSocket server
+  saturn-cli/       the saturn CLI, its client and the MCP server
+  saturn-desktop/   the desktop host
 packages/
-  protocol/   shared types, RPC method map, WebSocket client
-  daemon/     saturnd + saturn CLI (Bun, Bun's built-in PTY, node:sqlite)
-  desktop/    Electrobun main process (host/) + Solid renderer (src/)
+  protocol/   shared types, RPC method map, WebSocket client for the UI
+  desktop/    Solid renderer (src/) and its e2e tests
+  daemon/     the TypeScript daemon the Rust one was ported from; its tests also run against the Rust saturnd
 ```
 
 ## Running it
 
-[Bun](https://bun.sh) 1.4 or newer is required. Bun runs the TypeScript directly, so the daemon has no build step, and its built-in terminal support replaces node-pty, so nothing native is compiled.
+Building needs Rust (cargo), WebKitGTK 4.1 and libsoup 3 for the desktop host, and [Bun](https://bun.sh) 1.4 or newer for the UI. Nothing needs Bun at runtime.
 
 ```sh
-nix develop          # optional on NixOS: bun and the WebKitGTK libraries
+nix develop          # optional on NixOS: cargo, bun and the WebKitGTK libraries
 bun install
-bun desktop          # builds the renderer and starts the app; starts saturnd if it isn't running
+bun desktop          # builds the UI, saturnd and the host, and starts the app; it starts saturnd if it isn't running
 ```
 
-The `electrobun` package fetches the Electrobun toolchain (Hutch) into `~/.hutch` the first time it runs. On Linux the app needs WebKitGTK 4.1 and libsoup 3 from the system. On NixOS the toolchain's prebuilt binaries need `programs.nix-ld.enable`, and `nix develop` puts WebKitGTK on `LD_LIBRARY_PATH`. The app starts saturnd with the Bun it ships with, so the desktop works without Bun installed system-wide; `SATURN_BUN` picks another one.
+The host serves the UI from `SATURN_UI`, from `share/saturn/ui` next to its binary or from this checkout's `packages/desktop/dist`. It starts the `saturnd` next to its own binary, or `SATURN_DAEMON`. `SATURN_DEV_URL` points it at a Vite dev server.
 
-To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the app into `~/.local/share/saturn/app`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. The daemon and the CLI run the checkout's source, so leave the checkout where it is. An update leaves a running saturnd alone, since restarting it ends the sessions it holds; `systemctl --user restart saturnd` switches when you are ready. On NixOS the script runs itself inside `nix develop` and links the flake's `webview-libs`, so the WebKitGTK the app loads survives a garbage collection.
+To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the binaries into `~/.local/share/saturn/app` and the UI into `~/.local/share/saturn/ui`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. An update leaves a running saturnd alone, since restarting it ends the sessions it holds; `systemctl --user restart saturnd` switches when you are ready. On NixOS the script runs itself inside `nix develop` and links the flake's `saturn` package, so the binaries and the WebKitGTK they load survive a garbage collection.
 
 Only the CLI and daemon:
 
 ```sh
-bun saturn daemon                 # foreground
-bun saturn add ~/dev/my-app       # add a project (several folders = several repos)
-bun saturn shell                  # open a shell session
-bun saturn new -a claude "fix the flaky login test"
-bun saturn ls
-bun saturn search rate limit
-bun saturn status
+saturn daemon                 # foreground
+saturn add ~/dev/my-app       # add a project (several folders = several repos)
+saturn shell                  # open a shell session
+saturn new -a claude "fix the flaky login test"
+saturn ls
+saturn search rate limit
+saturn status
 ```
 
-For a short `saturn` command: `alias saturn='bun ~/dev/saturn/packages/daemon/src/cli.ts'`.
+From a checkout without installing, `bun saturn …` runs the same through cargo.
 
 ### Headless on a server
 
@@ -52,7 +63,7 @@ saturnd listens on `127.0.0.1:7317` by default and requires a token, which is ge
 Description=Saturn daemon
 
 [Service]
-ExecStart=/usr/bin/env bun %h/dev/saturn/packages/daemon/src/main.ts
+ExecStart=%h/.local/share/saturn/app/bin/saturnd
 Restart=on-failure
 
 [Install]
@@ -68,10 +79,9 @@ To use it from another machine, keep the daemon on localhost and tunnel to it. T
 
 ```sh
 ssh -N -L 7318:127.0.0.1:7317 server &
-ssh server 'bun ~/dev/saturn/packages/daemon/src/cli.ts token'
-SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... bun desktop
-SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... bun saturn ls
-bun saturn search rate limit
+ssh server 'saturn token'
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn-desktop
+SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 ```
 
 On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
@@ -337,17 +347,19 @@ value = "git pull --rebase"
 
 ```sh
 bun typecheck
-bun test                          # unit tests + an integration test that runs a real saturnd
-bun e2e                           # the built UI in WebKit against a real saturnd
+cargo test --workspace            # the Rust unit tests
+bun test:rust                     # those, plus the integration tests against the Rust saturnd
+bun test                          # the TypeScript daemon's tests
+bun e2e                           # the built UI in WebKit against a real saturnd (SATURN_DAEMON_BIN picks the Rust one)
 bun --filter @saturn/desktop dev:renderer    # Vite with hot reload on :5199
 bun --filter @saturn/desktop dev             # the app pointed at it (second terminal)
 ```
 
 `SATURN_HOME=/tmp/x` puts config, state and data under one folder, which is useful for trying things without touching your real setup. F12 opens the webview's developer tools.
 
-`bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the Electrobun bridge is replaced, by a stub with the same interface. WebKit is the default, since Electrobun renders with WebKit on Linux and macOS; `SATURN_E2E_BROWSER=chromium` covers Windows' WebView2. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
+`bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the host bridge (`window.ipc`) is replaced, by a stub with the same interface. WebKit is the default, since the app renders with WebKitGTK; `SATURN_E2E_BROWSER=chromium` checks the UI in a second engine. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace.
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace.
 
 ## Not built yet
 
