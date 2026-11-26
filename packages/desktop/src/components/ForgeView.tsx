@@ -2,6 +2,9 @@ import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import type { ForgeItem, ForgeRepo } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { ago, slugify } from "../format.ts";
+import { Icon } from "../ui/Icon.tsx";
+import { Segmented } from "../ui/Segmented.tsx";
+import { confirmSheet } from "../ui/Confirm.tsx";
 
 type Filter = "needs" | "all" | string;
 
@@ -10,6 +13,14 @@ const COLUMNS: { kind: ForgeItem["kind"]; title: string; empty: string }[] = [
   { kind: "pr", title: "Your pull requests", empty: "No open pull requests" },
   { kind: "issue", title: "Issues assigned", empty: "Nothing assigned to you" },
 ];
+
+const KIND: Record<ForgeItem["kind"], string> = { review: "Review requested", pr: "Your pull request", issue: "Issue assigned to you" };
+
+const CI: Record<string, { dot: string; label: string }> = {
+  success: { dot: "dot-ok", label: "CI passed" },
+  failure: { dot: "dot-bad", label: "CI failed" },
+  pending: { dot: "dot-busy", label: "CI running" },
+};
 
 function external(url: string): void {
   void window.saturnHost?.openExternal(url);
@@ -21,10 +32,8 @@ export function forgeBadge(): number {
 
 function CiDot(p: { ci: ForgeItem["ci"] }) {
   return (
-    <Show when={p.ci}>
-      <span class={`ci ci-${p.ci}`} title={`CI ${p.ci}`}>
-        {p.ci === "success" ? "✓" : p.ci === "failure" ? "✗" : "●"}
-      </span>
+    <Show when={p.ci && CI[p.ci]}>
+      <span class={`dot ${CI[p.ci!].dot}`} title={CI[p.ci!].label} role="img" aria-label={CI[p.ci!].label} />
     </Show>
   );
 }
@@ -64,7 +73,12 @@ async function open(it: ForgeItem, mode: "shell" | "diff" | "review"): Promise<v
 
 async function approve(it: ForgeItem): Promise<void> {
   const user = st.forge?.accounts.find((a) => a.id === it.forge)?.user ?? "you";
-  if (!window.confirm(`Approve #${it.number} "${it.title}" in ${it.repo} as ${user}?`)) return;
+  const yes = await confirmSheet({
+    title: `Approve #${it.number}?`,
+    body: `"${it.title}" in ${it.repo} gets an approving review from ${user}. Everyone on the pull request sees it.`,
+    ok: "Approve",
+  });
+  if (!yes) return;
   const ok = await attempt(call("forge.approve", { forge: it.forge, repo: it.repo, number: it.number }));
   if (ok !== undefined) toast(`Approved #${it.number}`);
 }
@@ -84,80 +98,112 @@ function startFromIssue(repo: ForgeRepo, it: ForgeItem): void {
   });
 }
 
-function Item(p: { it: ForgeItem; repo: ForgeRepo }) {
+function Row(p: { it: ForgeItem; on: boolean; pick(): void }) {
+  return (
+    <button classList={{ frow: true, on: p.on, draft: p.it.draft }} onClick={p.pick} aria-current={p.on}>
+      <span class="frow-line">
+        <span class="frow-title">{p.it.title}</span>
+        <span class="frow-age">{ago(p.it.updatedAt)}</span>
+      </span>
+      <span class="frow-line">
+        <span class="session-meta">
+          #{p.it.number}
+          {p.it.author && p.it.kind !== "pr" ? ` · ${p.it.author}` : ""}
+          {p.it.draft ? " · draft" : ""}
+        </span>
+        <CiDot ci={p.it.ci} />
+      </span>
+    </button>
+  );
+}
+
+function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
   const it = () => p.it;
   const local = () => !!p.repo.projectId;
   const session = () => sessionFor(p.repo, it().branch);
   const needsClone = "Clone the repo first";
-  const meta = () =>
+  const facts = () =>
     [
-      it().kind === "pr" ? null : it().author,
-      it().branch ? `${it().branch}${it().base ? ` → ${it().base}` : ""}` : null,
-      it().additions !== null ? `+${it().additions} −${it().deletions ?? 0}` : null,
-      ago(it().updatedAt),
-    ]
-      .filter(Boolean)
-      .join(" · ");
+      [it().kind === "issue" ? "Opened by" : "Author", it().author],
+      ["Branch", it().branch ? `${it().branch}${it().base ? ` → ${it().base}` : ""}` : null],
+      ["Changes", it().additions !== null ? `+${it().additions} −${it().deletions ?? 0}` : null],
+      ["CI", it().ci ? CI[it().ci!]?.label : null],
+      ["Review", it().review === "changes" ? "Changes requested" : it().review === "approved" ? "Approved" : null],
+      ["Updated", ago(it().updatedAt)],
+    ].filter((f): f is [string, string] => !!f[1]);
   return (
-    <div classList={{ fitem: true, draft: it().draft }}>
-      <div class="fitem-head">
-        <span class="fitem-num mono">#{it().number}</span>
-        <span class="fitem-title" title={it().title}>
-          {it().title}
-        </span>
-        <CiDot ci={it().ci} />
-      </div>
+    <div class="fdetail">
       <div class="session-meta">
-        {meta()}
-        <Show when={it().draft}> · draft</Show>
-        <Show when={it().fork}> · fork</Show>
+        {KIND[it().kind]} · {p.repo.name} #{it().number}
+        <Show when={it().fork}> · from a fork</Show>
       </div>
-      <Show when={it().review === "changes" || it().review === "approved" || it().labels.length}>
+      <h2 class="fdetail-title">{it().title}</h2>
+      <Show when={it().labels.length}>
         <div class="fitem-tags">
-          <Show when={it().review === "changes"}>
-            <span class="badge badge-bad">changes requested</span>
-          </Show>
-          <Show when={it().review === "approved"}>
-            <span class="badge badge-ok">approved</span>
-          </Show>
-          <For each={it().labels.slice(0, 4)}>{(l) => <span class="badge">{l}</span>}</For>
+          <For each={it().labels}>{(l) => <span class="badge">{l}</span>}</For>
         </div>
       </Show>
+      <dl class="kv">
+        <For each={facts()}>
+          {([k, v]) => (
+            <>
+              <dt>{k}</dt>
+              <dd classList={{ mono: k === "Branch" }}>{v}</dd>
+            </>
+          )}
+        </For>
+      </dl>
       <div class="fitem-actions">
         <Show when={it().kind === "review"}>
-          <button class="btn small primary" disabled={!local()} title={local() ? "Worktree + session, then the composer with the diff" : needsClone} onClick={() => void open(it(), "review")}>
+          <button
+            class="btn primary"
+            disabled={!local()}
+            title={local() ? "Worktree + session, then the composer with the diff" : needsClone}
+            onClick={() => void open(it(), "review")}
+          >
             Review with agent
+          </button>
+        </Show>
+        <Show when={it().kind === "issue"}>
+          <button
+            class="btn primary"
+            disabled={!local()}
+            title={local() ? "New session on a branch for this issue" : needsClone}
+            onClick={() => startFromIssue(p.repo, it())}
+          >
+            Start session
           </button>
         </Show>
         <Show when={it().kind !== "issue"}>
           <Show
             when={session()}
             fallback={
-              <button class="btn small" disabled={!local()} title={local() ? "Check out in a hidden worktree and open a shell" : needsClone} onClick={() => void open(it(), "shell")}>
+              <button
+                class="btn"
+                disabled={!local()}
+                title={local() ? "Check out in a hidden worktree and open a shell" : needsClone}
+                onClick={() => void open(it(), "shell")}
+              >
                 Open in Saturn
               </button>
             }
           >
-            <button class="btn small" onClick={() => openSession(session()!)}>
+            <button class="btn" onClick={() => openSession(session()!)}>
               Go to session
             </button>
           </Show>
-          <button class="btn small" disabled={!local()} title={local() ? "Open the diff in your editor" : needsClone} onClick={() => void open(it(), "diff")}>
+          <button class="btn" disabled={!local()} title={local() ? "Open the diff in your editor" : needsClone} onClick={() => void open(it(), "diff")}>
             Diff
           </button>
         </Show>
         <Show when={it().kind === "review"}>
-          <button class="btn small" onClick={() => void approve(it())}>
-            Approve
+          <button class="btn" onClick={() => void approve(it())}>
+            Approve…
           </button>
         </Show>
-        <Show when={it().kind === "issue"}>
-          <button class="btn small primary" disabled={!local()} title={local() ? "New session on a branch for this issue" : needsClone} onClick={() => startFromIssue(p.repo, it())}>
-            Start session
-          </button>
-        </Show>
-        <button class="btn small" onClick={() => external(it().url)} title="Open in browser">
-          ↗
+        <button class="btn plain" onClick={() => external(it().url)}>
+          Open in browser
+          <Icon name="link" size={12} />
         </button>
       </div>
     </div>
@@ -168,8 +214,15 @@ export function ForgeView() {
   const [filter, setFilter] = createSignal<Filter>("needs");
   const [q, setQ] = createSignal("");
   const [sel, setSel] = createSignal<string | null>(null);
+  const [pick, setPick] = createSignal<string | null>(null);
   const [cloning, setCloning] = createSignal(false);
-  onMount(() => void call("forge.get", {}).then((f) => setSt("forge", f), () => {}));
+  onMount(
+    () =>
+      void call("forge.get", {}).then(
+        (f) => setSt("forge", f),
+        () => {},
+      ),
+  );
 
   const key = (r: ForgeRepo) => `${r.forge}:${r.name}`;
   const items = () => st.forge?.items ?? [];
@@ -194,6 +247,11 @@ export function ForgeView() {
       .filter((i) => i.kind === kind && i.forge === r.forge && i.repo === r.name)
       .sort((a, b) => b.updatedAt - a.updatedAt);
   };
+  const itemKey = (i: ForgeItem) => `${i.forge}:${i.repo}#${i.number}`;
+  const item = createMemo(() => {
+    const all = COLUMNS.flatMap((c) => repoItems(c.kind));
+    return all.find((i) => itemKey(i) === pick()) ?? all[0] ?? null;
+  });
   const waiting = (r: ForgeRepo) => items().filter((i) => i.forge === r.forge && i.repo === r.name && (i.kind === "review" || i.kind === "issue")).length;
 
   const clone = async (r: ForgeRepo) => {
@@ -210,48 +268,58 @@ export function ForgeView() {
         <div class="accounts">
           <For each={st.forge?.accounts ?? []}>
             {(a) => (
-              <span classList={{ account: true, bad: !!a.error }} title={a.error ?? `${a.kind} · ${a.host}`}>
-                {a.id} · {a.error ? "error" : (a.user ?? a.host)}
+              <span class="account" title={a.error ?? `${a.kind} · ${a.host}`}>
+                <span class={`dot ${a.error ? "dot-bad" : "dot-ok"}`} />
+                {a.user ?? a.id}
               </span>
             )}
           </For>
         </div>
         <span class="muted small">{st.forge?.loading ? "Refreshing…" : st.forge?.fetchedAt ? `updated ${ago(st.forge.fetchedAt)}` : ""}</span>
-        <button class="btn" disabled={st.forge?.loading} onClick={() => void call("forge.get", { refresh: true }).then((f) => setSt("forge", f))}>
-          Refresh
+        <button
+          class="icon-btn"
+          disabled={st.forge?.loading}
+          onClick={() => void call("forge.get", { refresh: true }).then((f) => setSt("forge", f))}
+          title="Refresh"
+          aria-label="Refresh"
+        >
+          <Icon name="refresh" size={15} />
         </button>
       </div>
-      <For each={(st.forge?.accounts ?? []).filter((a) => a.error)}>{(a) => <div class="error-text">{`${a.id}: ${a.error}`}</div>}</For>
+      <For each={(st.forge?.accounts ?? []).filter((a) => a.error)}>{(a) => <div class="notice bad">{`${a.id}: ${a.error}`}</div>}</For>
 
       <div class="forge-body">
         <div class="forge-repos">
-          <input class="search" value={q()} onInput={(e) => setQ(e.currentTarget.value)} placeholder="Search repos, PRs and issues" aria-label="Search forge" spellcheck={false} />
-          <div class="pills" role="radiogroup" aria-label="Filter">
-            <For each={["needs", "all", ...(st.forge?.accounts.length && st.forge.accounts.length > 1 ? st.forge.accounts.map((a) => a.id) : [])]}>
-              {(f) => (
-                <button role="radio" aria-checked={filter() === f} classList={{ pill: true, on: filter() === f }} onClick={() => setFilter(f)}>
-                  {f === "needs" ? "Needs me" : f === "all" ? "All" : f}
-                </button>
-              )}
-            </For>
-          </div>
+          <input
+            value={q()}
+            onInput={(e) => setQ(e.currentTarget.value)}
+            placeholder="Search repos, PRs and issues"
+            aria-label="Search forge"
+            spellcheck={false}
+          />
+          <Segmented
+            label="Filter"
+            value={filter()}
+            onChange={setFilter}
+            options={[
+              { id: "needs", label: "Needs me" },
+              { id: "all", label: "All" },
+              ...((st.forge?.accounts.length ?? 0) > 1 ? st.forge!.accounts.map((a) => ({ id: a.id, label: a.id })) : []),
+            ]}
+          />
           <div class="repo-list">
             <For
               each={repos()}
-              fallback={
-                <div class="hint pad">
-                  {!st.forge?.fetchedAt ? "Loading…" : filter() === "needs" ? "Nothing waits on you." : "No repos match."}
-                </div>
-              }
+              fallback={<div class="hint pad">{!st.forge?.fetchedAt ? "Loading…" : filter() === "needs" ? "Nothing waits on you." : "No repos match."}</div>}
             >
               {(r) => (
                 <button classList={{ "repo-row": true, on: current() && key(current()!) === key(r) }} onClick={() => setSel(key(r))}>
                   <span class="repo-name">{r.name}</span>
+                  <CiDot ci={r.ci} />
                   <Show when={waiting(r)}>
                     <span class="count">{waiting(r)}</span>
                   </Show>
-                  <CiDot ci={r.ci} />
-                  <span class="repo-meta muted">
+                  <span class="repo-meta">
                     {r.forge}
                     {r.projectId ? " · project" : ""}
                   </span>
@@ -259,46 +327,45 @@ export function ForgeView() {
               )}
             </For>
           </div>
-          <p class="hint">Sorted by what waits on you. The count is reviews and issues.</p>
         </div>
 
-        <Show when={current()} fallback={<div class="forge-detail hint pad">Pick a repo.</div>}>
-          <div class="forge-detail">
+        <Show when={current()} fallback={<div class="forge-none">{repos().length ? "Pick a repo." : "No repo to show."}</div>}>
+          <div class="forge-list">
             <div class="repo-head">
-              <div>
+              <div class="grow">
                 <h2 class="repo-title">{current()!.name}</h2>
                 <div class="session-meta">
-                  {current()!.forge} · default branch CI {current()!.ci ?? "unknown"}
-                  {current()!.projectId ? ` · project ${st.projects.find((p) => p.id === current()!.projectId)?.name ?? ""}` : " · not a project yet"}
+                  {current()!.projectId ? `Project ${st.projects.find((p) => p.id === current()!.projectId)?.name ?? ""}` : "Not a project yet"}
                 </div>
               </div>
-              <div class="row-actions">
-                <Show when={!current()!.projectId}>
-                  <button class="btn primary" disabled={cloning()} onClick={() => void clone(current()!)}>
-                    {cloning() ? "Cloning…" : "Clone and add as project"}
-                  </button>
-                </Show>
-                <button class="btn" onClick={() => external(current()!.url)}>
-                  Open in browser
+              <Show when={!current()!.projectId}>
+                <button class="btn small primary" disabled={cloning()} onClick={() => void clone(current()!)} title="Clone and add as project">
+                  {cloning() ? "Cloning…" : "Clone"}
                 </button>
-              </div>
+              </Show>
+              <button class="icon-btn" onClick={() => external(current()!.url)} title="Open repo in browser" aria-label="Open repo in browser">
+                <Icon name="link" size={14} />
+              </button>
             </div>
-            <div class="forge-cols">
+            <div class="forge-items">
               <For each={COLUMNS}>
                 {(c) => (
-                  <section class="forge-col">
-                    <div class="section-head">
-                      <h2>{c.title}</h2>
-                      <span class="muted small">{repoItems(c.kind).length}</span>
-                    </div>
-                    <For each={repoItems(c.kind)} fallback={<div class="hint">{c.empty}</div>}>
-                      {(it) => <Item it={it} repo={current()!} />}
+                  <section class="forge-group" aria-label={c.title}>
+                    <h3 class="forge-group-head">
+                      {c.title}
+                      <span>{repoItems(c.kind).length || ""}</span>
+                    </h3>
+                    <For each={repoItems(c.kind)} fallback={<div class="forge-empty">{c.empty}</div>}>
+                      {(it) => <Row it={it} on={!!item() && itemKey(item()!) === itemKey(it)} pick={() => setPick(itemKey(it))} />}
                     </For>
                   </section>
                 )}
               </For>
             </div>
           </div>
+          <Show when={item()} fallback={<div class="fdetail-empty">Nothing open in {current()!.name}.</div>}>
+            <Detail it={item()!} repo={current()!} />
+          </Show>
         </Show>
       </div>
     </div>

@@ -1,7 +1,9 @@
 import { For, Show, createMemo } from "solid-js";
+import type { JSXElement } from "solid-js";
 import type { UsageWindow } from "@saturn/protocol";
 import { refreshUsage, st } from "../state.ts";
 import { gb, until } from "../format.ts";
+import { Icon } from "../ui/Icon.tsx";
 
 const SPANS: [string, number][] = [
   ["5h", 5 * 3600_000],
@@ -22,7 +24,7 @@ export function level(w: UsageWindow, now = Date.now()): { tone: "ok" | "warn" |
 function Meter(p: { w: UsageWindow }) {
   const l = createMemo(() => level(p.w));
   return (
-    <div class="meter-row" title={`${p.w.label}: ${Math.round(p.w.used)}% used`}>
+    <div class="usage-meter" title={`${p.w.label}: ${Math.round(p.w.used)}% used`}>
       <div class="meter-top">
         <span>{p.w.label}</span>
         <span>
@@ -32,21 +34,21 @@ function Meter(p: { w: UsageWindow }) {
           </Show>
         </span>
       </div>
-      <div
-        class="meter"
-        role="meter"
-        aria-label={`${p.w.label} used`}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={Math.round(p.w.used)}
-      >
+      <div class="meter" role="meter" aria-label={`${p.w.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p.w.used)}>
         <div class={`meter-fill tone-${l().tone}`} style={{ width: `${Math.min(100, p.w.used)}%` }} />
       </div>
       <Show when={l().note}>
-        <span class={`meter-note tone-${l().tone}`}>
-          {l().tone === "high" ? "▲" : "●"} {l().note}
-        </span>
+        <span class={`meter-note tone-${l().tone}`}>{l().note}</span>
       </Show>
+    </div>
+  );
+}
+
+function Fact(p: { k: string; children: JSXElement }) {
+  return (
+    <div class="group-row fact-row">
+      <span>{p.k}</span>
+      <span class="fact-v">{p.children}</span>
     </div>
   );
 }
@@ -57,24 +59,30 @@ export function UsageView() {
     <div class="page">
       <div class="page-head">
         <h1>Usage</h1>
-        <button class="btn" onClick={() => void refreshUsage(true)}>
-          Refresh
+        <button class="icon-btn" onClick={() => void refreshUsage(true)} title="Refresh" aria-label="Refresh">
+          <Icon name="refresh" size={15} />
         </button>
       </div>
 
       <h2 class="label">Plan limits</h2>
-      <div class="cards">
+      <div class="groups">
         <For each={st.usage?.plans ?? []} fallback={<div class="hint">{st.usage ? "No signed-in agent plans found." : "Loading…"}</div>}>
           {(p) => (
-            <div class="card">
-              <div class="card-head">
+            <div class="group">
+              <div class="group-row group-title">
                 <b>{p.label}</b>
                 <span class="muted small src" title={p.source}>
                   {p.source}
                 </span>
               </div>
-              <Show when={!p.error} fallback={<div class="error-text">{p.error}</div>}>
-                <For each={p.windows}>{(w) => <Meter w={w} />}</For>
+              <Show when={!p.error} fallback={<div class="group-row error-text">{p.error}</div>}>
+                <For each={p.windows}>
+                  {(w) => (
+                    <div class="group-row">
+                      <Meter w={w} />
+                    </div>
+                  )}
+                </For>
               </Show>
             </div>
           )}
@@ -83,28 +91,25 @@ export function UsageView() {
 
       <h2 class="label">This machine</h2>
       <Show when={m()}>
-        <div class="card machine">
-          <div class="card-head">
+        <div class="group narrow">
+          <div class="group-row group-title">
             <b>{m()!.name}</b>
             <span class="muted small">{m()!.platform}</span>
           </div>
-          <div class="stats">
-            <div>
-              <span class="muted">CPU</span> <b>{m()!.cpu.toFixed(0)}%</b>
-            </div>
-            <div>
-              <span class="muted">RAM</span> <b>{gb(m()!.memUsed)}</b> <span class="muted">/ {gb(m()!.memTotal)}</span>
-            </div>
-            <div>
-              <span class="muted">load</span> <b>{m()!.load.map((x) => x.toFixed(2)).join(" ")}</b>
-            </div>
-            <div>
-              <span class="muted">agents</span> <b>{m()!.agents}</b> <span class="muted">· {m()!.sessions} sessions running</span>
-            </div>
-          </div>
+          <Fact k="CPU">{m()!.cpu.toFixed(0)}%</Fact>
+          <Fact k="Memory">
+            {gb(m()!.memUsed)} <span class="muted">of {gb(m()!.memTotal)}</span>
+          </Fact>
+          <Fact k="Load">
+            {m()!
+              .load.map((x) => x.toFixed(2))
+              .join("  ")}
+          </Fact>
+          <Fact k="Agents">
+            {m()!.agents} <span class="muted">· {m()!.sessions} sessions running</span>
+          </Fact>
         </div>
       </Show>
-      <p class="hint">Other machines, per-session tokens and CI queues come when saturnd can talk to more than one daemon.</p>
     </div>
   );
 }

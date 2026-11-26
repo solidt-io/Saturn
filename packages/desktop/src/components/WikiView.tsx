@@ -36,34 +36,46 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
 
   return (
     <div class="wiki-form">
-      <label class="field">
-        <span>Folder</span>
-        <input value={path()} onInput={(e) => setPath(e.currentTarget.value)} spellcheck={false} />
-        <small class="muted">Plain markdown in a git repo. Created if it does not exist.</small>
-      </label>
-      <label class="field">
-        <span>Git remote (optional)</span>
-        <input value={remote()} onInput={(e) => setRemote(e.currentTarget.value)} placeholder="git@github.com:you/wiki.git" spellcheck={false} />
-        <small class="muted">Used for backup and for sharing the wiki between your machines. Each saturnd pulls and pushes.</small>
-      </label>
-      <div class="field-row">
-        <label class="field">
-          <span>Sync daily at</span>
+      <div class="group">
+        <label class="form-row">
+          <span class="form-label">
+            Folder
+            <small>Plain markdown in a git repo. Created if it does not exist.</small>
+          </span>
+          <input value={path()} onInput={(e) => setPath(e.currentTarget.value)} spellcheck={false} />
+        </label>
+        <label class="form-row">
+          <span class="form-label">
+            Git remote
+            <small>Optional. Backs the wiki up and shares it between your machines; each saturnd pulls and pushes.</small>
+          </span>
+          <input value={remote()} onInput={(e) => setRemote(e.currentTarget.value)} placeholder="git@github.com:you/wiki.git" spellcheck={false} />
+        </label>
+        <label class="form-row">
+          <span class="form-label">Sync daily at</span>
           <input value={syncAt()} onInput={(e) => setSyncAt(e.currentTarget.value)} placeholder="03:30" class="short" />
         </label>
-        <label class="field">
-          <span>Maintainer at</span>
+      </div>
+      <div class="group">
+        <label class="form-row">
+          <span class="form-label">
+            Maintainer command
+            <small>
+              Optional. Any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, and Saturn commits and syncs afterwards.
+            </small>
+          </span>
+          <input
+            value={run()}
+            onInput={(e) => setRun(e.currentTarget.value)}
+            placeholder="claude -p --permission-mode acceptEdits {prompt}"
+            spellcheck={false}
+          />
+        </label>
+        <label class="form-row">
+          <span class="form-label">Run maintainer at</span>
           <input value={at()} onInput={(e) => setAt(e.currentTarget.value)} placeholder="03:00" class="short" />
         </label>
       </div>
-      <label class="field">
-        <span>Maintainer command (optional)</span>
-        <input value={run()} onInput={(e) => setRun(e.currentTarget.value)} placeholder="claude -p --permission-mode acceptEdits {prompt}" spellcheck={false} />
-        <small class="muted">
-          Any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, so you can read what it did. Saturn commits
-          and syncs afterwards.
-        </small>
-      </label>
       <Show when={!valid()}>
         <div class="error-text">Times are HH:MM, and the command needs {"{prompt}"}.</div>
       </Show>
@@ -84,7 +96,7 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
 export function WikiView() {
   const w = () => st.wiki;
   return (
-    <div class="page">
+    <div class="page narrow-page">
       <div class="page-head">
         <h1>Wiki</h1>
         <Show when={w()?.exists}>
@@ -114,26 +126,33 @@ export function WikiView() {
         </Show>
       </div>
       <Show when={w()?.path}>
-        <dl class="facts wide">
-          <dt>folder</dt>
-          <dd>
-            {shortPath(w()!.path!, st.hello?.home)}
-            {w()!.exists ? "" : " (missing)"}
-          </dd>
-          <dt>remote</dt>
-          <dd>{w()!.remote ?? "none"}</dd>
-          <dt>last sync</dt>
-          <dd>{w()!.sync.lastRun ? `${agoText(w()!.sync.lastRun!)} · ${w()!.sync.lastResult}` : "never"}</dd>
-          <dt>maintainer</dt>
-          <dd>{w()!.maintainer.lastRun ? agoText(w()!.maintainer.lastRun!) : "never run"}</dd>
-        </dl>
+        <div class="group">
+          <div class="group-row fact-row">
+            <span>Folder</span>
+            <span class="fact-v">
+              {shortPath(w()!.path!, st.hello?.home)}
+              {w()!.exists ? "" : " (missing)"}
+            </span>
+          </div>
+          <div class="group-row fact-row">
+            <span>Remote</span>
+            <span class="fact-v">{w()!.remote ?? "None"}</span>
+          </div>
+          <div class="group-row fact-row">
+            <span>Last sync</span>
+            <span class="fact-v">{w()!.sync.lastRun ? `${agoText(w()!.sync.lastRun!)} · ${w()!.sync.lastResult}` : "Never"}</span>
+          </div>
+          <div class="group-row fact-row">
+            <span>Maintainer</span>
+            <span class="fact-v">{w()!.maintainer.lastRun ? agoText(w()!.maintainer.lastRun!) : "Never run"}</span>
+          </div>
+        </div>
       </Show>
-      <div class="card">
-        <WikiForm />
-      </div>
+      <h2 class="label">Settings</h2>
+      <WikiForm />
       <p class="hint">
-        Settle writes session summaries to <code>projects/&lt;project&gt;/sessions/</code> in this wiki, unless a project has its own wiki folder. The wiki
-        also shows up as a project, so you can open a shell or an agent in it.
+        Settle writes session summaries to <code>projects/&lt;project&gt;/sessions/</code> in this wiki, unless a project has its own wiki folder. The wiki also
+        shows up as a project, so you can open a shell or an agent in it.
       </p>
     </div>
   );

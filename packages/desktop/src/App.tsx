@@ -38,6 +38,7 @@ import { KeysHelp } from "./components/KeysHelp.tsx";
 import { Lightbox } from "./components/Images.tsx";
 import { Icon } from "./ui/Icon.tsx";
 import { MenuHost, showMenu } from "./ui/Menu.tsx";
+import { ConfirmHost } from "./ui/Confirm.tsx";
 import { Segmented } from "./ui/Segmented.tsx";
 
 function TitleBar() {
@@ -260,6 +261,7 @@ export function App() {
       </Show>
       <Lightbox />
       <MenuHost />
+      <ConfirmHost />
       <Show when={st.toast}>
         <div class={`toast toast-${st.toast!.kind}`} role="status">
           {st.toast!.text}

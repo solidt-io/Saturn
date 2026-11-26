@@ -57,7 +57,10 @@ function description(body: string): string {
     if (/^#{2,}\s+subtasks\s*$/i.test(line.trim())) continue;
     out.push(line);
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return out
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 function Card(p: { task: BoardTask; all: boolean; onOpen: () => void }) {
@@ -113,7 +116,9 @@ function SendRow(p: { task: BoardTask; sub: Subtask; onDone: () => void }) {
   const def = () => st.agents.find((a) => a.name === agent());
   const send = async () => {
     setBusy(true);
-    const r = await attempt(call("board.send", { ref: p.task.ref, index: p.sub.index, agent: agent(), model: model() || undefined, branch: branch().trim() || undefined }));
+    const r = await attempt(
+      call("board.send", { ref: p.task.ref, index: p.sub.index, agent: agent(), model: model() || undefined, branch: branch().trim() || undefined }),
+    );
     setBusy(false);
     if (!r) return;
     setSt("sessions", r.session.id, r.session);
@@ -184,7 +189,12 @@ function SubtaskRow(p: { task: BoardTask; sub: Subtask; close: () => void }) {
             Send to agent
           </button>
         </Show>
-        <button class="icon-btn" title="Remove subtask" aria-label={`Remove ${p.sub.text}`} onClick={() => void attempt(call("board.subtask", { ref: p.task.ref, index: p.sub.index, remove: true }))}>
+        <button
+          class="icon-btn"
+          title="Remove subtask"
+          aria-label={`Remove ${p.sub.text}`}
+          onClick={() => void attempt(call("board.subtask", { ref: p.task.ref, index: p.sub.index, remove: true }))}
+        >
           ×
         </button>
       </div>
@@ -212,7 +222,7 @@ function TaskModal(p: { at: string; close: () => void }) {
   onEscape(() => (editing() ? setEditing(false) : p.close()));
 
   return (
-    <div class="overlay" data-escape="self" onClick={(e) => e.target === e.currentTarget && p.close()}>
+    <div class="overlay top" data-escape="self" onClick={(e) => e.target === e.currentTarget && p.close()}>
       <Show when={t()} fallback={<div class="modal">This task is gone.</div>}>
         <div class="modal wide board-modal" role="dialog" aria-modal="true" aria-label={t()!.title}>
           <div class="modal-head">
@@ -223,9 +233,6 @@ function TaskModal(p: { at: string; close: () => void }) {
               onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
               aria-label="Title"
             />
-            <button class="icon-btn" onClick={() => p.close()} aria-label="Close">
-              ×
-            </button>
           </div>
           <div class="board-facts">
             <label class="field">
@@ -289,7 +296,7 @@ function TaskModal(p: { at: string; close: () => void }) {
                   setEditing(true);
                 }}
               >
-                edit markdown
+                Edit
               </button>
             </Show>
           </div>
@@ -303,7 +310,14 @@ function TaskModal(p: { at: string; close: () => void }) {
               </Show>
             }
           >
-            <textarea class="code board-editor" value={draft()} onInput={(e) => setDraft(e.currentTarget.value)} rows={14} spellcheck={false} aria-label="Markdown" />
+            <textarea
+              class="code board-editor"
+              value={draft()}
+              onInput={(e) => setDraft(e.currentTarget.value)}
+              rows={14}
+              spellcheck={false}
+              aria-label="Markdown"
+            />
             <div class="modal-actions">
               <button class="btn" onClick={() => setEditing(false)}>
                 Cancel
@@ -319,18 +333,19 @@ function TaskModal(p: { at: string; close: () => void }) {
             </div>
           </Show>
 
-          <div class="board-foot small muted">
-            <span class="board-path" title={t()!.path}>
-              {shortPath(t()!.path, st.hello?.home)} · changed {ago(t()!.updatedAt)}
-            </span>
+          <div class="sheet-foot">
             <Show
               when={deleting()}
               fallback={
-                <button class="linkish" onClick={() => setDeleting(true)}>
-                  Delete
+                <button class="btn danger" onClick={() => setDeleting(true)}>
+                  Delete…
                 </button>
               }
             >
+              <span class="small">Delete the task file?</span>
+              <button class="btn" onClick={() => setDeleting(false)}>
+                Cancel
+              </button>
               <button
                 class="btn danger"
                 onClick={async () => {
@@ -338,9 +353,15 @@ function TaskModal(p: { at: string; close: () => void }) {
                   if (ok !== undefined) p.close();
                 }}
               >
-                Delete the file
+                Delete
               </button>
             </Show>
+            <span class="grow board-path" title={t()!.path}>
+              {shortPath(t()!.path, st.hello?.home)} · changed {ago(t()!.updatedAt)}
+            </span>
+            <button class="btn primary" onClick={() => p.close()}>
+              Done
+            </button>
           </div>
         </div>
       </Show>

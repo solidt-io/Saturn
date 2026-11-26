@@ -4,7 +4,10 @@ import { shortPath } from "../format.ts";
 
 export function SettleModal(p: { id: string }) {
   const s = () => st.sessions[p.id];
-  const [target] = createResource(() => p.id, (id) => call("sessions.settle", { id, dryRun: true }).catch(() => null));
+  const [target] = createResource(
+    () => p.id,
+    (id) => call("sessions.settle", { id, dryRun: true }).catch(() => null),
+  );
   const [notes, setNotes] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   let ta!: HTMLTextAreaElement;
@@ -22,11 +25,11 @@ export function SettleModal(p: { id: string }) {
   };
 
   return (
-    <div class="overlay" onClick={(e) => e.target === e.currentTarget && setSt("settle", null)}>
+    <div class="overlay top" onClick={(e) => e.target === e.currentTarget && setSt("settle", null)}>
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settle-h">
-        <div class="modal-head">
+        <div>
           <h2 id="settle-h">Settle “{s()?.title}”</h2>
-          <span class="muted small">Writes a summary to the project wiki, stops the session and archives it</span>
+          <p class="modal-sub">Writes a summary to the project wiki, stops the session and archives it.</p>
         </div>
         <label class="field">
           <span>Notes (optional)</span>
@@ -46,16 +49,16 @@ export function SettleModal(p: { id: string }) {
         </label>
         <Show when={target()}>
           <dl class="facts wide">
-            <dt>file</dt>
+            <dt>File</dt>
             <dd class="mono" title={target()!.path}>
               {shortPath(target()!.path, st.hello?.home)}
             </dd>
-            <dt>summary</dt>
+            <dt>Summary</dt>
             <dd>
               {target()!.summarizer ? (
                 <code>{target()!.summarizer}</code>
               ) : (
-                <span class="muted">your notes only (set [settle] run in config.toml for an agent summary)</span>
+                <span class="muted">Your notes only. Set [settle] run in config.toml for an agent summary.</span>
               )}
             </dd>
           </dl>
@@ -65,8 +68,8 @@ export function SettleModal(p: { id: string }) {
           <button class="btn" onClick={() => setSt("settle", null)}>
             Cancel
           </button>
-          <button class="btn primary" disabled={busy() || !s()} onClick={() => void settle()}>
-            Settle <kbd>Ctrl ↵</kbd>
+          <button class="btn primary" disabled={busy() || !s()} onClick={() => void settle()} title="Settle (Ctrl+Enter)">
+            Settle
           </button>
         </div>
       </div>

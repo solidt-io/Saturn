@@ -2,12 +2,14 @@ import { For, Show, createEffect, createSignal, on, onMount } from "solid-js";
 import type { Session, SessionHit } from "@saturn/protocol";
 import { attempt, call, continueFrom, openInEditor, reopen, st } from "../state.ts";
 import { ago, marked, shortPath } from "../format.ts";
+import { kindLabel, statusDot } from "./Sidebar.tsx";
+import { machineIcon } from "../machines.ts";
 
-function state(s: Session): { label: string; cls: string } {
-  if (s.settledAt) return { label: "settled", cls: "badge-settled" };
-  if (s.archived) return { label: "archived", cls: "badge-off" };
-  if (s.status === "exited") return { label: "stopped", cls: "badge-off" };
-  return { label: s.status, cls: s.status === "running" ? "badge-busy" : "badge-ok" };
+function state(s: Session): { label: string; dot: string } {
+  if (s.settledAt) return { label: "Settled", dot: "dot-off" };
+  if (s.archived) return { label: "Archived", dot: "dot-off" };
+  if (s.status === "exited") return { label: "Stopped", dot: statusDot(s) };
+  return { label: s.status === "running" ? "Working" : "Idle", dot: statusDot(s) };
 }
 
 function Hit(p: { hit: SessionHit }) {
@@ -16,18 +18,24 @@ function Hit(p: { hit: SessionHit }) {
   const badge = () => state(s());
   return (
     <div class="hit">
+      <span class="srow-ic" aria-hidden="true">
+        {machineIcon(st.hello?.machine)}
+        <span class={`dot ${badge().dot}`} />
+      </span>
       <div class="hit-main">
         <div class="hit-title">
-          <span class={`badge ${badge().cls}`}>{badge().label}</span>
-          <span>{s().title}</span>
+          <span class="hit-name">{s().title}</span>
+          <span class="hit-age">{ago(s().lastActivity)}</span>
         </div>
-        <div class="session-meta">
-          {[project()?.name ?? "removed project", s().branch, s().kind === "agent" ? [s().agent, s().modelLabel ?? s().model].filter(Boolean).join(" ") : s().kind]
-            .filter(Boolean)
-            .join(" · ")}{" "}
-          · {ago(s().lastActivity)}
-        </div>
-        <Show when={p.hit.snippet && marked(p.hit.snippet).map((m) => m.text).join("") !== s().title}>
+        <div class="session-meta">{[badge().label, project()?.name ?? "removed project", s().branch, kindLabel(s())].filter(Boolean).join(" · ")}</div>
+        <Show
+          when={
+            p.hit.snippet &&
+            marked(p.hit.snippet)
+              .map((m) => m.text)
+              .join("") !== s().title
+          }
+        >
           <div class="hit-snippet">
             <For each={marked(p.hit.snippet!.replace(/\s+/g, " "))}>{(m) => (m.hit ? <mark>{m.text}</mark> : <>{m.text}</>)}</For>
           </div>
@@ -40,14 +48,14 @@ function Hit(p: { hit: SessionHit }) {
       </div>
       <div class="hit-actions">
         <Show when={s().summaryPath}>
-          <button class="btn primary" onClick={() => continueFrom(s())} title="New session with the summary attached">
+          <button class="btn small" onClick={() => continueFrom(s())} title="New session with the summary attached">
             Continue
           </button>
-          <button class="btn" onClick={() => void openInEditor(s().id, s().summaryPath!, null)}>
+          <button class="btn small" onClick={() => void openInEditor(s().id, s().summaryPath!, null)}>
             Summary
           </button>
         </Show>
-        <button class="btn" onClick={() => void reopen(s())} disabled={!project()}>
+        <button class="btn small" onClick={() => void reopen(s())} disabled={!project()}>
           {s().archived ? "Restore" : "Open"}
         </button>
       </div>
@@ -79,19 +87,27 @@ export function SessionsView() {
       timer = setTimeout(() => void load(), 120);
     }),
   );
-  createEffect(on(() => Object.keys(st.sessions).length, () => void load(), { defer: true }));
+  createEffect(
+    on(
+      () => Object.keys(st.sessions).length,
+      () => void load(),
+      { defer: true },
+    ),
+  );
   onMount(() => requestAnimationFrame(() => input.focus()));
 
   return (
     <div class="page">
       <div class="page-head">
-        <h1>Sessions</h1>
-        <span class="muted small">Live, archived and settled. Searches titles, prompts and settle summaries.</span>
+        <div>
+          <h1>Sessions</h1>
+          <p class="page-sub">Live, archived and settled. Searches titles, prompts and settle summaries.</p>
+        </div>
       </div>
       <div class="field-row">
         <input
           ref={input}
-          class="search grow"
+          class="grow"
           value={q()}
           onInput={(e) => setQ(e.currentTarget.value)}
           placeholder="Search sessions…"

@@ -4,10 +4,11 @@ import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, 
 import { activeSession, setSt, st, toast } from "../state.ts";
 import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
+import { Icon } from "../ui/Icon.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
-function KeyCapture(p: { value: string; onKeys(keys: string): void; label: string }) {
+function KeyCapture(p: { value: string; onKeys(keys: string): void; label: string; onClear?: () => void; onReset?: () => void; resetTitle?: string }) {
   const [on, setOn] = createSignal(false);
   const stop = () => {
     setOn(false);
@@ -34,9 +35,21 @@ function KeyCapture(p: { value: string; onKeys(keys: string): void; label: strin
   };
   onCleanup(stop);
   return (
-    <button classList={{ "key-capture": true, on: on() }} onClick={() => (on() ? stop() : start())} aria-label={`Change shortcut for ${p.label}`}>
-      {on() ? "Press keys… (Esc cancels)" : p.value ? <kbd>{pretty(p.value)}</kbd> : <span class="muted">Not set</span>}
-    </button>
+    <span classList={{ recorder: true, on: on() }}>
+      <button class="recorder-keys" onClick={() => (on() ? stop() : start())} aria-label={`Change shortcut for ${p.label}`}>
+        {on() ? "Type shortcut" : p.value ? pretty(p.value) : <span class="muted">Click to record</span>}
+      </button>
+      <Show when={!on() && p.onReset}>
+        <button class="recorder-btn" onClick={() => p.onReset!()} title={p.resetTitle ?? "Reset to default"} aria-label={`Reset shortcut for ${p.label}`}>
+          <Icon name="refresh" size={12} />
+        </button>
+      </Show>
+      <Show when={!on() && p.value && p.onClear}>
+        <button class="recorder-btn" onClick={() => p.onClear!()} title="Clear" aria-label={`Clear shortcut for ${p.label}`}>
+          <Icon name="x" size={12} />
+        </button>
+      </Show>
+    </span>
   );
 }
 
@@ -108,137 +121,144 @@ export function SettingsView() {
   const changed = () => Object.keys(st.keys?.bindings ?? {}).length;
 
   return (
-    <div class="page settings">
+    <div class="page settings narrow-page">
       <div class="page-head">
         <h1>Settings</h1>
-        <span class="muted small">
-          Saved in <span class="mono">{st.keys?.path ?? "keys.toml"}</span>, which you can also edit by hand.
-        </span>
       </div>
       <Show when={st.keys?.error}>
-        <div class="error-text">{st.keys!.error}</div>
+        <div class="notice bad">{st.keys!.error}</div>
       </Show>
 
-      <section class="settings-section">
-        <div class="section-head">
-          <h2>Appearance</h2>
+      <h2 class="label">General</h2>
+      <div class="group">
+        <div class="form-row">
+          <span class="form-label">Appearance</span>
+          <span class="form-ctl">
+            <Segmented<Appearance>
+              label="Appearance"
+              value={appearance()}
+              onChange={setAppearance}
+              options={[
+                { id: "system", label: "System" },
+                { id: "light", label: "Light" },
+                { id: "dark", label: "Dark" },
+              ]}
+            />
+          </span>
         </div>
-        <Segmented<Appearance>
-          label="Appearance"
-          value={appearance()}
-          onChange={setAppearance}
-          options={[
-            { id: "system", label: "System" },
-            { id: "light", label: "Light" },
-            { id: "dark", label: "Dark" },
-          ]}
-        />
-      </section>
+      </div>
 
-      <section class="settings-section">
-        <div class="section-head">
-          <h2>Keyboard shortcuts</h2>
-          <Show when={changed()}>
-            <button class="linkish small" onClick={() => void saveKeys({}, custom())}>
-              Reset all {changed()} changed
-            </button>
-          </Show>
-        </div>
-        <For each={groups()}>
-          {(g) => (
-            <div class="keys-table">
-              <h3>{g}</h3>
+      <div class="section-head">
+        <h2 class="label">Keyboard shortcuts</h2>
+        <Show when={changed()}>
+          <button class="btn plain small" onClick={() => void saveKeys({}, custom())}>
+            Reset {changed()} changed
+          </button>
+        </Show>
+      </div>
+      <For each={groups()}>
+        {(g) => (
+          <>
+            <h3 class="sublabel">{g}</h3>
+            <div class="group">
               <For each={ACTIONS.filter((a) => a.group === g)}>
                 {(a) => (
-                  <div class="keys-edit-row">
-                    <span>{a.label}</span>
-                    <KeyCapture value={keyOf(a.id)} label={a.label} onKeys={(k) => void setBuiltin(a.id, k)} />
-                    <span class="keys-row-actions">
-                      <Show when={keyOf(a.id)}>
-                        <button class="linkish small" onClick={() => void setBuiltin(a.id, "")}>
-                          Clear
-                        </button>
-                      </Show>
-                      <Show when={st.keys?.bindings[a.id] !== undefined}>
-                        <button class="linkish small" onClick={() => void reset(a.id)} title={a.keys ? `Default: ${a.keys}` : "Default: not set"}>
-                          Reset
-                        </button>
-                      </Show>
+                  <div class="form-row">
+                    <span class="form-label">{a.label}</span>
+                    <span class="form-ctl">
+                      <KeyCapture
+                        value={keyOf(a.id)}
+                        label={a.label}
+                        onKeys={(k) => void setBuiltin(a.id, k)}
+                        onClear={() => void setBuiltin(a.id, "")}
+                        onReset={st.keys?.bindings[a.id] !== undefined ? () => void reset(a.id) : undefined}
+                        resetTitle={a.keys ? `Reset to ${pretty(a.keys)}` : "Reset to not set"}
+                      />
                     </span>
                   </div>
                 )}
               </For>
               <For each={FIXED.filter((f) => f.group === g)}>
                 {(f) => (
-                  <div class="keys-edit-row fixed">
-                    <span>{f.label}</span>
-                    <kbd>{pretty(f.keys)}</kbd>
-                    <span class="muted small">fixed</span>
+                  <div class="form-row">
+                    <span class="form-label">{f.label}</span>
+                    <span class="form-ctl">
+                      <span class="recorder fixed" title="Built in">
+                        <span class="recorder-keys">{pretty(f.keys)}</span>
+                      </span>
+                    </span>
                   </div>
                 )}
               </For>
             </div>
-          )}
-        </For>
-      </section>
+          </>
+        )}
+      </For>
 
-      <section class="settings-section">
-        <div class="section-head">
-          <h2>Your own shortcuts</h2>
-        </div>
-        <p class="hint">Bind keys to a repo command, a test, a shell command, an agent prompt or a page. Commands and tests run in the checkout of the active tab.</p>
-        <div class="keys-table">
-          <For each={st.keys?.custom ?? []} fallback={<div class="hint">None yet.</div>}>
+      <h2 class="label">Your own shortcuts</h2>
+      <p class="hint">
+        Bind keys to a repo command, a test, a shell command, an agent prompt or a page. Commands and tests run in the checkout of the active tab.
+      </p>
+      <Show when={(st.keys?.custom ?? []).length}>
+        <div class="group">
+          <For each={st.keys?.custom ?? []}>
             {(c, i) => (
-              <div class="keys-edit-row">
-                <span>
+              <div class="form-row">
+                <span class="form-label">
                   {c.label}
-                  <span class="muted small"> · {CUSTOM_ACTIONS.find((x) => x.id === c.action)?.label.toLowerCase()}: </span>
-                  <span class="mono small">{c.value}</span>
+                  <small>
+                    {CUSTOM_ACTIONS.find((x) => x.id === c.action)?.label}: <span class="mono">{c.value}</span>
+                  </small>
                 </span>
-                <KeyCapture value={c.keys} label={c.label} onKeys={(k) => void setCustomKeys(i(), k)} />
-                <span class="keys-row-actions">
-                  <button class="linkish small" onClick={() => void remove(i())}>
-                    Delete
+                <span class="form-ctl">
+                  <KeyCapture value={c.keys} label={c.label} onKeys={(k) => void setCustomKeys(i(), k)} />
+                  <button class="icon-btn small" onClick={() => void remove(i())} title="Delete shortcut" aria-label={`Delete ${c.label}`}>
+                    <Icon name="trash" size={13} />
                   </button>
                 </span>
               </div>
             )}
           </For>
         </div>
-        <div class="custom-form">
-          <label class="field">
-            <span>Does</span>
-            <select value={action()} onChange={(e) => setAction(e.currentTarget.value as CustomBinding["action"])}>
-              <For each={CUSTOM_ACTIONS}>{(a) => <option value={a.id}>{a.label}</option>}</For>
-            </select>
-          </label>
-          <label class="field grow">
-            <span>{action() === "prompt" ? "Prompt" : action() === "shell" ? "Command" : "Name"}</span>
-            <input
-              value={value()}
-              onInput={(e) => setValue(e.currentTarget.value)}
-              placeholder={CUSTOM_ACTIONS.find((a) => a.id === action())?.hint}
-              list="custom-suggest"
-              spellcheck={false}
-            />
-            <datalist id="custom-suggest">
-              <For each={suggestions()}>{(s) => <option value={s} />}</For>
-            </datalist>
-          </label>
-          <label class="field">
-            <span>Label</span>
-            <input value={label()} onInput={(e) => setLabel(e.currentTarget.value)} placeholder="Optional" />
-          </label>
-          <div class="field">
-            <span>Keys</span>
-            <KeyCapture value={keys()} label="the new shortcut" onKeys={setKeys} />
-          </div>
-          <button class="btn primary" onClick={() => void add()}>
-            Add
-          </button>
+      </Show>
+      <div class="group">
+        <label class="form-row">
+          <span class="form-label">Does</span>
+          <select value={action()} onChange={(e) => setAction(e.currentTarget.value as CustomBinding["action"])}>
+            <For each={CUSTOM_ACTIONS}>{(a) => <option value={a.id}>{a.label}</option>}</For>
+          </select>
+        </label>
+        <label class="form-row">
+          <span class="form-label">{action() === "prompt" ? "Prompt" : action() === "shell" ? "Command" : "Name"}</span>
+          <input
+            value={value()}
+            onInput={(e) => setValue(e.currentTarget.value)}
+            placeholder={CUSTOM_ACTIONS.find((a) => a.id === action())?.hint}
+            list="custom-suggest"
+            spellcheck={false}
+          />
+          <datalist id="custom-suggest">
+            <For each={suggestions()}>{(s) => <option value={s} />}</For>
+          </datalist>
+        </label>
+        <label class="form-row">
+          <span class="form-label">Label</span>
+          <input value={label()} onInput={(e) => setLabel(e.currentTarget.value)} placeholder="Optional" />
+        </label>
+        <div class="form-row">
+          <span class="form-label">Keys</span>
+          <span class="form-ctl">
+            <KeyCapture value={keys()} label="the new shortcut" onKeys={setKeys} onClear={() => setKeys("")} />
+            <button class="btn primary" onClick={() => void add()}>
+              Add
+            </button>
+          </span>
         </div>
-      </section>
+      </div>
+
+      <p class="page-foot">
+        Saved in <span class="mono">{st.keys?.path ?? "keys.toml"}</span>, which you can also edit by hand.
+      </p>
     </div>
   );
 }

@@ -4,6 +4,8 @@ import { frameOf, groupLogs } from "@saturn/protocol";
 import type { Level, LogEntry, ServiceAction, ServiceInfo, Session } from "@saturn/protocol";
 import { activeSession, attempt, call, loadServices, openInEditor, openSession, setSt, st } from "../state.ts";
 import { gb, shortPath } from "../format.ts";
+import { Segmented } from "../ui/Segmented.tsx";
+import { Icon } from "../ui/Icon.tsx";
 
 const MAX_LINES = 5000;
 const LEVELS: ("all" | Level)[] = ["all", "error", "warn", "info"];
@@ -188,29 +190,31 @@ function Logs(p: { session: Session; service: string }) {
   return (
     <div class="logs">
       <div class="logs-bar">
-        <div class="pills" role="radiogroup" aria-label="Level">
-          <For each={LEVELS}>
-            {(l) => (
-              <button role="radio" aria-checked={level() === l} classList={{ pill: true, on: level() === l }} onClick={() => setLevel(l)}>
-                {l}
-                {l === "error" && errors() ? ` ${errors()}` : ""}
-              </button>
-            )}
-          </For>
-        </div>
-        <input class="search grow" value={q()} onInput={(e) => setQ(e.currentTarget.value)} placeholder="Search logs" aria-label="Search logs" spellcheck={false} />
+        <Segmented
+          label="Level"
+          value={level()}
+          onChange={setLevel}
+          options={LEVELS.map((l) => ({
+            id: l,
+            label: l === "all" ? "All" : l === "error" ? `Errors${errors() ? ` ${errors()}` : ""}` : l === "warn" ? "Warnings" : "Info",
+          }))}
+        />
+        <input class="grow" value={q()} onInput={(e) => setQ(e.currentTarget.value)} placeholder="Search logs" aria-label="Search logs" spellcheck={false} />
         <button
-          classList={{ pill: true, on: follow() }}
+          classList={{ "icon-btn": true, on: follow() }}
+          aria-pressed={follow()}
+          aria-label="Follow new lines"
+          title={follow() ? "Following new lines" : "Follow new lines"}
           onClick={() => {
             setFollow(!follow());
             if (follow()) box.scrollTop = box.scrollHeight;
           }}
         >
-          {follow() ? "● following" : "Follow"}
+          <Icon name="down" size={15} />
         </button>
       </div>
       <Show when={error()}>
-        <div class="error-text">{error()}</div>
+        <div class="notice bad">{error()}</div>
       </Show>
       <div
         class="log-list"
@@ -232,7 +236,14 @@ export function ServicesView() {
   const session = () => activeSession();
   const sv = () => (session() ? st.services[session()!.cwd] : undefined);
   const services = () => sv()?.services ?? [];
-  const current = createMemo(() => services().find((s) => s.name === pickService()) ?? services().find((s) => s.errors) ?? services().find((s) => s.state === "running") ?? services()[0] ?? null);
+  const current = createMemo(
+    () =>
+      services().find((s) => s.name === pickService()) ??
+      services().find((s) => s.errors) ??
+      services().find((s) => s.state === "running") ??
+      services()[0] ??
+      null,
+  );
   const busy = () => !!sv()?.busy;
 
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -260,24 +271,43 @@ export function ServicesView() {
   return (
     <div class="page services">
       <div class="page-head">
-        <h1>Services</h1>
-        <Show when={session()}>
-          <span class="muted small mono">
-            {st.projects.find((p) => p.id === session()!.projectId)?.name} / {session()!.branch ?? "no branch"}
-          </span>
+        <div>
+          <h1>Services</h1>
+          <Show when={session()}>
+            <p class="page-sub">
+              {st.projects.find((p) => p.id === session()!.projectId)?.name} · {session()!.branch ?? "no branch"}
+            </p>
+          </Show>
+        </div>
+        <Show when={sv()?.compose}>
+          <button class="btn" disabled={busy()} onClick={() => void act(session()!, "up")}>
+            Up all
+          </button>
+          <button class="btn" disabled={busy()} onClick={() => void act(session()!, "down")}>
+            Down all
+          </button>
+          <button class="btn" disabled={busy()} onClick={() => void act(session()!, "build")}>
+            Rebuild
+          </button>
         </Show>
-        <button class="btn" onClick={() => setSt("view", "terminal")}>
-          Back to workspace <kbd>Esc</kbd>
-        </button>
       </div>
 
-      <Show when={session()} fallback={<div class="hint">Open a session first. Services follow the checkout of the session you are in.</div>}>
+      <Show
+        when={session()}
+        fallback={
+          <div class="empty">
+            <h2>No checkout</h2>
+            <p>Open a session first. Services follow the checkout of the session you are in.</p>
+          </div>
+        }
+      >
         <Show
           when={sv()?.compose}
           fallback={
-            <div class="hint">
-              <Show when={sv()} fallback="Loading…">
-                No compose file in {shortPath(session()!.cwd, st.hello?.home)}. Saturn looks for compose.yaml or docker-compose.yml, or the file named in saturn.toml:
+            <div class="empty">
+              <Show when={sv()} fallback={<p>Loading…</p>}>
+                <h2>No compose file</h2>
+                <p>Saturn looks in {shortPath(session()!.cwd, st.hello?.home)} for compose.yaml or docker-compose.yml, or the file named in saturn.toml:</p>
                 <pre class="code">{'[services]\ncompose = "ops/compose.dev.yaml"\nports = { API_PORT = 3000, DB_PORT = 5432 }'}</pre>
               </Show>
             </div>
@@ -286,7 +316,7 @@ export function ServicesView() {
           <div class="svc-body">
             <div class="svc-list">
               <div class="svc-head">
-                <div class="mono">compose · {sv()!.project}</div>
+                <div>Compose project {sv()!.project}</div>
                 <div class="muted small mono" title={sv()!.compose!}>
                   {sv()!.compose!.startsWith(sv()!.cwd + "/") ? sv()!.compose!.slice(sv()!.cwd.length + 1) : shortPath(sv()!.compose!, st.hello?.home)}
                 </div>
@@ -296,7 +326,7 @@ export function ServicesView() {
                   <button classList={{ "svc-row": true, on: current()?.name === s.name }} onClick={() => setPickService(s.name)}>
                     <span class={`dot ${stateDot(s)}`} aria-hidden="true" />
                     <span class="svc-name">{s.name}</span>
-                    <span class="muted mono small">{s.ports.join(" ")}</span>
+                    <span class="muted small">{s.ports.join(" ")}</span>
                     <span class="svc-meta muted">
                       {s.state === "running" ? [s.image, s.cpu !== null ? `cpu ${s.cpu.toFixed(0)}%` : "", mem(s.mem)].filter(Boolean).join(" · ") : s.status}
                     </span>
@@ -306,27 +336,17 @@ export function ServicesView() {
                   </button>
                 )}
               </For>
-              <div class="row-actions">
-                <button class="btn small" disabled={busy()} onClick={() => void act(session()!, "up")}>
-                  Up all
-                </button>
-                <button class="btn small" disabled={busy()} onClick={() => void act(session()!, "down")}>
-                  Down all
-                </button>
-                <button class="btn small" disabled={busy()} onClick={() => void act(session()!, "build")}>
-                  Rebuild
-                </button>
-              </div>
               <Show when={sv()!.busy}>
                 <div class="muted small">Running {sv()!.busy}…</div>
               </Show>
               <Show when={sv()!.error}>
-                <div class="error-text">{sv()!.error}</div>
+                <div class="notice bad">{sv()!.error}</div>
               </Show>
               <p class="hint">
                 Each checkout gets its own compose project
                 <Show when={Object.keys(sv()!.env).length > 1} fallback=".">
-                  {" "}and ports (slot {sv()!.slot}):{" "}
+                  {" "}
+                  and ports (slot {sv()!.slot}):{" "}
                   <span class="mono">
                     {Object.entries(sv()!.env)
                       .filter(([k]) => k !== "SATURN_SLOT")
@@ -340,15 +360,21 @@ export function ServicesView() {
             <Show when={current()} fallback={<div class="hint pad">The compose file defines no services.</div>}>
               <div class="svc-detail">
                 <div class="repo-head">
-                  <div>
+                  <div class="grow">
                     <h2 class="repo-title">{current()!.name}</h2>
-                    <div class="session-meta">{[current()!.image, current()!.status, current()!.health, current()!.ports.join(" ")].filter(Boolean).join(" · ")}</div>
+                    <div class="session-meta">
+                      {[current()!.image, current()!.status, current()!.health, current()!.ports.join(" ")].filter(Boolean).join(" · ")}
+                    </div>
                   </div>
                   <div class="row-actions">
                     <Show
                       when={current()!.state === "running"}
                       fallback={
-                        <button class="btn" disabled={busy()} onClick={() => void act(session()!, current()!.state === "missing" ? "up" : "start", current()!.name)}>
+                        <button
+                          class="btn"
+                          disabled={busy()}
+                          onClick={() => void act(session()!, current()!.state === "missing" ? "up" : "start", current()!.name)}
+                        >
                           Start
                         </button>
                       }
@@ -360,7 +386,12 @@ export function ServicesView() {
                         Stop
                       </button>
                     </Show>
-                    <button class="btn" disabled={current()!.state !== "running"} onClick={() => void shell(current()!.name)} title="Opens a shell inside the container in a new tab">
+                    <button
+                      class="btn"
+                      disabled={current()!.state !== "running"}
+                      onClick={() => void shell(current()!.name)}
+                      title="Opens a shell inside the container in a new tab"
+                    >
                       Shell
                     </button>
                   </div>
