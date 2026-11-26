@@ -392,11 +392,48 @@ pub fn load_config(dir: &Path) -> anyhow::Result<Config> {
     Ok(parse_config(&read_raw(dir)?))
 }
 
+pub fn write_raw(dir: &Path, raw: &Table) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(config_file(dir), toml::to_string(raw)? + "\n")?;
+    Ok(())
+}
+
 pub fn update_config(dir: &Path, patch: impl FnOnce(&mut Table)) -> anyhow::Result<Config> {
     let mut raw = read_raw(dir)?;
     patch(&mut raw);
-    std::fs::write(config_file(dir), toml::to_string(&raw)? + "\n")?;
+    write_raw(dir, &raw)?;
     Ok(parse_config(&raw))
+}
+
+/// `[app]` in config.toml holds the desktop app's own settings. The daemon keeps them without reading them, so the app
+/// owns their names and defaults, and they travel with the config file.
+pub fn app_settings(raw: &Table) -> serde_json::Value {
+    serde_json::to_value(table(raw, "app")).unwrap_or_default()
+}
+
+/// Applies a patch to `[app]`, where null removes a key, and says whether anything changed.
+pub fn patch_app(
+    raw: &mut Table,
+    patch: serde_json::Map<String, serde_json::Value>,
+) -> anyhow::Result<bool> {
+    let mut changed = false;
+    for (k, v) in patch {
+        anyhow::ensure!(
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+            "bad setting name {k:?}"
+        );
+        let t = sub_table(raw, &["app"]);
+        if v.is_null() {
+            changed |= t.remove(&k).is_some();
+            continue;
+        }
+        let v = Value::try_from(v).map_err(|e| anyhow::anyhow!("setting {k}: {e}"))?;
+        if t.get(&k) != Some(&v) {
+            t.insert(k, v);
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 pub fn sub_table<'a>(raw: &'a mut Table, keys: &[&str]) -> &'a mut Table {
@@ -413,6 +450,23 @@ pub fn sub_table<'a>(raw: &'a mut Table, keys: &[&str]) -> &'a mut Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_settings_round_trip_and_report_changes() {
+        let mut raw: Table = "port = 1\n".parse().unwrap();
+        let patch = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let p =
+            patch(serde_json::json!({"send_key": "mod-enter", "machine_icons": {"odin": "🛰️"}}));
+        assert!(patch_app(&mut raw, p.clone()).unwrap());
+        assert!(!patch_app(&mut raw, p).unwrap());
+        let got = app_settings(&raw);
+        assert_eq!(got["send_key"], "mod-enter");
+        assert_eq!(got["machine_icons"]["odin"], "🛰️");
+        assert!(patch_app(&mut raw, patch(serde_json::json!({"send_key": null}))).unwrap());
+        assert!(app_settings(&raw).get("send_key").is_none());
+        assert!(patch_app(&mut raw, patch(serde_json::json!({"a b": 1}))).is_err());
+        assert_eq!(raw["port"].as_integer(), Some(1));
+    }
 
     fn parse(s: &str) -> Config {
         parse_config(&s.parse::<Table>().unwrap())

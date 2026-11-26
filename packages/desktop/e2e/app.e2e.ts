@@ -256,6 +256,37 @@ describe("Saturn desktop", () => {
     await page.getByRole("dialog", { name: "Image" }).waitFor({ state: "hidden" });
   });
 
+  it("follows the Thread settings: send key and a queue while the agent works", async () => {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Thread" }).click();
+    await page.getByRole("radio", { name: "Ctrl+Enter" }).click();
+    await eventually("send_key in config.toml", async () => (await client.call("app.get", {})).send_key === "mod-enter");
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain('send_key = "mod-enter"');
+    await page.locator(".navlink", { hasText: "Workspace" }).click();
+
+    const input = page.locator(".chat:not(.hidden) .chat-input textarea");
+    await input.fill("line one");
+    await input.press("Enter");
+    expect(await input.inputValue()).toBe("line one\n");
+    await input.press("Control+Enter");
+    await page.locator(".chat-assistant", { hasText: "echo: line one" }).waitFor();
+
+    await input.fill("use a tool");
+    await input.press("Control+Enter");
+    const approval = page.getByRole("alertdialog");
+    await approval.waitFor();
+    await input.fill("after the wait");
+    await input.press("Control+Enter");
+    await page.locator(".chat-queued", { hasText: "after the wait" }).waitFor();
+    await approval.getByRole("button", { name: "Allow" }).click();
+    await page.locator(".chat-assistant", { hasText: "echo: after the wait" }).waitFor();
+    expect(await page.locator(".chat-queued").count()).toBe(0);
+
+    await client.call("app.set", { patch: { send_key: null } });
+    await eventually("Enter sends again", async () => (await page.locator(".chat:not(.hidden) .send").getAttribute("title"))?.endsWith("(Enter)"));
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).not.toContain("send_key");
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();

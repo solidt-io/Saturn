@@ -304,6 +304,9 @@ export interface WikiStatus {
   maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
+/** [app] in config.toml: the desktop app's settings. The daemon stores them as they come; the app owns names and defaults. */
+export type AppConfig = Record<string, unknown>;
+
 export type PluginKind = "theme" | "plugin";
 
 /** A folder in ~/.config/saturn/plugins (or one shipped with Saturn) with a plugin.toml, a style.css and/or a main.js. */
@@ -613,6 +616,9 @@ export interface Methods {
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };
   "wiki.maintain": { params: Record<string, never>; result: Session };
+  "app.get": { params: Record<string, never>; result: AppConfig };
+  /** null removes a setting, so it falls back to the app's default. */
+  "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
   "plugins.get": { params: Record<string, never>; result: PluginState };
   /** Reads the plugin folders again and tells every window, for after you edit a plugin. */
   "plugins.reload": { params: Record<string, never>; result: PluginState };
@@ -678,6 +684,7 @@ export interface Events {
   "usage.changed": Usage;
   "wiki.changed": WikiStatus;
   "wiki.pages": { path: string };
+  "app.changed": AppConfig;
   "plugins.changed": PluginState;
   "board.changed": { projectId: string; ref: string };
   "forge.changed": ForgeState;

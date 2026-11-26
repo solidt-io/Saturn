@@ -1,6 +1,8 @@
 import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
 import { setDefaultIcon } from "./machines.ts";
+import { prefs, receivePrefs } from "./prefs.ts";
+import { confirmSheet } from "./ui/Confirm.tsx";
 import type {
   AgentDef,
   Attachment,
@@ -308,6 +310,10 @@ async function loadAll(): Promise<void> {
     (p) => setSt("plugins", p),
     () => {},
   );
+  void call("app.get", {}).then(
+    (a) => receivePrefs(a, (patch) => call("app.set", { patch })),
+    () => {},
+  );
   loadBoard();
   const map: Record<string, Session> = {};
   for (const s of Object.values(st.sessions)) if (st.owner[s.id]) map[s.id] = s;
@@ -441,6 +447,7 @@ function wire(c: SaturnClient, machine: string | null): void {
     if (!f.loading) loadBoard();
   });
   c.on("keys.changed", (k) => setSt("keys", k));
+  c.on("app.changed", (a) => receivePrefs(a));
 }
 
 function connectRemote(m: RemoteInfo): void {
@@ -584,6 +591,17 @@ export async function restartSession(id: string): Promise<void> {
 }
 
 export async function archiveSession(id: string): Promise<void> {
+  const s = st.sessions[id];
+  const working = s && (s.status === "running" || st.chats[id]?.busy);
+  if (working && prefs().confirm_archive) {
+    const yes = await confirmSheet({
+      title: "Archive a running session?",
+      body: `${s.title} is still running. Archiving stops it; you can find it under Sessions afterwards.`,
+      ok: "Archive",
+      danger: true,
+    });
+    if (!yes) return;
+  }
   if (!(await attempt(call("sessions.archive", { id, archived: true })))) return;
   closeTab(id);
   toast("Archived. Find it under Sessions.");

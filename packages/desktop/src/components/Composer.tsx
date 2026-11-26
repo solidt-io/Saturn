@@ -6,6 +6,7 @@ import { activeSession, agentsOf, attempt, call, callOn, currentProject, machine
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
+import { prefs } from "../prefs.ts";
 
 const LAST_KEY = "saturn.composer";
 
@@ -27,11 +28,14 @@ export const ACCESS: { value: Access; label: string; title: string }[] = [
   },
 ];
 
+/** What a new session starts with: the last one's agent, model and view, or the ones fixed in Settings › Thread. */
 export function remembered(): {
   agent: string;
   model: string;
   view?: SessionView;
 } | null {
+  const p = prefs();
+  if (p.new_session === "fixed" && p.default_agent) return { agent: p.default_agent, model: p.default_model, view: p.default_view };
   try {
     return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null");
   } catch {

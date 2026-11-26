@@ -1,0 +1,147 @@
+import { createSignal } from "solid-js";
+import type { AppConfig, SessionView } from "@saturn/protocol";
+
+export type Appearance = "system" | "light" | "dark";
+export type SendKey = "enter" | "mod-enter";
+export type WhileBusy = "queue" | "steer";
+export type Fold = "collapsed" | "expanded" | "hidden";
+export type ChatWidth = "narrow" | "comfortable" | "wide";
+export type NewSession = "last" | "fixed";
+
+/** The app's settings with their defaults. They live under [app] in this machine's config.toml, so they follow the
+ * config file and Environments can copy them to other machines. A setting equal to its default is left out of the file. */
+export const DEFAULTS = {
+  appearance: "system" as Appearance,
+  machine_icons: {} as Record<string, string>,
+  send_key: "enter" as SendKey,
+  while_busy: "queue" as WhileBusy,
+  tool_calls: "collapsed" as Fold,
+  reasoning: "collapsed" as Fold,
+  chat_width: "comfortable" as ChatWidth,
+  new_session: "last" as NewSession,
+  default_agent: "",
+  default_model: "",
+  default_view: "chat" as SessionView,
+  confirm_archive: true,
+};
+
+export type Prefs = typeof DEFAULTS;
+
+const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
+  appearance: ["system", "light", "dark"],
+  send_key: ["enter", "mod-enter"],
+  while_busy: ["queue", "steer"],
+  tool_calls: ["collapsed", "expanded", "hidden"],
+  reasoning: ["collapsed", "expanded", "hidden"],
+  chat_width: ["narrow", "comfortable", "wide"],
+  new_session: ["last", "fixed"],
+  default_view: ["chat", "terminal"],
+};
+
+const CACHE = "saturn.app";
+const LEGACY = { appearance: "saturn.appearance", icons: "saturn.machineIcons" };
+
+const plain = (v: unknown): v is Record<string, string> =>
+  !!v && typeof v === "object" && !Array.isArray(v) && Object.values(v).every((x) => typeof x === "string");
+
+function clean(raw: AppConfig): Prefs {
+  const out: Record<string, unknown> = { ...DEFAULTS };
+  for (const k of Object.keys(DEFAULTS) as (keyof Prefs)[]) {
+    const v = raw[k];
+    const d = DEFAULTS[k];
+    if (typeof d === "object" ? plain(v) : typeof v === typeof d && (!ONE_OF[k] || ONE_OF[k]!.includes(v as string))) out[k] = v;
+  }
+  return out as Prefs;
+}
+
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function legacy(): AppConfig {
+  const out: AppConfig = {};
+  const a = read(LEGACY.appearance);
+  if (a) out.appearance = a;
+  try {
+    const icons: unknown = JSON.parse(read(LEGACY.icons) ?? "null");
+    if (plain(icons) && Object.keys(icons).length) out.machine_icons = icons;
+  } catch {}
+  return out;
+}
+
+function cached(): AppConfig {
+  try {
+    const v: unknown = JSON.parse(read(CACHE) ?? "null");
+    if (v && typeof v === "object") return v as AppConfig;
+  } catch {}
+  return legacy();
+}
+
+let raw: AppConfig = cached();
+const [prefs, setPrefs] = createSignal<Prefs>(clean(raw));
+
+export { prefs };
+
+type Save = (patch: AppConfig) => Promise<AppConfig>;
+let save: Save | null = null;
+let pending = 0;
+
+function keep(next: AppConfig): void {
+  raw = next;
+  setPrefs(clean(raw));
+  try {
+    localStorage.setItem(CACHE, JSON.stringify(raw));
+  } catch {}
+}
+
+const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+
+/** Called with what the daemon has, first from app.get and then on every app.changed. The first time, settings this
+ * machine kept in the browser before they moved to config.toml are handed over once. */
+export function receivePrefs(next: AppConfig, saver?: Save): void {
+  if (saver) {
+    save = saver;
+    const old = legacy();
+    const fresh = Object.keys(old).filter((k) => !(k in next));
+    if (fresh.length) {
+      keep({ ...next, ...old });
+      void saver(Object.fromEntries(fresh.map((k) => [k, old[k]]))).then(() => {
+        try {
+          localStorage.removeItem(LEGACY.appearance);
+          localStorage.removeItem(LEGACY.icons);
+        } catch {}
+      });
+      return;
+    }
+  } else if (pending) return;
+  keep(next);
+}
+
+export async function setPref(patch: Partial<Prefs>): Promise<void> {
+  const wire: AppConfig = {};
+  for (const [k, v] of Object.entries(patch)) {
+    wire[k] = same(v, DEFAULTS[k as keyof Prefs]) ? null : v;
+  }
+  const next: AppConfig = { ...raw };
+  for (const [k, v] of Object.entries(wire)) {
+    if (v === null) delete next[k];
+    else next[k] = v;
+  }
+  keep(next);
+  if (!save) return;
+  // While a save is out, its own app.changed and older replies would briefly undo newer choices; the last reply wins.
+  pending++;
+  try {
+    const got = await save(wire);
+    if (pending === 1) keep(got);
+  } catch (e) {
+    if (pending === 1) keep(await save({}).catch(() => raw));
+    throw e;
+  } finally {
+    pending--;
+  }
+}

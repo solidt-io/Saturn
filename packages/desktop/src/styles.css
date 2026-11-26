@@ -2639,6 +2639,7 @@ b.tone-high,
 
 /* chat */
 .chat {
+  --chat-w: 728px;
   position: absolute;
   inset: 0;
   display: flex;
@@ -2650,8 +2651,14 @@ b.tone-high,
   min-height: 0;
   overflow-y: auto;
 }
+.chat-narrow {
+  --chat-w: 600px;
+}
+.chat-wide {
+  --chat-w: 1040px;
+}
 .chat-inner {
-  max-width: 728px;
+  max-width: var(--chat-w);
   margin: 0 auto;
   padding: 24px 24px 12px;
   display: flex;
@@ -2785,8 +2792,33 @@ b.tone-high,
   flex: none;
   padding: 6px 24px 16px;
 }
+.chat-queue {
+  max-width: calc(var(--chat-w) - 48px);
+  margin: 0 auto 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.chat-queued {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px 5px 12px;
+  border-radius: 12px;
+  background: var(--fill-2);
+  color: var(--sec);
+  font-size: 12.5px;
+}
+.chat-queued-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
 .capsule {
-  max-width: 680px;
+  max-width: calc(var(--chat-w) - 48px);
   margin: 0 auto;
   display: flex;
   flex-direction: column;

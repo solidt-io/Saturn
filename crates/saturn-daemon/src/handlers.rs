@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use saturn_base::agents::with_installed;
 use saturn_base::argv::{display, fill_template, quote, vars};
-use saturn_base::config::{sub_table, update_config};
+use saturn_base::config::{app_settings, patch_app, read_raw, sub_table, update_config, write_raw};
 use saturn_base::git::{branches, current_branch};
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
@@ -326,6 +326,11 @@ struct KeysSet {
     bindings: Value,
     #[serde(default)]
     custom: Value,
+}
+
+#[derive(Deserialize)]
+struct AppSet {
+    patch: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -1191,6 +1196,20 @@ impl Core {
                 ok(c.wiki_status())
             }
             "wiki.maintain" => ok(c.maintain()?),
+            "app.get" => ok(app_settings(&read_raw(&c.paths.config)?)),
+            "app.set" => {
+                let a: AppSet = p(params)?;
+                let mut raw = read_raw(&c.paths.config)?;
+                let app = if patch_app(&mut raw, a.patch)? {
+                    write_raw(&c.paths.config, &raw)?;
+                    let app = app_settings(&raw);
+                    c.emit("app.changed", &app);
+                    app
+                } else {
+                    app_settings(&raw)
+                };
+                ok(app)
+            }
             "plugins.get" => ok(c.plugins()),
             "plugins.reload" => {
                 let st = c.plugins();

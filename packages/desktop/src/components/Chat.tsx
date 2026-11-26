@@ -1,21 +1,23 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
-import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
+import type { ApprovalDecision, ChatApproval, ChatItem, ImageUpload } from "@saturn/protocol";
 import { attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ACCESS } from "./Composer.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
+import { prefs } from "../prefs.ts";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
+type Queued = { text: string; images: ImageUpload[] };
 type User = Extract<ChatItem, { kind: "user" }>;
 
 const txt = (it: ChatItem): string => ("text" in it ? it.text : "");
 const tone = (it: ChatItem): string => (it.kind === "notice" ? it.tone : "");
 
 function ToolRow(p: { item: Tool }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(prefs().tool_calls === "expanded");
   const icon = () => (p.item.status === "running" ? "…" : p.item.status === "error" ? "✗" : "✓");
   return (
     <div class={`chat-tool tool-${p.item.status}`}>
@@ -39,7 +41,7 @@ function ToolRow(p: { item: Tool }) {
 }
 
 function Reasoning(p: { text: string; live: boolean }) {
-  const [open, setOpen] = createSignal(false);
+  const [open, setOpen] = createSignal(prefs().reasoning === "expanded");
   return (
     <div class="chat-reason">
       <button class="chat-reason-head" onClick={() => setOpen(!open())} aria-expanded={open()}>
@@ -140,6 +142,7 @@ export function Chat(p: { id: string; visible: boolean }) {
   const [sending, setSending] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const images = usePending();
+  const [queue, setQueue] = createSignal<Queued[]>([]);
   let stick = true;
 
   const chat = () => st.chats[p.id];
@@ -175,25 +178,57 @@ export function Chat(p: { id: string; visible: boolean }) {
     ta.style.height = Math.min(ta.scrollHeight, 240) + "px";
   };
 
-  const send = async () => {
-    const t = text().trim();
-    const imgs = images.uploads();
-    if ((!t && !imgs.length) || sending() || chat()?.busy) return;
+  const deliver = async (m: Queued): Promise<boolean> => {
     setSending(true);
-    const ok = await attempt(
-      call("chat.send", {
-        id: p.id,
-        text: t,
-        ...(imgs.length ? { images: imgs } : {}),
-      }),
-    );
+    const ok = await attempt(call("chat.send", { id: p.id, text: m.text, ...(m.images.length ? { images: m.images } : {}) }));
     setSending(false);
-    if (ok === undefined) return;
+    stick = true;
+    return ok !== undefined;
+  };
+
+  const clearInput = () => {
     images.clear();
     setText("");
     resize();
-    stick = true;
   };
+
+  // While the agent works a message waits here; steering also stops the agent so it goes out sooner.
+  const send = async () => {
+    const m: Queued = { text: text().trim(), images: images.uploads() };
+    if ((!m.text && !m.images.length) || sending()) return;
+    if (chat()?.busy || queue().length) {
+      setQueue([...queue(), m]);
+      clearInput();
+      if (prefs().while_busy === "steer" && chat()?.busy) void attempt(call("chat.interrupt", { id: p.id }));
+      return;
+    }
+    if (await deliver(m)) clearInput();
+  };
+
+  createEffect(
+    on(
+      () => !!chat()?.busy,
+      (busy, was) => {
+        if (busy || was === false || !queue().length || sending()) return;
+        const [next, ...rest] = queue();
+        setQueue(rest);
+        void deliver(next).then((ok) => !ok && setQueue([next, ...queue()]));
+      },
+    ),
+  );
+
+  const sendNow = (i: number) => {
+    const m = queue()[i];
+    setQueue([m, ...queue().filter((_, j) => j !== i)]);
+    void attempt(call("chat.interrupt", { id: p.id }));
+  };
+
+  const modEnter = () => prefs().send_key === "mod-enter";
+  const sendHint = () => (modEnter() ? "Ctrl+Enter" : "Enter");
+  const shown = (it: ChatItem): boolean =>
+    it.kind === "tool"
+      ? prefs().tool_calls !== "hidden" || (it as Tool).status !== "done"
+      : it.kind !== "reasoning" || prefs().reasoning !== "hidden" || (!!chat()?.busy && lastId() === it.id);
 
   const tasks = createMemo(() => {
     const kids = Object.values(st.sessions)
@@ -210,7 +245,7 @@ export function Chat(p: { id: string; visible: boolean }) {
 
   return (
     <div
-      class="chat"
+      class={`chat chat-${prefs().chat_width}`}
       classList={{ hidden: !p.visible, dragging: dragging() }}
       onDragOver={(e) => {
         if (!e.dataTransfer?.types.includes("Files")) return;
@@ -233,7 +268,7 @@ export function Chat(p: { id: string; visible: boolean }) {
                 No messages yet. {session()?.agent} answers here; {pretty(keyOf("session.view")) || "the view toggle"} opens its own CLI on the same session.
               </div>
             </Show>
-            <For each={chat()!.items}>
+            <For each={chat()!.items.filter(shown)}>
               {(it) => (
                 <Switch>
                   <Match when={it.kind === "user"}>
@@ -274,6 +309,31 @@ export function Chat(p: { id: string; visible: boolean }) {
         </div>
       </div>
       <div class="chat-input">
+        <Show when={queue().length}>
+          <div class="chat-queue" aria-label="Queued messages">
+            <For each={queue()}>
+              {(m, i) => (
+                <div class="chat-queued">
+                  <Icon name="clock" size={13} />
+                  <span class="chat-queued-text">{m.text || "Image"}</span>
+                  <Show when={m.images.length}>
+                    <span class="small muted">
+                      {m.images.length} {m.images.length === 1 ? "image" : "images"}
+                    </span>
+                  </Show>
+                  <Show when={chat()?.busy && i() === 0}>
+                    <button class="linkish" onClick={() => sendNow(i())} title="Stop the agent and send this now">
+                      Send now
+                    </button>
+                  </Show>
+                  <button class="icon-btn" onClick={() => setQueue(queue().filter((_, j) => j !== i()))} aria-label="Remove from queue" title="Remove">
+                    <Icon name="x" size={12} />
+                  </button>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
         <div class="capsule">
           <PendingStrip images={images} />
           <textarea
@@ -281,7 +341,13 @@ export function Chat(p: { id: string; visible: boolean }) {
             rows={1}
             value={text()}
             aria-label="Message"
-            placeholder={chat()?.busy ? "The agent is working. Write your next message…" : `Message ${session()?.agent ?? "the agent"}`}
+            placeholder={
+              chat()?.busy
+                ? prefs().while_busy === "steer"
+                  ? "The agent is working. Sending stops it and sends this…"
+                  : "The agent is working. Your message waits until it is done…"
+                : `Message ${session()?.agent ?? "the agent"}`
+            }
             onInput={(e) => {
               setText(e.currentTarget.value);
               resize();
@@ -293,10 +359,11 @@ export function Chat(p: { id: string; visible: boolean }) {
               void images.add(files);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-                e.preventDefault();
-                void send();
-              }
+              if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+              const mod = e.ctrlKey || e.metaKey;
+              if (modEnter() !== mod) return;
+              e.preventDefault();
+              void send();
             }}
           />
           <div class="capsule-bar">
@@ -322,22 +389,20 @@ export function Chat(p: { id: string; visible: boolean }) {
               {access()?.label}
             </span>
             <span class="grow" />
-            <Show
-              when={chat()?.busy}
-              fallback={
-                <button
-                  class="send"
-                  disabled={(!text().trim() && !images.list().length) || sending()}
-                  onClick={() => void send()}
-                  aria-label="Send"
-                  title="Send (Enter)"
-                >
-                  <Icon name="up" size={15} />
-                </button>
-              }
-            >
+            <Show when={chat()?.busy}>
               <button class="send stop" onClick={() => void attempt(call("chat.interrupt", { id: p.id }))} aria-label="Stop" title="Stop the agent">
                 <Icon name="stop" size={14} />
+              </button>
+            </Show>
+            <Show when={!chat()?.busy || text().trim() || images.list().length}>
+              <button
+                class="send"
+                disabled={(!text().trim() && !images.list().length) || sending()}
+                onClick={() => void send()}
+                aria-label={chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Queue") : "Send"}
+                title={`${chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Send when the agent is done") : "Send"} (${sendHint()})`}
+              >
+                <Icon name="up" size={15} />
               </button>
             </Show>
           </div>

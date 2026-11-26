@@ -10,6 +10,7 @@ import { MachineList } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
 import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
+import { ThreadPane } from "./ThreadPane.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -377,10 +378,11 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "providers" | "machines" | "wiki" | "plugins" | "keyboard";
+export type Pane = "general" | "thread" | "providers" | "machines" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
+  { id: "thread", label: "Thread", icon: "chat" },
   { id: "providers", label: "Providers", icon: "sparkle" },
   { id: "machines", label: "Machines", icon: "laptop" },
   { id: "wiki", label: "Wiki", icon: "wiki" },
@@ -416,6 +418,9 @@ export function SettingsView() {
         <Switch>
           <Match when={pane() === "general"}>
             <General />
+          </Match>
+          <Match when={pane() === "thread"}>
+            <ThreadPane />
           </Match>
           <Match when={pane() === "providers"}>
             <Providers />

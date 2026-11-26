@@ -172,6 +172,15 @@ The chat speaks the agents' structured protocols, not their screens. Claude runs
 
 Images go in a chat by pasting, dropping or the paperclip next to the input, and in **New session** when it opens as a chat. Saturn scales them to 2000 px on the long side before they leave the window (a GIF is sent as is), takes PNG, JPEG, GIF and WebP up to 5 MB and ten per message, and keeps them in `<data>/images` by content hash, so the chat shows them again after a restart. Claude gets them as base64 blocks, Codex as local files, and an ACP agent only if it says it takes images; otherwise the message is held back with a notice. A CLI in a terminal takes its prompt as text, so the terminal view has no images.
 
+**Settings › Thread** decides how the chat behaves: send with Enter or Ctrl+Enter; what happens when you send while the agent works (**Queue** holds the message and sends it when the agent is done, **Steer** stops the agent and sends it right after); whether tool calls and thinking start folded, open or hidden; the width of the conversation; whether a new session starts with the last agent, model and view or always the same ones; and whether archiving a running session asks first. Like appearance and machine icons, these live under `[app]` in this machine's `config.toml`, written by the app, so they travel with the config file:
+
+```toml
+[app]
+send_key = "mod-enter"
+while_busy = "steer"
+tool_calls = "hidden"
+```
+
 A custom agent that is a wrapper around one of them can chat too, and a built-in one can be kept terminal-only:
 
 ```toml

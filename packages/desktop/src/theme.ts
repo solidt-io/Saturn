@@ -1,39 +1,29 @@
-import { createRoot, createSignal } from "solid-js";
+import { createEffect, createRoot, createSignal } from "solid-js";
+import { type Appearance, prefs, setPref } from "./prefs.ts";
+import { toast } from "./state.ts";
 
-export type Appearance = "system" | "light" | "dark";
+export type { Appearance };
 export type Scheme = "light" | "dark";
 
-const KEY = "saturn.appearance";
 const media = window.matchMedia("(prefers-color-scheme: dark)");
-
-function stored(): Appearance {
-  try {
-    const v = localStorage.getItem(KEY);
-    if (v === "light" || v === "dark" || v === "system") return v;
-  } catch {}
-  return "system";
-}
 
 const resolve = (a: Appearance): Scheme => (a === "system" ? (media.matches ? "dark" : "light") : a);
 
-const { appearance, setAppearance, scheme } = createRoot(() => {
-  const [appearance, setA] = createSignal<Appearance>(stored());
+const appearance = (): Appearance => prefs().appearance;
+
+const setAppearance = (a: Appearance): void => void setPref({ appearance: a }).catch((e: Error) => toast(e.message, "error"));
+
+const scheme = createRoot(() => {
   const [scheme, setScheme] = createSignal<Scheme>(resolve(appearance()));
-  const apply = () => {
+  const [tick, setTick] = createSignal(0);
+  media.addEventListener("change", () => setTick(tick() + 1));
+  createEffect(() => {
+    tick();
     const s = resolve(appearance());
     document.documentElement.dataset.theme = s;
     setScheme(s);
-  };
-  media.addEventListener("change", apply);
-  apply();
-  const setAppearance = (a: Appearance): void => {
-    setA(a);
-    try {
-      localStorage.setItem(KEY, a);
-    } catch {}
-    apply();
-  };
-  return { appearance, setAppearance, scheme };
+  });
+  return scheme;
 });
 
 export { appearance, setAppearance, scheme };
