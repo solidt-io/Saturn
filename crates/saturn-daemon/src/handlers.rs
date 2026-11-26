@@ -123,6 +123,7 @@ struct ProjectsUpdate {
     #[serde(default, deserialize_with = "double_option")]
     wiki: Option<Option<String>>,
     paths: Option<Vec<String>>,
+    hidden: Option<Vec<String>>,
 }
 
 fn double_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
@@ -440,6 +441,7 @@ impl Core {
                     repos,
                     wiki: None,
                     created_at: now(),
+                    hidden: vec![],
                 };
                 c.store.save_project(&pr);
                 c.emit("project.changed", &pr);
@@ -468,6 +470,9 @@ impl Core {
                             path: expand_home(raw),
                         })
                         .collect();
+                }
+                if let Some(h) = a.hidden {
+                    pr.hidden = h;
                 }
                 c.store.save_project(&pr);
                 c.emit("project.changed", &pr);

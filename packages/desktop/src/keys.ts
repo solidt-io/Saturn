@@ -1,5 +1,5 @@
 import type { CustomBinding } from "@saturn/protocol";
-import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, switchView, toast } from "./state.ts";
+import { activeSession, attempt, call, closeTab, cycleTab, newShell, openSession, runCommand, runTest, setSt, st, switchView, toast, toggleInspector } from "./state.ts";
 import type { View } from "./state.ts";
 
 export interface Action {
@@ -65,6 +65,7 @@ export const ACTIONS: Action[] = [
       if (st.active && st.view === "terminal") void switchView(st.active);
     },
   },
+  { id: "inspector", group: "Session", label: "Show or hide the inspector", keys: "Ctrl+Alt+I", run: toggleInspector },
   {
     id: "test.first",
     group: "Session",

@@ -19,6 +19,8 @@ export interface Project {
   repos: Repo[];
   wiki: string | null;
   createdAt: number;
+  /** Commands and tests hidden from the inspector, as `kind:name`. */
+  hidden: string[];
 }
 
 export interface Repo {
@@ -429,7 +431,7 @@ export interface Methods {
   "projects.list": { params: Record<string, never>; result: Project[] };
   "projects.add": { params: { name?: string; paths: string[] }; result: Project };
   "projects.clone": { params: { url: string; dir?: string }; result: Project };
-  "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[] }; result: Project };
+  "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[]; hidden?: string[] }; result: Project };
   "projects.remove": { params: { id: string }; result: null };
   "projects.branches": { params: { id: string; repo?: string }; result: { current: string | null; branches: string[] } };
   "sessions.list": { params: { archived?: boolean }; result: Session[] };

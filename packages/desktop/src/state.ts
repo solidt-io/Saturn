@@ -77,6 +77,18 @@ export interface State {
   suggest: { projectId: string; repo: string; path: string; content: string } | null;
   adding: boolean;
   toast: { text: string; kind: "info" | "error" } | null;
+  inspector: boolean;
+  renaming: string | null;
+}
+
+const INSPECTOR_KEY = "saturn.inspector";
+
+function storedFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export const [st, setSt] = createStore<State>({
@@ -108,7 +120,16 @@ export const [st, setSt] = createStore<State>({
   suggest: null,
   adding: false,
   toast: null,
+  inspector: storedFlag(INSPECTOR_KEY),
+  renaming: null,
 });
+
+export function toggleInspector(): void {
+  setSt("inspector", !st.inspector);
+  try {
+    localStorage.setItem(INSPECTOR_KEY, st.inspector ? "1" : "0");
+  } catch {}
+}
 
 let client: SaturnClient | null = null;
 const ptyListeners = new Map<string, (data: string) => void>();
@@ -356,6 +377,34 @@ export function closeTab(id: string): void {
   );
   void call("pty.detach", { id }).catch(() => {});
   saveTabs();
+}
+
+export async function stopSession(id: string): Promise<void> {
+  await attempt(call("sessions.kill", { id }));
+}
+
+export async function restartSession(id: string): Promise<void> {
+  await attempt(call("sessions.restart", { id }));
+}
+
+export async function archiveSession(id: string): Promise<void> {
+  if (!(await attempt(call("sessions.archive", { id, archived: true })))) return;
+  closeTab(id);
+  toast("Archived. Find it under Sessions.");
+}
+
+export function renameSession(id: string): void {
+  openSession(id);
+  setSt("renaming", id);
+}
+
+export async function setHidden(projectId: string, key: string, hide: boolean): Promise<void> {
+  const p = st.projects.find((x) => x.id === projectId);
+  if (!p) return;
+  const cur = p.hidden ?? [];
+  const hidden = hide ? [...new Set([...cur, key])] : cur.filter((k) => k !== key);
+  const r = await attempt(call("projects.update", { id: projectId, hidden }));
+  if (r) setSt("projects", (ps) => ps.map((x) => (x.id === r.id ? r : x)));
 }
 
 export function cycleTab(dir: 1 | -1): void {

@@ -1,25 +1,93 @@
-import { For, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
-import type { Session, TestRun } from "@saturn/protocol";
-import {
-  attempt,
-  call,
-  closeTab,
-  loadServices,
-  loadSessionInfo,
-  openInEditor,
-  runCommand,
-  runTest,
-  setSt,
-  st,
-  canSwitch,
-  switchView,
-  toast,
-} from "../state.ts";
-import { ago, agoText, duration, shortPath } from "../format.ts";
+import { For, type JSX, Show, createEffect, createSignal, on, onCleanup } from "solid-js";
+import type { CommandDef, Session, TestDef, TestRun } from "@saturn/protocol";
+import { attempt, call, loadServices, loadSessionInfo, openInEditor, runCommand, runTest, setHidden, setSt, st } from "../state.ts";
+import { ago, duration, shortPath } from "../format.ts";
 import { mem, setPickService, stateDot } from "./ServicesView.tsx";
+import { statusDot } from "./Sidebar.tsx";
 import { title } from "../keys.ts";
+import { Icon } from "../ui/Icon.tsx";
 
-const CHIPS = 8;
+const GROUPS_KEY = "saturn.inspectorGroups";
+
+function storedGroups(): Record<string, boolean> {
+  try {
+    return JSON.parse(localStorage.getItem(GROUPS_KEY) ?? "{}") as Record<string, boolean>;
+  } catch {
+    return {};
+  }
+}
+
+const [closed, setClosed] = createSignal<Record<string, boolean>>(storedGroups());
+
+function Group(p: { id: string; label: string; aside?: JSX.Element; children: JSX.Element }) {
+  const open = () => !closed()[p.id];
+  const toggle = () => {
+    const next = { ...closed(), [p.id]: open() };
+    setClosed(next);
+    try {
+      localStorage.setItem(GROUPS_KEY, JSON.stringify(next));
+    } catch {}
+  };
+  return (
+    <section class="igroup">
+      <div class="igroup-head">
+        <button class="igroup-toggle" onClick={toggle} aria-expanded={open()}>
+          <Icon name={open() ? "chev-d" : "chev-r"} size={12} />
+          {p.label}
+        </button>
+        {p.aside}
+      </div>
+      <Show when={open()}>
+        <div class="igroup-body">{p.children}</div>
+      </Show>
+    </section>
+  );
+}
+
+const OWN = new Set(["saturn.toml", "saturn.local.toml"]);
+
+function RunList<T extends CommandDef | TestDef>(p: { kind: "test" | "command"; items: T[]; projectId: string; run(name: string): void; empty: JSX.Element }) {
+  const [showHidden, setShowHidden] = createSignal(false);
+  const hidden = () => new Set(st.projects.find((x) => x.id === p.projectId)?.hidden ?? []);
+  const key = (c: T) => `${p.kind}:${c.name}`;
+  const isHidden = (c: T) => !OWN.has(c.source) && hidden().has(key(c));
+  const shown = () => p.items.filter((c) => showHidden() || !isHidden(c));
+  const count = () => p.items.filter(isHidden).length;
+  return (
+    <Show when={p.items.length} fallback={p.empty}>
+      <div class="runlist">
+        <For each={shown()}>
+          {(c) => (
+            <div classList={{ "run-row": true, dim: isHidden(c) }}>
+              <button class="run-btn" onClick={() => p.run(c.name)} title={`${c.run}${c.dir ? ` (in ${c.dir})` : ""}`} aria-label={`Run ${c.name}`}>
+                <Icon name="play" size={12} />
+              </button>
+              <span class="run-label" title={c.run}>
+                {c.name}
+              </span>
+              <Show when={!OWN.has(c.source)}>
+                <span class="run-src">{c.source}</span>
+                <button
+                  class="icon-btn small run-hide"
+                  onClick={() => void setHidden(p.projectId, key(c), !isHidden(c))}
+                  title={isHidden(c) ? "Show in this project" : "Hide from this project"}
+                  aria-label={`${isHidden(c) ? "Show" : "Hide"} ${c.name} in this project`}
+                >
+                  <Icon name="eyeoff" size={13} />
+                </button>
+              </Show>
+            </div>
+          )}
+        </For>
+      </div>
+      <Show when={count()}>
+        <button class="hidden-toggle" onClick={() => setShowHidden(!showHidden())}>
+          {count()} hidden · {showHidden() ? "Hide" : "Show"}
+        </button>
+      </Show>
+    </Show>
+  );
+}
 
 function Services(p: { session: Session }) {
   const sv = () => st.services[p.session.cwd];
@@ -43,13 +111,15 @@ function Services(p: { session: Session }) {
   };
   return (
     <Show when={sv()?.compose}>
-      <section>
-        <div class="section-head">
-          <h2>Services</h2>
+      <Group
+        id="services"
+        label="Services"
+        aside={
           <button class="linkish small" onClick={() => open(null)} title={title("Open Services", "view.services")}>
             Open
           </button>
-        </div>
+        }
+      >
         <div class="commands">
           <For each={sv()!.services}>
             {(s) => (
@@ -67,7 +137,7 @@ function Services(p: { session: Session }) {
         <Show when={sv()!.error}>
           <div class="error-text">{sv()!.error}</div>
         </Show>
-      </section>
+      </Group>
     </Show>
   );
 }
@@ -120,17 +190,8 @@ function RunItem(p: { run: TestRun; session: Session }) {
 }
 
 export function Inspector(p: { session: Session }) {
-  const [editing, setEditing] = createSignal(false);
-  let input!: HTMLInputElement;
   const cfg = () => st.repoCfg[p.session.id];
-  const [allTests, setAllTests] = createSignal(false);
-  const sources = () => [...new Set([...(cfg()?.commands ?? []), ...(cfg()?.tests ?? [])].map((c) => c.source))].join(" · ");
   const runs = () => st.runs[p.session.id] ?? [];
-
-  const rename = async (title: string) => {
-    setEditing(false);
-    if (title.trim() && title !== p.session.title) await attempt(call("sessions.rename", { id: p.session.id, title }));
-  };
 
   const suggest = async () => {
     const r = await attempt(call("config.suggest", { projectId: p.session.projectId, repo: p.session.repo }));
@@ -138,113 +199,39 @@ export function Inspector(p: { session: Session }) {
   };
 
   return (
-    <aside class="inspector" aria-label="This session">
-      <section>
-        <div class="section-head">
-          <h2>This session</h2>
-          <span class={`status status-${p.session.status}`}>{p.session.status}</span>
-        </div>
-        <Show
-          when={editing()}
-          fallback={
-            <button
-              class="title-btn"
-              onClick={() => {
-                setEditing(true);
-                input.focus();
-                input.select();
-              }}
-              title="Rename"
-            >
-              {p.session.title}
-            </button>
-          }
-        >
-          <span />
-        </Show>
-        <input
-          ref={input}
-          classList={{ "title-input": true, hidden: !editing() }}
-          value={p.session.title}
-          aria-label="Session title"
-          onKeyDown={(e) => {
-            if (e.key === "Enter") void rename(e.currentTarget.value);
-            if (e.key === "Escape") setEditing(false);
-          }}
-          onBlur={(e) => void rename(e.currentTarget.value)}
-        />
+    <aside class="inspector" aria-label="Inspector">
+      <Group id="session" label="Session">
         <dl class="facts">
-          <dt>where</dt>
-          <dd title={p.session.cwd}>{shortPath(p.session.cwd, st.hello?.home)}</dd>
+          <dt>Status</dt>
+          <dd>
+            <span class={`dot ${statusDot(p.session)}`} aria-hidden="true" /> {p.session.status}
+          </dd>
+          <dt>Folder</dt>
+          <dd class="mono" title={p.session.cwd}>
+            {shortPath(p.session.cwd, st.hello?.home)}
+          </dd>
           <Show when={p.session.branch}>
-            <dt>branch</dt>
-            <dd>{p.session.branch}</dd>
+            <dt>Branch</dt>
+            <dd class="mono">{p.session.branch}</dd>
           </Show>
-          <Show when={p.session.kind === "agent"}>
-            <dt>agent</dt>
-            <dd>{[p.session.agent, p.session.modelLabel ?? p.session.model].filter(Boolean).join(" · ")}</dd>
-          </Show>
-          <dt>started</dt>
-          <dd>{agoText(p.session.createdAt)}</dd>
         </dl>
-        <Show when={canSwitch(p.session)}>
-          <div class="seg" role="radiogroup" aria-label="Show as">
-            <For each={["chat", "terminal"] as const}>
-              {(v) => (
-                <button
-                  role="radio"
-                  aria-checked={p.session.view === v}
-                  classList={{ on: p.session.view === v }}
-                  onClick={() => void switchView(p.session.id, v)}
-                  title={title(v === "chat" ? "Show as chat" : "Show the agent's own CLI", "session.view")}
-                >
-                  {v === "chat" ? "Chat" : "Terminal"}
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-        <div class="row-actions">
-          <Show
-            when={p.session.status === "exited"}
-            fallback={
-              <button class="btn" onClick={() => void attempt(call("sessions.kill", { id: p.session.id }))}>
-                Stop
-              </button>
-            }
-          >
-            <button class="btn" onClick={() => void attempt(call("sessions.restart", { id: p.session.id }))}>
-              Restart
-            </button>
-          </Show>
-          <button
-            class="btn"
-            onClick={async () => {
-              const ok = await attempt(call("sessions.archive", { id: p.session.id, archived: true }));
-              if (ok) {
-                closeTab(p.session.id);
-                toast("Archived. Find it under Sessions.");
-              }
-            }}
-          >
-            Archive
-          </button>
-          <button class="btn" onClick={() => setSt("settle", p.session.id)} title="Write a summary to the project wiki and archive">
-            Settle
-          </button>
-        </div>
-      </section>
+      </Group>
 
-      <section>
-        <div class="section-head">
-          <h2>Tests</h2>
-          <button class="icon-btn small" onClick={() => void loadSessionInfo(p.session.id)} title="Reload scripts">
-            ↻
+      <Group
+        id="tests"
+        label="Tests"
+        aside={
+          <button class="icon-btn small" onClick={() => void loadSessionInfo(p.session.id)} title="Reload scripts" aria-label="Reload scripts">
+            <Icon name="refresh" size={13} />
           </button>
-        </div>
-        <Show
-          when={cfg()?.tests.length}
-          fallback={
+        }
+      >
+        <RunList
+          kind="test"
+          items={cfg()?.tests ?? []}
+          projectId={p.session.projectId}
+          run={(n) => void runTest(p.session.id, n)}
+          empty={
             <div class="hint">
               No test scripts found.{" "}
               <button class="linkish" onClick={() => void suggest()}>
@@ -252,53 +239,29 @@ export function Inspector(p: { session: Session }) {
               </button>
             </div>
           }
-        >
-          <div class="chips">
-            <For each={allTests() ? cfg()!.tests : cfg()!.tests.slice(0, CHIPS)}>
-              {(t) => (
-                <button class="chip" onClick={() => void runTest(p.session.id, t.name)} title={`${t.run}${t.dir ? ` (in ${t.dir})` : ""}`}>
-                  ▶ {t.name}
-                </button>
-              )}
-            </For>
-            <Show when={cfg()!.tests.length > CHIPS}>
-              <button class="linkish small" onClick={() => setAllTests(!allTests())}>
-                {allTests() ? "Show fewer" : `${cfg()!.tests.length - CHIPS} more`}
-              </button>
-            </Show>
-          </div>
-        </Show>
+        />
         <div class="runs">
           <For each={runs()}>{(r) => <RunItem run={r} session={p.session} />}</For>
         </div>
-      </section>
+      </Group>
 
       <Services session={p.session} />
 
-      <section>
-        <div class="section-head">
-          <h2>Commands</h2>
-          <span class="muted small">{sources()}</span>
-        </div>
-        <Show when={cfg()?.commands.length} fallback={<div class="hint">No commands found.</div>}>
-          <div class="commands">
-            <For each={cfg()!.commands.slice(0, 30)}>
-              {(c) => (
-                <button class="command" onClick={() => void runCommand(p.session.id, c.name)} title={c.run}>
-                  <span>{c.name}</span>
-                  <span class="muted mono">{c.run}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </Show>
-        <button class="linkish small" onClick={() => void suggest()}>
-          {cfg()?.hasConfig ? "Edit saturn.toml" : "Override in saturn.toml"}
+      <Group id="commands" label="Commands">
+        <RunList
+          kind="command"
+          items={cfg()?.commands ?? []}
+          projectId={p.session.projectId}
+          run={(n) => void runCommand(p.session.id, n)}
+          empty={<div class="hint">No commands found.</div>}
+        />
+        <button class="linkish small edit-config" onClick={() => void suggest()}>
+          {cfg()?.hasConfig ? "Edit saturn.toml…" : "Create saturn.toml…"}
         </button>
         <Show when={cfg()?.errors.length}>
           <For each={cfg()!.errors}>{(e) => <div class="error-text">{e}</div>}</For>
         </Show>
-      </section>
+      </Group>
     </aside>
   );
 }

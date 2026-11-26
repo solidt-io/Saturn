@@ -144,6 +144,9 @@ pub struct Project {
     pub repos: Vec<Repo>,
     pub wiki: Option<String>,
     pub created_at: i64,
+    /// Commands and tests the user hid from the inspector, as `kind:name`.
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

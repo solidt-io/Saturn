@@ -1,13 +1,29 @@
 import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
-import { activeSession, closeTab, currentProject, init, loadSessionInfo, newShell, openSession, setSt, st } from "./state.ts";
+import type { SessionView } from "@saturn/protocol";
+import {
+  activeSession,
+  attempt,
+  call,
+  canSwitch,
+  closeTab,
+  currentProject,
+  init,
+  loadSessionInfo,
+  newShell,
+  openSession,
+  setSt,
+  st,
+  switchView,
+  toggleInspector,
+} from "./state.ts";
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
-import { Sidebar } from "./components/Sidebar.tsx";
+import { Sidebar, sessionMenu, statusDot } from "./components/Sidebar.tsx";
 import { Terminal } from "./components/Terminal.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Palette } from "./components/Palette.tsx";
-import { UsageSummary, UsageView } from "./components/UsageView.tsx";
+import { UsageView } from "./components/UsageView.tsx";
 import { WikiView } from "./components/WikiView.tsx";
 import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
@@ -20,76 +36,128 @@ import { ServicesView } from "./components/ServicesView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { KeysHelp } from "./components/KeysHelp.tsx";
 import { Lightbox } from "./components/Images.tsx";
+import { Icon } from "./ui/Icon.tsx";
+import { MenuHost, showMenu } from "./ui/Menu.tsx";
+import { Segmented } from "./ui/Segmented.tsx";
 
-function Logo() {
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="1.8" aria-hidden="true">
-      <circle cx="12" cy="12" r="5.5" />
-      <ellipse cx="12" cy="12" rx="10.5" ry="3.6" transform="rotate(-20 12 12)" />
-    </svg>
-  );
-}
-
-function Header() {
+function TitleBar() {
   const s = () => activeSession();
+  let input!: HTMLInputElement;
+  const editing = () => !!s() && st.renaming === s()!.id;
+  createEffect(() => {
+    if (editing())
+      requestAnimationFrame(() => {
+        input.focus();
+        input.select();
+      });
+  });
+  const rename = async (v: string) => {
+    const cur = s();
+    setSt("renaming", null);
+    if (cur && v.trim() && v !== cur.title) await attempt(call("sessions.rename", { id: cur.id, title: v.trim() }));
+  };
+  const more = (e: MouseEvent) => {
+    const cur = s();
+    if (!cur) return;
+    showMenu(
+      e.currentTarget as HTMLElement,
+      [...sessionMenu(cur), "sep", { label: st.inspector ? "Hide Inspector" : "Show Inspector", hint: pretty(keyOf("inspector")), run: toggleInspector }],
+      "Session",
+    );
+  };
   return (
-    <header class="topbar">
-      <div class="brand">
-        <Logo />
-        Saturn
-      </div>
-      <div class="crumb mono">
-        <Show when={currentProject()} fallback={<span class="muted">no project</span>}>
-          <span>{currentProject()!.name}</span>
-          <Show when={s()?.branch}>
-            <span class="muted"> / </span>
-            <span class="accent">{s()!.branch}</span>
+    <header class="titlebar">
+      <Show when={s()} fallback={<div class="tb-title muted">{currentProject()?.name ?? "Saturn"}</div>}>
+        <div class="tb-title">
+          <Show
+            when={editing()}
+            fallback={
+              <button class="tb-name" onDblClick={() => setSt("renaming", s()!.id)} title="Double-click to rename">
+                {s()!.title}
+              </button>
+            }
+          >
+            <input
+              ref={input}
+              class="tb-rename"
+              value={s()!.title}
+              aria-label="Session title"
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void rename(e.currentTarget.value);
+                if (e.key === "Escape") {
+                  e.stopPropagation();
+                  setSt("renaming", null);
+                }
+              }}
+              onBlur={(e) => void rename(e.currentTarget.value)}
+            />
           </Show>
+          <span class="tb-sub">
+            {[st.projects.find((p) => p.id === s()!.projectId)?.name, s()!.branch].filter(Boolean).join(" · ")}
+          </span>
+        </div>
+      </Show>
+      <div class="tb-tools">
+        <Show when={canSwitch(s() ?? undefined)}>
+          <Segmented<SessionView>
+            label="Show as"
+            value={s()!.view}
+            onChange={(v) => void switchView(s()!.id, v)}
+            options={[
+              { id: "chat", label: "Chat" },
+              { id: "terminal", label: "Terminal" },
+            ]}
+          />
         </Show>
+        <Show when={s()}>
+          <button class="icon-btn" onClick={more} title="More" aria-label="Session actions">
+            <Icon name="more" />
+          </button>
+        </Show>
+        <button
+          classList={{ "icon-btn": true, on: st.inspector }}
+          onClick={toggleInspector}
+          title={title(st.inspector ? "Hide Inspector" : "Show Inspector", "inspector")}
+          aria-label={st.inspector ? "Hide Inspector" : "Show Inspector"}
+          aria-pressed={st.inspector}
+          disabled={!s()}
+        >
+          <Icon name="inspector" />
+        </button>
       </div>
-      <button class="palette-btn" onClick={() => setSt("palette", true)}>
-        <span>Search sessions, commands, tests</span>
-        <Show when={keyOf("palette")}>
-          <kbd>{pretty(keyOf("palette"))}</kbd>
-        </Show>
-      </button>
-      <button class="usage-link" onClick={() => setSt("view", "usage")} title={title("Usage", "view.usage")}>
-        <UsageSummary />
-      </button>
-      <span classList={{ conn: true, [`conn-${st.conn}`]: true }} title={`saturnd: ${st.conn}`}>
-        {st.hello?.machine ?? "saturnd"}
-      </span>
     </header>
   );
 }
 
-function Tabs() {
+function TabBar() {
   return (
-    <div class="tabs" role="tablist">
-      <For each={st.tabs}>
-        {(id, i) => {
-          const s = () => st.sessions[id];
-          return (
-            <Show when={s()}>
-              <div classList={{ tab: true, on: st.active === id }} role="tab" aria-selected={st.active === id}>
-                <button class="tab-main" onClick={() => openSession(id)} title={`${s()!.title} (Alt+${i() + 1})`}>
-                  <span class={`dot ${s()!.status === "exited" ? "dot-off" : s()!.status === "running" ? "dot-busy" : "dot-ok"}`} aria-hidden="true" />
-                  <span class="tab-kind">{s()!.kind === "agent" ? s()!.agent : s()!.kind}</span>
-                  <span class="tab-title">{s()!.title}</span>
-                </button>
-                <button class="tab-close" onClick={() => closeTab(id)} aria-label={`Close ${s()!.title}`} title="Close tab (keeps running)">
-                  ×
-                </button>
-              </div>
-            </Show>
-          );
-        }}
-      </For>
-      <button class="tab-add" onClick={() => void newShell()} title={title("New shell", "shell.new")}>
-        &gt;_
+    <div class="tabbar" role="tablist" aria-label="Open sessions">
+      <div class="tabs">
+        <For each={st.tabs}>
+          {(id, i) => {
+            const s = () => st.sessions[id];
+            return (
+              <Show when={s()}>
+                <div classList={{ tab: true, on: st.active === id }} role="tab" aria-selected={st.active === id}>
+                  <button class="tab-main" onClick={() => openSession(id)} title={`${s()!.title} (Alt+${i() + 1})`}>
+                    <span class="tab-n">{i() + 1}</span>
+                    <span class={`dot ${statusDot(s()!)}`} aria-hidden="true" />
+                    <span class="tab-title">{s()!.kind === "shell" ? "shell" : s()!.title}</span>
+                  </button>
+                  <button class="tab-close" onClick={() => closeTab(id)} aria-label={`Close ${s()!.title}`} title={title("Close tab (keeps running)", "tab.close")}>
+                    <Icon name="x" size={11} />
+                  </button>
+                </div>
+              </Show>
+            );
+          }}
+        </For>
+      </div>
+      <button class="icon-btn small" onClick={() => void newShell()} title={title("New shell", "shell.new")} aria-label="New shell">
+        <Icon name="terminal" size={14} />
       </button>
-      <button class="tab-add" onClick={() => setSt("composer", true)} title={title("New agent session", "composer")}>
-        +
+      <button class="icon-btn small" onClick={() => setSt("composer", true)} title={title("New agent session", "composer")} aria-label="New agent session">
+        <Icon name="plus" size={14} />
       </button>
     </div>
   );
@@ -114,43 +182,40 @@ export function App() {
 
   return (
     <div class="app">
-      <Header />
-      <Show when={st.error}>
-        <div class="banner error">{st.error}</div>
-      </Show>
-      <Show when={st.conn !== "open" && !st.error}>
-        <div class="banner">{st.conn === "connecting" ? "Connecting to saturnd…" : "Lost connection to saturnd. Retrying…"}</div>
-      </Show>
-      <div class="body">
-        <Sidebar />
-        <main class="center">
-          <Switch>
-            <Match when={st.view === "board"}>
-              <BoardView />
-            </Match>
-            <Match when={st.view === "usage"}>
-              <UsageView />
-            </Match>
-            <Match when={st.view === "wiki"}>
-              <WikiView />
-            </Match>
-            <Match when={st.view === "sessions"}>
-              <SessionsView />
-            </Match>
-            <Match when={st.view === "forge"}>
-              <ForgeView />
-            </Match>
-            <Match when={st.view === "services"}>
-              <ServicesView />
-            </Match>
-            <Match when={st.view === "settings"}>
-              <SettingsView />
-            </Match>
-          </Switch>
-          <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
-            <Show when={st.tabs.length}>
-              <Tabs />
-            </Show>
+      <Sidebar />
+      <div class="main">
+        <Show when={st.error}>
+          <div class="banner error">{st.error}</div>
+        </Show>
+        <Show when={st.conn !== "open" && !st.error}>
+          <div class="banner">{st.conn === "connecting" ? "Connecting to saturnd…" : "Lost connection to saturnd. Retrying…"}</div>
+        </Show>
+        <Switch>
+          <Match when={st.view === "board"}>
+            <BoardView />
+          </Match>
+          <Match when={st.view === "usage"}>
+            <UsageView />
+          </Match>
+          <Match when={st.view === "wiki"}>
+            <WikiView />
+          </Match>
+          <Match when={st.view === "sessions"}>
+            <SessionsView />
+          </Match>
+          <Match when={st.view === "forge"}>
+            <ForgeView />
+          </Match>
+          <Match when={st.view === "services"}>
+            <ServicesView />
+          </Match>
+          <Match when={st.view === "settings"}>
+            <SettingsView />
+          </Match>
+        </Switch>
+        <div classList={{ workspace: true, hidden: st.view !== "terminal" }}>
+          <TitleBar />
+          <div class="ws-body">
             <div class="terms">
               <For each={st.tabs}>
                 {(id) => {
@@ -166,13 +231,16 @@ export function App() {
                 <Welcome />
               </Show>
             </div>
+            <Show when={st.inspector && st.view === "terminal" && activeSession()}>
+              <Inspector session={activeSession()!} />
+            </Show>
           </div>
-          <Show when={st.composer}>
-            <Composer />
+          <Show when={st.tabs.length}>
+            <TabBar />
           </Show>
-        </main>
-        <Show when={st.view === "terminal" && activeSession()}>
-          <Inspector session={activeSession()!} />
+        </div>
+        <Show when={st.composer}>
+          <Composer />
         </Show>
       </div>
       <Show when={st.palette}>
@@ -191,6 +259,7 @@ export function App() {
         <AddProject />
       </Show>
       <Lightbox />
+      <MenuHost />
       <Show when={st.toast}>
         <div class={`toast toast-${st.toast!.kind}`} role="status">
           {st.toast!.text}

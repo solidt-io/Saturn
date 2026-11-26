@@ -14,7 +14,8 @@ create table if not exists projects (
   name text not null,
   repos text not null,
   wiki text,
-  created_at integer not null
+  created_at integer not null,
+  hidden text not null default '[]'
 );
 create table if not exists sessions (
   id text primary key,
@@ -84,6 +85,7 @@ fn to_project(r: &Row) -> rusqlite::Result<Project> {
         repos: serde_json::from_str(&repos).unwrap_or_default(),
         wiki: r.get("wiki")?,
         created_at: r.get("created_at")?,
+        hidden: serde_json::from_str(&r.get::<_, String>("hidden")?).unwrap_or_default(),
     })
 }
 
@@ -162,6 +164,13 @@ impl Store {
                 db.execute_batch(&format!("alter table sessions add column {col} {ty}"))?;
             }
         }
+        let project_cols: Vec<String> = db
+            .prepare("pragma table_info(projects)")?
+            .query_map([], |r| r.get::<_, String>("name"))?
+            .collect::<Result<_, _>>()?;
+        if !project_cols.iter().any(|c| c == "hidden") {
+            db.execute_batch("alter table projects add column hidden text not null default '[]'")?;
+        }
         db.execute_batch(
             "insert into session_fts (id, title, prompt, body) select id, title, coalesce(prompt, ''), '' from sessions where id not in (select id from session_fts)",
         )?;
@@ -192,10 +201,11 @@ impl Store {
 
     pub fn save_project(&self, p: &Project) {
         let repos = serde_json::to_string(&p.repos).unwrap_or_else(|_| "[]".into());
+        let hidden = serde_json::to_string(&p.hidden).unwrap_or_else(|_| "[]".into());
         let _ = self.conn().execute(
-            "insert into projects (id, name, repos, wiki, created_at) values (?, ?, ?, ?, ?)
-             on conflict(id) do update set name = excluded.name, repos = excluded.repos, wiki = excluded.wiki",
-            params![p.id, p.name, repos, p.wiki, p.created_at],
+            "insert into projects (id, name, repos, wiki, created_at, hidden) values (?, ?, ?, ?, ?, ?)
+             on conflict(id) do update set name = excluded.name, repos = excluded.repos, wiki = excluded.wiki, hidden = excluded.hidden",
+            params![p.id, p.name, repos, p.wiki, p.created_at, hidden],
         );
     }
 

@@ -447,6 +447,7 @@ mod tests {
             }],
             wiki: None,
             created_at: 0,
+            hidden: vec![],
         }
     }
 

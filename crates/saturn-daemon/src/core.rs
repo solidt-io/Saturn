@@ -948,6 +948,7 @@ impl Core {
                 repos,
                 wiki: Some(path.into()),
                 created_at: now(),
+                hidden: vec![],
             },
         };
         self.store.save_project(&p);
@@ -1306,6 +1307,7 @@ impl Core {
                     }],
                     wiki: None,
                     created_at: now(),
+                    hidden: vec![],
                 };
                 self.store.save_project(&p);
                 self.emit("project.changed", &p);

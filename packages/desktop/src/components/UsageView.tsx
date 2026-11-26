@@ -108,29 +108,3 @@ export function UsageView() {
     </div>
   );
 }
-
-export function UsageSummary() {
-  // The header has room for one number per plan: its fullest window.
-  const top = createMemo(() =>
-    (st.usage?.plans ?? []).flatMap((p) => {
-      const w = p.windows.reduce<UsageWindow | null>((a, b) => (a && a.used >= b.used ? a : b), null);
-      return w ? [{ label: p.label, w }] : [];
-    }),
-  );
-  return (
-    <span class="usage-summary">
-      <For each={top()}>
-        {(t) => (
-          <span title={`${t.label} ${t.w.label}: ${Math.round(t.w.used)}% used`}>
-            {t.label} <b class={`tone-${level(t.w).tone}`}>{Math.round(t.w.used)}%</b>
-          </span>
-        )}
-      </For>
-      <Show when={st.usage?.machine}>
-        <span>
-          CPU <b>{st.usage!.machine.cpu.toFixed(0)}%</b>
-        </span>
-      </Show>
-    </span>
-  );
-}
