@@ -59,6 +59,9 @@ pub struct Mutable {
     pub url: String,
 }
 
+/// Held while a session row is read, changed and written back.
+static SESSION_LOCK: Mutex<()> = Mutex::new(());
+
 pub struct Core {
     pub store: Store,
     pub pty: Arc<PtyManager>,
@@ -276,6 +279,9 @@ impl Core {
         if self.is_closed() {
             return None;
         }
+        // A shell's exit lands from the pty thread while a request patches the same row; without this one of
+        // them writes back a stale copy (an archived session came back unarchived).
+        let guard = SESSION_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let s = self.store.session(sid)?;
         let mut next = s.clone();
         f(&mut next);
@@ -287,6 +293,7 @@ impl Core {
             return Some(s);
         }
         self.store.save_session(&next);
+        drop(guard);
         if next.title != s.title {
             self.store.index(&next, None);
         }
