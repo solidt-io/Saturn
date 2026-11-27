@@ -15,7 +15,8 @@
     "typecheck": "tsc -p tests && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck",
     "test": "cargo build -p saturn-daemon -p saturn-cli && bun test",
     "e2e": "cargo build -p saturn-daemon && bun --filter @saturn/desktop e2e",
-    "test:all": "cargo test --workspace && bun run test"
+    "test:all": "cargo test --workspace && bun run test",
+    "test:rust": "bun run test:all"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
