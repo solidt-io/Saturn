@@ -144,9 +144,14 @@ function wire(c: SaturnClient, name: string): void {
   c.on("session.changed", (s) =>
     patch(name, (m) => {
       const sessions = { ...m.sessions };
+      // Switching back to an agent that has a thread sends no chat.reset, so its chat loads again when shown.
+      const switched = m.sessions[s.id] && m.sessions[s.id].agent !== s.agent;
       if (s.archived) delete sessions[s.id];
       else sessions[s.id] = s;
-      return { sessions };
+      if (!switched || !m.chats[s.id]) return { sessions };
+      const chats = { ...m.chats };
+      delete chats[s.id];
+      return { sessions, chats };
     }),
   );
   c.on("session.removed", ({ id }) =>
