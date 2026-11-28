@@ -916,6 +916,13 @@ pub struct ImageUpload {
     pub data: String,
 }
 
+/// Any file sent from the client, base64; the agent gets a path to it, not its contents.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileUpload {
+    pub name: String,
+    pub data: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum AttachmentKind {

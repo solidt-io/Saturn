@@ -286,6 +286,8 @@ struct ComposeStart {
     attachments: Vec<Attachment>,
     #[serde(default)]
     images: Vec<ImageUpload>,
+    #[serde(default)]
+    files: Vec<FileUpload>,
     view: Option<SessionView>,
     access: Option<Access>,
 }
@@ -1050,79 +1052,22 @@ impl Core {
             }
             "compose.start" => {
                 let a: ComposeStart = p(params)?;
-                if a.prompt.trim().is_empty() && a.images.is_empty() {
+                if a.prompt.trim().is_empty() && a.images.is_empty() && a.files.is_empty() {
                     anyhow::bail!("write a prompt first");
                 }
-                let def = c
-                    .config()
-                    .agents
-                    .into_iter()
-                    .find(|x| x.name == a.agent)
-                    .ok_or_else(|| anyhow::anyhow!("unknown agent {}", a.agent))?;
-                let project = c.project(&a.project_id)?;
-                let access = a.access.unwrap_or(DEFAULT_ACCESS);
-                let base = StartInput {
-                    repo: a.repo.clone(),
-                    branch: a.branch.clone(),
-                    kind: Some(SessionKind::Agent),
-                    title: if a.prompt.trim().is_empty() {
-                        "image".into()
-                    } else {
-                        title_from(&a.prompt, 60)
-                    },
-                    agent: Some(a.agent.clone()),
-                    model: Some(a.model.clone()),
-                    prompt: Some(a.prompt.trim().to_string()),
-                    access: Some(access),
-                    ..Default::default()
-                };
-                let view = a.view.unwrap_or(if def.chat.is_some() {
-                    SessionView::Chat
-                } else {
-                    SessionView::Terminal
-                });
-                if view == SessionView::Chat {
-                    if def.chat.is_none() {
-                        anyhow::bail!("{} has no chat view yet; start it in a terminal", a.agent);
+                let sid = id();
+                let attachments = match c.attach_files(&sid, &a.attachments, &a.files) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = saturn_tools::snapshots::clear(&c.paths.state, &sid);
+                        return Err(e);
                     }
-                    let stored = c.upload(&a.images)?;
-                    let text = if a.prompt.trim().is_empty() {
-                        String::new()
-                    } else {
-                        Core::full_prompt(&a.prompt, &a.attachments)
-                    };
-                    return ok(c.start_chat(
-                        &project,
-                        base,
-                        saturn_chat::driver::Prompt {
-                            text,
-                            images: stored,
-                        },
-                    )?);
+                };
+                let r = compose_start(c, &a, &sid, &attachments);
+                if r.is_err() {
+                    let _ = saturn_tools::snapshots::clear(&c.paths.state, &sid);
                 }
-                if !a.images.is_empty() {
-                    anyhow::bail!(
-                        "images only go with the chat view; a CLI in a terminal takes its prompt as text"
-                    );
-                }
-                let ref_ = (def.chat == Some(ChatDriver::Claude))
-                    .then(|| uuid::Uuid::new_v4().to_string());
-                let inner = c.agent_argv(
-                    &a.agent,
-                    &a.model,
-                    &a.prompt,
-                    &a.attachments,
-                    ref_.as_deref(),
-                    access,
-                )?;
-                ok(c.start(
-                    &project,
-                    StartInput {
-                        inner: Some(inner),
-                        ref_,
-                        ..base
-                    },
-                )?)
+                r
             }
 
             "editor.open" => {
@@ -1530,4 +1475,73 @@ impl Core {
             _ => anyhow::bail!("unknown method {method}"),
         }
     }
+}
+
+fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachment]) -> R<Value> {
+    let def = c
+        .config()
+        .agents
+        .into_iter()
+        .find(|x| x.name == a.agent)
+        .ok_or_else(|| anyhow::anyhow!("unknown agent {}", a.agent))?;
+    let project = c.project(&a.project_id)?;
+    let access = a.access.unwrap_or(DEFAULT_ACCESS);
+    let base = StartInput {
+        id: Some(sid.to_string()),
+        repo: a.repo.clone(),
+        branch: a.branch.clone(),
+        kind: Some(SessionKind::Agent),
+        title: match (a.prompt.trim().is_empty(), a.files.first()) {
+            (false, _) => title_from(&a.prompt, 60),
+            (true, Some(f)) => title_from(&f.name, 60),
+            (true, None) => "image".into(),
+        },
+        agent: Some(a.agent.clone()),
+        model: Some(a.model.clone()),
+        prompt: Some(a.prompt.trim().to_string()),
+        access: Some(access),
+        ..Default::default()
+    };
+    let view = a.view.unwrap_or(if def.chat.is_some() {
+        SessionView::Chat
+    } else {
+        SessionView::Terminal
+    });
+    if view == SessionView::Chat {
+        if def.chat.is_none() {
+            anyhow::bail!("{} has no chat view yet; start it in a terminal", a.agent);
+        }
+        let stored = c.upload(&a.images)?;
+        let text = Core::full_prompt(&a.prompt, attachments).trim().to_string();
+        return ok(c.start_chat(
+            &project,
+            base,
+            saturn_chat::driver::Prompt {
+                text,
+                images: stored,
+            },
+        )?);
+    }
+    if !a.images.is_empty() {
+        anyhow::bail!(
+            "images only go with the chat view; a CLI in a terminal takes its prompt as text"
+        );
+    }
+    let ref_ = (def.chat == Some(ChatDriver::Claude)).then(|| uuid::Uuid::new_v4().to_string());
+    let inner = c.agent_argv(
+        &a.agent,
+        &a.model,
+        &a.prompt,
+        attachments,
+        ref_.as_deref(),
+        access,
+    )?;
+    ok(c.start(
+        &project,
+        StartInput {
+            inner: Some(inner),
+            ref_,
+            ..base
+        },
+    )?)
 }

@@ -3,7 +3,7 @@ import type { ImageUpload } from "@saturn/protocol";
 import { callOn, toast } from "../state.ts";
 
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
-const TYPES = IMAGE_ACCEPT.split(",");
+export const IMAGE_TYPES = IMAGE_ACCEPT.split(",");
 const MAX_BYTES = 5 * 1024 * 1024;
 /** Agents scale larger images down anyway; sending them smaller saves the upload and the 5 MB limit. */
 const MAX_SIDE = 2000;
@@ -15,7 +15,7 @@ export interface Pending {
   name: string;
 }
 
-function base64(blob: Blob): Promise<string> {
+export function base64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const r = new FileReader();
     r.onload = () => resolve(String(r.result).replace(/^data:[^,]*,/, ""));
@@ -64,7 +64,7 @@ export function usePending() {
           toast(`At most ${MAX_IMAGES} images per message`, "error");
           return;
         }
-        if (!TYPES.includes(f.type)) {
+        if (!IMAGE_TYPES.includes(f.type)) {
           toast(`${f.name || "That file"} is not a PNG, JPEG, GIF or WebP image`, "error");
           continue;
         }

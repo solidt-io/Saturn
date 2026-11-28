@@ -20,11 +20,14 @@ use crate::util::{exists, id, now, title_from};
 pub const VERSION: &str = "0.1.0";
 pub const WIKI_PROJECT: &str = "wiki";
 pub const MAX_IMAGES: usize = 10;
+/// Uploads ride in one websocket message, which saturnd caps at 16 MB.
+pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 pub type R<T> = anyhow::Result<T>;
 
 #[derive(Default, Clone)]
 pub struct StartInput {
+    pub id: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub kind: Option<SessionKind>,
@@ -423,7 +426,7 @@ impl Core {
                 .and_then(|d| d.chat)
         });
         let s = Session {
-            id: id(),
+            id: input.id.unwrap_or_else(id),
             project_id: project.id.clone(),
             repo: loc.repo,
             branch: loc.branch,
@@ -691,6 +694,41 @@ impl Core {
             anyhow::bail!("send at most {MAX_IMAGES} images at a time");
         }
         images.iter().map(|u| self.images.upload(u)).collect()
+    }
+
+    /// Writes the files into the session's tmp folder and points the agent at them, so any agent can open them,
+    /// in the chat view or a terminal.
+    pub fn attach_files(
+        &self,
+        sid: &str,
+        attachments: &[Attachment],
+        files: &[FileUpload],
+    ) -> R<Vec<Attachment>> {
+        if files.len() > MAX_IMAGES {
+            anyhow::bail!("attach at most {MAX_IMAGES} files at a time");
+        }
+        let decoded: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| saturn_base::images::decode_b64(&f.data))
+            .collect();
+        let total: usize = decoded.iter().map(Vec::len).sum();
+        if total > MAX_FILE_BYTES {
+            anyhow::bail!(
+                "the files come to {:.1} MB; the limit is {} MB",
+                total as f64 / 1048576.0,
+                MAX_FILE_BYTES >> 20
+            );
+        }
+        let mut out = attachments.to_vec();
+        for (f, bytes) in files.iter().zip(&decoded) {
+            let path = saturn_tools::snapshots::attach(&self.paths.state, sid, &f.name, bytes)?;
+            out.push(Attachment {
+                kind: AttachmentKind::File,
+                label: f.name.clone(),
+                value: path.to_string_lossy().into_owned(),
+            });
+        }
+        Ok(out)
     }
 
     pub fn full_prompt(prompt: &str, attachments: &[Attachment]) -> String {

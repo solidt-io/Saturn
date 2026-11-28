@@ -2,9 +2,10 @@ import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMou
 import type { JSX } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, SessionView } from "@saturn/protocol";
-import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
+import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineOf, openSession, setSt, st } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
-import { IMAGE_ACCEPT, PendingStrip, imageFiles, usePending } from "./Images.tsx";
+import { IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
+import { FileChips, usePendingFiles } from "./Files.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { prefs } from "../prefs.ts";
 
@@ -65,6 +66,7 @@ const ICONS = {
   chevron: "m6 9 6 6 6-6",
   branch: "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 9a9 9 0 0 1-9 9",
   folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+  attach: "m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48",
   image: "M3 6a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM9 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM21 16l-5.5-5.5L5 20",
   send: "M12 19V5M5 12l7-7 7 7",
   check: "m5 12 5 5 9-10",
@@ -134,6 +136,7 @@ export function Composer() {
   const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
   const [access, setAccess] = createSignal<Access>(DEFAULT_ACCESS);
   const images = usePending();
+  const docs = usePendingFiles();
   let picker!: HTMLInputElement;
   let ta!: HTMLTextAreaElement;
   const [preview, setPreview] = createSignal("");
@@ -146,10 +149,12 @@ export function Composer() {
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
   const close = () => setSt("composer", false);
 
-  const addImages = (files: File[]) => {
-    if (!files.length) return;
-    if (asChat()) void images.add(files);
-    else toast("Images go with the chat view; a CLI in a terminal takes its prompt as text", "error");
+  // The chat view shows images to the agent itself; anything else, or any file for a CLI, goes as a path.
+  const addFiles = (files: File[]) => {
+    const pics = asChat() ? files.filter((f) => IMAGE_TYPES.includes(f.type)) : [];
+    if (pics.length) void images.add(pics);
+    const rest = files.filter((f) => !pics.includes(f));
+    if (rest.length) void docs.add(rest);
   };
 
   const lastFailed = createMemo(() => {
@@ -260,10 +265,11 @@ export function Composer() {
   );
   onCleanup(() => setSt("seed", null));
 
-  const ready = () => !busy() && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0));
+  const ready = () => !busy() && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
   const start = async () => {
     const imgs = asChat() ? images.uploads() : [];
-    if (busy() || (!prompt().trim() && !imgs.length) || !projectId()) return;
+    const fs = docs.uploads();
+    if (busy() || (!prompt().trim() && !imgs.length && !fs.length) || !projectId()) return;
     setBusy(true);
     const s = await attempt(
       call("compose.start", {
@@ -274,6 +280,7 @@ export function Composer() {
         prompt: prompt(),
         attachments: attachments(),
         ...(imgs.length ? { images: imgs } : {}),
+        ...(fs.length ? { files: fs } : {}),
         view: asChat() ? "chat" : "terminal",
         access: agentDef()?.chat ? access() : undefined,
       }),
@@ -288,7 +295,7 @@ export function Composer() {
     openSession(s.id);
   };
 
-  const files = (e: DragEvent) => imageFiles(e.dataTransfer?.files);
+  const files = (e: DragEvent) => [...(e.dataTransfer?.files ?? [])];
 
   return (
     <div class="overlay top" onPointerDown={(e) => e.target === e.currentTarget && close()}>
@@ -314,14 +321,15 @@ export function Composer() {
               const f = files(e);
               if (!f.length) return;
               e.preventDefault();
-              addImages(f);
+              addFiles(f);
             }}
           >
-            <Show when={images.list().length || extra().length || lastFailed()}>
+            <Show when={images.list().length || docs.list().length || extra().length || lastFailed()}>
               <div class="ns-attached">
                 <PendingStrip images={images} />
-                <Show when={extra().length || lastFailed()}>
+                <Show when={docs.list().length || extra().length || lastFailed()}>
                   <div class="chips">
+                    <FileChips files={docs} />
                     <For each={extra()}>
                       {(a) => (
                         <button class="chip on" onClick={() => setExtra(extra().filter((x) => x !== a))} title={`${a.value}\nClick to remove`}>
@@ -356,10 +364,10 @@ export function Composer() {
                 void start();
               }}
               onPaste={(e) => {
-                const f = imageFiles(e.clipboardData?.files);
+                const f = [...(e.clipboardData?.files ?? [])];
                 if (!f.length) return;
                 e.preventDefault();
-                addImages(f);
+                addFiles(f);
               }}
             />
 
@@ -483,23 +491,20 @@ export function Composer() {
               </div>
 
               <div class="ns-tools">
-                <Show when={asChat()}>
-                  <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach images" title="Attach images (or paste or drop them)">
-                    <Icon d={ICONS.image} size={16} />
-                  </button>
-                  <input
-                    ref={picker}
-                    type="file"
-                    accept={IMAGE_ACCEPT}
-                    multiple
-                    hidden
-                    onChange={(e) => {
-                      addImages(imageFiles(e.currentTarget.files));
-                      e.currentTarget.value = "";
-                      ta.focus();
-                    }}
-                  />
-                </Show>
+                <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach files" title="Attach files (or paste or drop them)">
+                  <Icon d={ICONS.attach} size={16} />
+                </button>
+                <input
+                  ref={picker}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    addFiles([...(e.currentTarget.files ?? [])]);
+                    e.currentTarget.value = "";
+                    ta.focus();
+                  }}
+                />
                 <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start session" title="Start (Enter)">
                   <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
                     <span class="ns-spin" aria-hidden="true" />

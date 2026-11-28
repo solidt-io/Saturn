@@ -128,6 +128,20 @@ describe("saturnd", () => {
     expect(scrollback).toContain(`agent: fix "it"; now`);
   });
 
+  it("puts attached files in the session's tmp folder and gives the agent their paths", async () => {
+    const data = Buffer.from("hello file").toString("base64");
+    const s = await client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "", files: [{ name: "notes.txt", data }] });
+    expect(s.title).toBe("notes.txt");
+    await new Promise((r) => setTimeout(r, 400));
+    const { scrollback } = await client.call("pty.attach", { id: s.id, cols: 400, rows: 24 });
+    const path = scrollback.match(/- file: (\S+)/)?.[1] ?? "";
+    expect(path).toEndWith(`tmp/${s.id}/files/notes.txt`);
+    expect(readFileSync(path, "utf8")).toBe("hello file");
+    await client.call("sessions.kill", { id: s.id });
+    const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
+    await expect(client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+  });
+
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
     let chat: ChatState | null = null;
     let deltas = "";

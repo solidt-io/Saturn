@@ -132,6 +132,46 @@ pub fn remove(state: &Path, sid: &str, name: &str) -> anyhow::Result<()> {
     }
 }
 
+/// A file the user attached to a session's first prompt, under `<state>/tmp/<session>/files`; a name already taken
+/// gets a number, so two files called the same both reach the agent.
+pub fn attach(state: &Path, sid: &str, name: &str, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    let dir = tmp_dir(state, sid)?.join("files");
+    let base = Path::new(name)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let clean: String = base
+        .trim_start_matches('.')
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    let clean = if clean.trim().is_empty() {
+        "file".to_string()
+    } else {
+        clean
+    };
+    let (stem, ext) = match clean.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+        _ => (clean.clone(), String::new()),
+    };
+    std::fs::create_dir_all(&dir)?;
+    let mut path = dir.join(&clean);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem}-{n}{ext}"));
+        n += 1;
+    }
+    std::fs::write(&path, bytes)?;
+    Ok(path)
+}
+
 /// Deletes a session's tmp folder with everything in it.
 pub fn clear(state: &Path, sid: &str) -> anyhow::Result<()> {
     match std::fs::remove_dir_all(tmp_dir(state, sid)?) {
@@ -156,6 +196,27 @@ pub fn sweep(state: &Path, keep: impl Fn(&str) -> bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attaches_files_without_clobbering() {
+        let t = tempfile::tempdir().unwrap();
+        let a = attach(t.path(), "s1", "notes.txt", b"a").unwrap();
+        let b = attach(t.path(), "s1", "../notes.txt", b"b").unwrap();
+        assert!(a.ends_with("tmp/s1/files/notes.txt"));
+        assert!(b.ends_with("tmp/s1/files/notes-2.txt"));
+        assert_eq!(std::fs::read(&b).unwrap(), b"b");
+        assert!(
+            attach(t.path(), "s1", ".env", b"x")
+                .unwrap()
+                .ends_with("files/env")
+        );
+        assert!(
+            attach(t.path(), "s1", "a/b:c?.md", b"x")
+                .unwrap()
+                .ends_with("files/b_c_.md")
+        );
+        assert!(attach(t.path(), "..", "x", b"x").is_err());
+    }
 
     #[test]
     fn writes_appends_lists_and_clears() {

@@ -516,6 +516,12 @@ export interface ImageUpload {
   data: string;
 }
 
+/** Any file sent from the client, base64; the agent gets a path to it in the session's tmp folder. */
+export interface FileUpload {
+  name: string;
+  data: string;
+}
+
 export interface Attachment {
   kind: "file" | "test" | "text";
   label: string;
@@ -633,6 +639,7 @@ export interface Methods {
       attachments?: Attachment[];
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
       images?: ImageUpload[];
+      files?: FileUpload[];
       view?: SessionView;
       access?: Access;
     };
