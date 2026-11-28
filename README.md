@@ -145,6 +145,8 @@ A script counts as a test when its name is `test`, `tests`, `e2e` or `spec`, sta
 
 Setup for new worktrees is detected the same way: the right install command for each lockfile (`pnpm install --frozen-lockfile`, `npm ci`, `composer install`, `uv sync` and so on) and `cp -n .env.example .env`.
 
+saturnd takes its environment from your login shell, read the way a terminal reads it (rc files included), when it starts, and adds the usual per-user tool dirs such as `~/.bun/bin`, `~/.cargo/bin` and `/opt/homebrew/bin` that exist. That way setup, terminals and chats find the same tools as your terminal, even when saturnd was started by a launcher or systemd. A failed setup step shows the last lines of its output in the chat.
+
 Tests run with `CI=1`. When a script is a single vitest, Playwright, pytest or phpunit call, Saturn adds a JUnit reporter for that run and reads exact `file:line` locations from it. For anything else (`a && b`, custom runners) it reads the summary line and `file:line` locations from the output. Only files inside the repo are linked, and anything in `node_modules` is skipped. Inside a session, `saturn test e2e/test` runs the same test from the terminal.
 
 ### saturn.toml (optional)

@@ -933,21 +933,16 @@ impl Core {
         cmd.args(["-lc", &steps.join(" && ")])
             .current_dir(&s.cwd)
             .envs(self.session_env(s, &BTreeMap::new()))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        match cmd.status().await {
+            .stdin(std::process::Stdio::null());
+        match cmd.output().await {
             Err(e) => self
                 .chat
                 .notice(s, &format!("Setup failed: {e}"), Tone::Error),
-            Ok(st) if !st.success() => {
-                let code = st
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "null".into());
-                self.chat
-                    .notice(s, &format!("Setup failed with code {code}"), Tone::Error)
-            }
+            Ok(out) if !out.status.success() => self.chat.notice(
+                s,
+                &setup_failure(out.status.code(), &out.stdout, &out.stderr),
+                Tone::Error,
+            ),
             Ok(_) => {}
         }
     }
@@ -1517,5 +1512,57 @@ impl Core {
 
     pub fn exists_path(p: &str) -> bool {
         Path::new(p).exists()
+    }
+}
+
+const SETUP_LINES: usize = 5;
+
+/// The shell's own "not found" and the tool's error both end up in the last lines, whatever the shell or OS;
+/// stdout stands in when a tool writes its errors there.
+fn setup_failure(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> String {
+    let head = match code {
+        Some(c) => format!("Setup failed with code {c}"),
+        None => "Setup was stopped by a signal".to_string(),
+    };
+    let err = String::from_utf8_lossy(stderr);
+    let out = String::from_utf8_lossy(stdout);
+    let text = if err.trim().is_empty() { out } else { err };
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim_end)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let last = &lines[lines.len().saturating_sub(SETUP_LINES)..];
+    if last.is_empty() {
+        head
+    } else {
+        format!("{head}:\n{}", last.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::setup_failure;
+
+    #[test]
+    fn setup_failure_shows_the_last_lines_of_stderr() {
+        let err = b"one\n\ntwo\nthree\nfour\nfive\nzsh:1: command not found: bun\n";
+        assert_eq!(
+            setup_failure(Some(127), b"progress", err),
+            "Setup failed with code 127:\ntwo\nthree\nfour\nfive\nzsh:1: command not found: bun"
+        );
+    }
+
+    #[test]
+    fn setup_failure_falls_back_to_stdout_then_to_the_code() {
+        assert_eq!(
+            setup_failure(Some(1), b"lockfile is out of date\n", b"  \n"),
+            "Setup failed with code 1:\nlockfile is out of date"
+        );
+        assert_eq!(setup_failure(Some(1), b"", b""), "Setup failed with code 1");
+        assert_eq!(
+            setup_failure(None, b"", b""),
+            "Setup was stopped by a signal"
+        );
     }
 }

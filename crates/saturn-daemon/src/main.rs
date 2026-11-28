@@ -1,6 +1,7 @@
-use saturn_base::config::load_config;
-use saturn_base::paths::{ensure_dirs, paths};
+use saturn_base::config::{Config, load_config};
+use saturn_base::paths::{Paths, ensure_dirs, paths};
 use saturn_daemon::server::start_daemon;
+use saturn_daemon::shell_env;
 
 fn flag(name: &str) -> Option<String> {
     let args: Vec<String> = std::env::args().collect();
@@ -9,8 +10,12 @@ fn flag(name: &str) -> Option<String> {
         .and_then(|i| args.get(i + 1).cloned())
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    if std::env::args().any(|a| a == shell_env::PRINT_FLAG) {
+        shell_env::print_env();
+        return;
+    }
+    shell_env::default_shell();
     let p = paths();
     if let Err(e) = ensure_dirs(&p) {
         eprintln!("saturnd: {e}");
@@ -23,6 +28,12 @@ async fn main() {
             std::process::exit(1);
         }
     };
+    shell_env::adopt(&cfg.shell);
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    rt.block_on(run(p, cfg));
+}
+
+async fn run(p: Paths, cfg: Config) {
     let host = flag("--host").unwrap_or(cfg.host.clone());
     let port: u16 = match flag("--port").map(|s| s.parse()) {
         Some(Ok(n)) => n,
