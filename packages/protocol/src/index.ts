@@ -598,6 +598,8 @@ export interface Methods {
   "sessions.restart": { params: { id: string }; result: Session };
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
   "chat.get": { params: { id: string }; result: ChatState };
+  /** The chats that are working or waiting on an approval; the rest are idle. */
+  "chat.statuses": { params: Record<string, never>; result: Events["chat.status"][] };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
   "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };

@@ -97,6 +97,29 @@ icon = "🛰️"
 
 The board, forge, wiki and keys stay on your own daemon.
 
+### On the phone
+
+`packages/mobile` is a phone app, built with Expo and React Native, for the chats on your machines. It lists the sessions with what each is doing, follows a chat live, answers approvals, sends messages (a message waits while the agent works, as on the desktop), stops the agent and starts a new chat in a project. Terminal sessions show in the list but open on the desktop, since the phone has no terminal; a Claude or Codex CLI can be opened as a chat from there.
+
+The phone talks to saturnd directly, so saturnd has to listen where the phone can reach it, for example on its Tailscale address:
+
+```toml
+[daemon]
+host = "100.x.y.z"   # or "0.0.0.0" on a tailnet
+```
+
+Then run `saturn pair` on that machine. It prints a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Use `--url ws://thor.tail.ts.net:7317` when the address the phone should use is not the one in config.toml. The app keeps the token in the phone's secure storage; **Machines** lists the paired machines and forgets one.
+
+```sh
+nix develop .#mobile             # the Android SDK, NDK and JDK the build needs
+cd packages/mobile
+bunx expo prebuild --platform android
+cd android && ./gradlew assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+bun run start                    # Metro for the development build, from packages/mobile
+```
+
+Outside Nix, `bun run android` in `packages/mobile` builds and installs it with your own Android SDK. iOS needs a Mac: `bun run ios`.
+
 ### Sync
 
 Each machine keeps its own settings, so a machine you sit at now and then does not get in the way of the one you use every day. **Sync** in Environments copies them from this machine to the ones you pick: the app's settings (`[app]`: appearance, Thread, machine icons), shortcuts (`keys.toml`), and plugins and themes (the plugins folder and `[plugins]`). **Sync now** copies once; **Keep in sync** sends each change made here a moment later, and catches up a machine that was offline when it is back. Only changes are sent, so a machine that starts with older settings does not overwrite the others, and a machine that already has the same writes nothing, which keeps two machines that sync to each other from echoing. Plugin files are added or replaced, never deleted, and the sync settings themselves (`sync_*`) stay on each machine. Saturn on the other machine needs the same version or newer.
@@ -492,6 +515,8 @@ GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun t
 ## Not built yet
 
 Per-session token counts. They are drawn in the design canvas.
+
+Push notifications for the phone app. Until then it shows what waits on you when it is open.
 
 ## License
 

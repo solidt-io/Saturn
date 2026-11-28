@@ -732,6 +732,7 @@ impl Core {
                 let a: Id = p(params)?;
                 ok(c.chat.state(&c.session(&a.id)?))
             }
+            "chat.statuses" => ok(c.chat.statuses()),
             "chat.send" => {
                 let a: ChatSend = p(params)?;
                 if a.text.trim().is_empty() && a.images.is_empty() {

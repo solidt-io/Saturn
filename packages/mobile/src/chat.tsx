@@ -1,0 +1,191 @@
+import { useState } from "react";
+import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { router } from "expo-router";
+import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
+import { Markdown } from "./Markdown.tsx";
+import { call, useStore } from "./store.ts";
+import { toneColor, toneLabel, toneOf } from "./status.ts";
+import { mono, useColors } from "./theme.ts";
+
+type Tool = Extract<ChatItem, { kind: "tool" }>;
+type User = Extract<ChatItem, { kind: "user" }>;
+
+export function UserBubble({ item }: { item: User }) {
+  const c = useColors();
+  const n = item.images?.length ?? 0;
+  return (
+    <View style={[s.user, { backgroundColor: c.userBubble }]}>
+      {n > 0 && <Text style={{ color: c.onAcc, opacity: 0.8, fontSize: 13 }}>{n === 1 ? "1 image" : `${n} images`}</Text>}
+      {!!item.text && (
+        <Text selectable style={{ color: c.onAcc, fontSize: 16, lineHeight: 22 }}>
+          {item.text}
+        </Text>
+      )}
+    </View>
+  );
+}
+
+export function Assistant({ text }: { text: string }) {
+  return (
+    <View style={s.assistant}>
+      <Markdown text={text} />
+    </View>
+  );
+}
+
+function Fold(p: { head: React.ReactNode; open: boolean; onToggle: () => void; children: React.ReactNode; label: string }) {
+  return (
+    <View style={s.fold}>
+      <Pressable onPress={p.onToggle} accessibilityRole="button" accessibilityState={{ expanded: p.open }} accessibilityLabel={p.label} hitSlop={6}>
+        {p.head}
+      </Pressable>
+      {p.open && p.children}
+    </View>
+  );
+}
+
+const PRE_LINES = 80;
+
+/** Long output is cut to its first lines; the whole of it is on the desktop. */
+function Pre({ text }: { text: string }) {
+  const c = useColors();
+  const lines = text.split("\n");
+  const shown = lines.length > PRE_LINES ? lines.slice(0, PRE_LINES).join("\n") + `\n… ${lines.length - PRE_LINES} more lines` : text;
+  return (
+    <ScrollView horizontal style={[s.pre, { backgroundColor: c.code, borderColor: c.sep }]} contentContainerStyle={{ padding: 8 }}>
+      <Text selectable style={{ fontFamily: mono, fontSize: 12, lineHeight: 17, color: c.sec }}>
+        {shown.length > 12000 ? shown.slice(0, 12000) + "\n…" : shown}
+      </Text>
+    </ScrollView>
+  );
+}
+
+export function ToolRow({ item, expanded }: { item: Tool; expanded: boolean }) {
+  const c = useColors();
+  const [open, setOpen] = useState(expanded);
+  const icon = item.status === "running" ? "…" : item.status === "error" ? "✗" : "✓";
+  const color = item.status === "error" ? c.red : item.status === "running" ? c.acc : c.ter;
+  return (
+    <Fold
+      open={open}
+      onToggle={() => setOpen(!open)}
+      label={`${item.name} ${item.summary}`}
+      head={
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+          <Text style={{ color, width: 14, textAlign: "center" }}>{icon}</Text>
+          <Text style={{ color: c.sec, fontSize: 14, fontWeight: "600" }}>{item.name}</Text>
+          <Text numberOfLines={1} style={{ color: c.ter, fontSize: 13, fontFamily: mono, flex: 1 }}>
+            {item.summary}
+          </Text>
+        </View>
+      }
+    >
+      {!!item.detail && item.detail !== item.summary && <Pre text={item.detail} />}
+      {!!item.output && <Pre text={item.output} />}
+    </Fold>
+  );
+}
+
+export function Reasoning({ text, live, expanded }: { text: string; live: boolean; expanded: boolean }) {
+  const c = useColors();
+  const [open, setOpen] = useState(expanded);
+  return (
+    <Fold
+      open={open}
+      onToggle={() => setOpen(!open)}
+      label={live ? "Thinking" : "Thought"}
+      head={
+        <Text style={{ color: c.ter, fontSize: 14 }}>
+          {live ? "Thinking…" : "Thought"} {open ? "▾" : "▸"}
+        </Text>
+      }
+    >
+      <Text selectable style={{ color: c.sec, fontSize: 14, lineHeight: 20 }}>
+        {text}
+      </Text>
+    </Fold>
+  );
+}
+
+export function Notice({ text, tone }: { text: string; tone: "info" | "error" }) {
+  const c = useColors();
+  return <Text style={{ color: tone === "error" ? c.red : c.sec, fontSize: 14, paddingHorizontal: 16 }}>{text}</Text>;
+}
+
+export function Approval({ machine, id, a }: { machine: string; id: string; a: ChatApproval }) {
+  const c = useColors();
+  const [open, setOpen] = useState(false);
+  const [sent, setSent] = useState(false);
+  const decide = (decision: ApprovalDecision) => {
+    setSent(true);
+    call(machine, "chat.approve", { id, approval: a.id, decision }).catch(() => setSent(false));
+  };
+  return (
+    <View style={[s.approval, { backgroundColor: c.card, borderColor: c.orange }]} accessibilityRole="alert">
+      <Text style={{ color: c.text, fontSize: 16, fontWeight: "600" }}>{a.title}</Text>
+      {!!a.detail && (
+        <Pressable onPress={() => setOpen(!open)} hitSlop={6}>
+          <Text style={{ color: c.acc, fontSize: 14 }}>{open ? "Hide details" : "Show details"}</Text>
+        </Pressable>
+      )}
+      {open && <Pre text={a.detail} />}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        {(
+          [
+            ["allow", "Allow"],
+            ["always", "Always"],
+            ["deny", "Deny"],
+          ] as const
+        ).map(([d, label]) => (
+          <Pressable
+            key={d}
+            disabled={sent}
+            onPress={() => decide(d)}
+            accessibilityRole="button"
+            style={({ pressed }) => [s.approve, { backgroundColor: d === "allow" ? c.acc : c.fill, opacity: sent ? 0.5 : pressed ? 0.75 : 1 }]}
+          >
+            <Text style={{ color: d === "allow" ? c.onAcc : d === "deny" ? c.red : c.text, fontSize: 15, fontWeight: "600" }}>{label}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+/** A task the agent delegated: it works in a session of its own, which this opens. */
+export function TaskRow({ machine, id }: { machine: string; id: string }) {
+  const c = useColors();
+  const session = useStore((st) => st.machines[machine]?.sessions[id]);
+  const live = useStore((st) => st.machines[machine]?.live[id]);
+  if (!session) return <Text style={{ color: c.ter, fontSize: 13, paddingHorizontal: 16 }}>Task {id} was archived</Text>;
+  const t = toneOf(session, live);
+  return (
+    <Pressable
+      onPress={() => router.push({ pathname: "/session/[machine]/[id]", params: { machine, id } })}
+      style={({ pressed }) => [s.task, { backgroundColor: pressed ? c.fill : c.card, borderColor: c.sep }]}
+      accessibilityRole="button"
+      accessibilityLabel={`Task: ${session.title}, ${toneLabel[t]}`}
+    >
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: toneColor(t, c) }} />
+      <View style={{ flex: 1 }}>
+        <Text numberOfLines={1} style={{ color: c.text, fontSize: 15, fontWeight: "500" }}>
+          {session.title}
+        </Text>
+        <Text numberOfLines={1} style={{ color: c.sec, fontSize: 13 }}>
+          {[session.agent, toneLabel[t]].filter(Boolean).join(" · ")}
+        </Text>
+      </View>
+      <Text style={{ color: c.ter, fontSize: 18 }}>›</Text>
+    </Pressable>
+  );
+}
+
+const s = StyleSheet.create({
+  user: { alignSelf: "flex-end", maxWidth: "85%", borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, marginHorizontal: 12, gap: 4 },
+  assistant: { paddingHorizontal: 16 },
+  fold: { paddingHorizontal: 16, gap: 6 },
+  pre: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, flexGrow: 0 },
+  approval: { marginHorizontal: 12, borderRadius: 14, borderWidth: 1, padding: 14, gap: 10 },
+  approve: { flex: 1, borderRadius: 10, paddingVertical: 10, alignItems: "center" },
+  task: { marginHorizontal: 12, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, flexDirection: "row", alignItems: "center", gap: 10 },
+});

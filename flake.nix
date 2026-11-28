@@ -17,6 +17,36 @@
         glib-compile-schemas $dir
       '';
       webkitLibs = pkgs: with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib cairo pango gdk-pixbuf atk ];
+      # The versions React Native's gradle/libs.versions.toml asks for; bump them with react-native.
+      android = system:
+        let
+          pkgs = import nixpkgs {
+            inherit system;
+            config = {
+              allowUnfree = true;
+              android_sdk.accept_license = true;
+            };
+          };
+          buildTools = "37.0.0";
+          sdk = (pkgs.androidenv.composeAndroidPackages {
+            platformVersions = [ "37.0" ];
+            buildToolsVersions = [ buildTools "36.0.0" ];
+            ndkVersions = [ "27.1.12297006" ];
+            cmakeVersions = [ "3.22.1" ];
+            includeNDK = true;
+            includeEmulator = false;
+            includeSources = false;
+            includeSystemImages = false;
+          }).androidsdk;
+          home = "${sdk}/libexec/android-sdk";
+        in pkgs.mkShell {
+          packages = [ pkgs.bun pkgs.nodejs pkgs.jdk21 pkgs.git sdk ];
+          ANDROID_HOME = home;
+          ANDROID_SDK_ROOT = home;
+          JAVA_HOME = pkgs.jdk21.home;
+          # The aapt2 that the Android Gradle plugin fetches from Maven is linked for other Linuxes and won't run on NixOS.
+          GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${home}/build-tools/${buildTools}/aapt2";
+        };
     in {
       # saturnd, the saturn CLI and the desktop host. scripts/install.sh links this, so it outlives a garbage collection.
       packages = linux (pkgs: rec {
@@ -42,6 +72,8 @@
       });
 
       devShells = each (pkgs: {
+        # nix develop .#mobile: builds the Android app in packages/mobile.
+        mobile = android pkgs.stdenv.hostPlatform.system;
         default = pkgs.mkShell {
           packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ]
             ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.wf-recorder ];

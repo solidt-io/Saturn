@@ -276,6 +276,15 @@ pub struct ChatState {
     pub ready: bool,
 }
 
+/// A chat that is working or waiting on an approval, as the chat.status event sends it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatStatus {
+    pub session_id: String,
+    pub busy: bool,
+    pub approvals: Vec<ChatApproval>,
+}
+
 /// The delegate tool answers with this phrase; the chat finds the task's card by it, also in history loaded from the agent.
 pub const TASK_STARTED: &str = r"Started task ([\w-]+)";
 

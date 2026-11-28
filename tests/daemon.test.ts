@@ -153,8 +153,11 @@ describe("saturnd", () => {
     const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
     const second = idle(() => sid);
     await client.call("chat.send", { id: s.id, text: "use a tool" });
-    await client.call("chat.approve", { id: s.id, approval: await asked, decision: "allow" });
+    const approval = await asked;
+    expect((await client.call("chat.statuses", {})).find((x) => x.sessionId === sid)).toMatchObject({ busy: true, approvals: [{ id: approval }] });
+    await client.call("chat.approve", { id: s.id, approval, decision: "allow" });
     await second;
+    expect((await client.call("chat.statuses", {})).some((x) => x.sessionId === sid)).toBe(false);
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: "ran it" });
 
