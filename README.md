@@ -75,7 +75,7 @@ systemctl --user enable --now saturnd
 loginctl enable-linger $USER     # keep it running after you log out
 ```
 
-To use it from another machine, keep the daemon on localhost and tunnel to it. The connection is plain `ws://`, protected only by the token.
+To use it from another machine, keep the daemon on localhost and connect through an SSH tunnel. The tunnel encrypts the WebSocket connection. Treat the token like an SSH credential because it grants shell access as the user running saturnd.
 
 ```sh
 ssh -N -L 7318:127.0.0.1:7317 server &
@@ -84,7 +84,7 @@ SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn-desktop
 SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 ```
 
-On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
+On Tailscale, use the server's Tailscale name or IP as the SSH destination. Keep the daemon port off the public internet.
 
 To see several machines at once, keep the desktop on your own daemon and add the others under **Settings › Environments**: a name, the address and the token `saturn token` prints there. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. The list shows which are connected and which Saturn version each runs, with a warning when it differs from this one; click the machine in the sidebar footer for a quick look and to pick another icon. Adding one saves its token to `<config>/machines/<name>.token` (mode 0600) and writes the same table you could write by hand:
 
