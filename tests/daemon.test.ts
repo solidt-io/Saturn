@@ -139,7 +139,11 @@ describe("saturnd", () => {
     expect(readFileSync(path, "utf8")).toBe("hello file");
     await client.call("sessions.kill", { id: s.id });
     const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
-    await expect(client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+    // On a connection of its own: Bun's WebSocket client sometimes drops the connection after sending a message this big.
+    const upload = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(home), false);
+    await upload.connect();
+    await expect(upload.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+    upload.close();
   });
 
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
