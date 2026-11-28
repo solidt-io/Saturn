@@ -450,6 +450,7 @@ impl Core {
             view,
             driver,
             ref_: input.ref_,
+            refs: BTreeMap::new(),
             access: input.access.unwrap_or(DEFAULT_ACCESS),
             parent_id: input.parent_id,
             model_label: None,
@@ -575,6 +576,77 @@ impl Core {
             }
         });
         Ok(s)
+    }
+
+    /// Moves a chat session to another agent. Each agent keeps its own thread in `refs`; the first
+    /// switch to an agent without one gets the conversation so far as its first message, so the
+    /// work continues with the context intact.
+    pub async fn switch_chat(&self, sid: &str, agent: &str, model: Option<String>) -> R<Session> {
+        let s = self.session(sid)?;
+        if s.view != SessionView::Chat || s.driver.is_none() {
+            anyhow::bail!("this session has no chat to switch");
+        }
+        if s.archived {
+            anyhow::bail!("that session is archived");
+        }
+        if self.chat.busy(sid) {
+            anyhow::bail!("wait for the agent to finish before switching");
+        }
+        let def = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|d| d.name == agent)
+            .ok_or_else(|| anyhow::anyhow!("no agent called {agent}"))?;
+        let driver = def
+            .chat
+            .ok_or_else(|| anyhow::anyhow!("{agent} has no chat view"))?;
+        let same = s.agent.as_deref() == Some(agent);
+        if same && model == s.model {
+            return Ok(s);
+        }
+        let old = s
+            .agent
+            .clone()
+            .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+            .unwrap_or_else(|| "the previous agent".into());
+        let transcript = if same {
+            String::new()
+        } else {
+            self.chat.text(&s)
+        };
+        self.chat.stop(sid).await;
+        self.chat.forget(sid);
+        let mut refs = s.refs.clone();
+        if !same
+            && let Some(r) = &s.ref_
+        {
+            refs.insert(old.clone(), r.clone());
+        }
+        let ref_ = if same {
+            s.ref_.clone()
+        } else {
+            refs.remove(agent)
+        };
+        self.patch(sid, |x| {
+            x.agent = Some(agent.to_string());
+            x.model = model.filter(|m| !m.is_empty());
+            x.driver = Some(driver);
+            x.model_label = None;
+            x.ref_ = ref_;
+            x.refs = refs;
+        })
+        .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
+        if !same && self.session(sid)?.ref_.is_none() && !transcript.is_empty() {
+            let cur = self.session(sid)?;
+            let prompt = format!(
+                "Continue the conversation below. It began with {old}, another agent, and its transcript follows for context. Do not repeat or redo anything; answer with a one-line acknowledgement that you are up to date, and wait for the next message.\n\n--- transcript with {old} ---\n\n{transcript}\n\n--- end of transcript ---"
+            );
+            if let Err(e) = self.send_chat(&cur, prompt.into()) {
+                self.chat.notice(&cur, &e.to_string(), Tone::Error);
+            }
+        }
+        self.session(sid)
     }
 
     pub fn task(&self, s: &Session) -> Task {

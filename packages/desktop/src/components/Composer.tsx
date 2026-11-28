@@ -74,7 +74,7 @@ const ICONS = {
 };
 
 /** A button with a menu below it that closes on outside clicks and on Escape without closing the composer. */
-function Popover(p: { class?: string; label: string; title?: string; face: JSX.Element; children: (close: () => void) => JSX.Element; onOpen?: () => void }) {
+export function Popover(p: { class?: string; label: string; title?: string; face: JSX.Element; children: (close: () => void) => JSX.Element; onOpen?: () => void }) {
   const [open, setOpen] = createSignal(false);
   const [up, setUp] = createSignal(false);
   let root!: HTMLDivElement;

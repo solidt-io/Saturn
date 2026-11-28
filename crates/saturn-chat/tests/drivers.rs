@@ -103,6 +103,7 @@ fn session(id: &str, driver: ChatDriver, cwd: &Path, model: Option<&str>) -> Ses
         access: Access::Ask,
         parent_id: None,
         model_label: None,
+        refs: BTreeMap::new(),
     }
 }
 

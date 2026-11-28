@@ -213,6 +213,13 @@ struct ChatSend {
 }
 
 #[derive(Deserialize)]
+struct ChatSwitch {
+    id: String,
+    agent: String,
+    model: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct Approve {
     id: String,
     approval: String,
@@ -756,6 +763,10 @@ impl Core {
             "images.get" => {
                 let a: Id = p(params)?;
                 ok(c.images.read(&a.id)?)
+            }
+            "chat.switch" => {
+                let a: ChatSwitch = p(params)?;
+                ok(c.switch_chat(&a.id, &a.agent, a.model).await?)
             }
             "chat.approve" => {
                 let a: Approve = p(params)?;

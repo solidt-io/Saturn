@@ -54,6 +54,8 @@ export interface Session {
   driver: ChatDriver | null;
   /** The agent's own session or thread id, used to resume it in either view. */
   ref: string | null;
+  /** Threads other agents have had on this session, by agent name; the active one is in `ref`. */
+  refs: Record<string, string>;
   access: Access;
   /** Set when another session's agent started this one as a task; it is shown as a card in that chat instead of a tab. */
   parentId: string | null;
@@ -605,6 +607,7 @@ export interface Methods {
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
   "chat.get": { params: { id: string }; result: ChatState };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
+  "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };

@@ -91,6 +91,7 @@ const COLUMNS: &[(&str, &str)] = &[
     ("access", "text not null default 'ask'"),
     ("parent_id", "text"),
     ("model_label", "text"),
+    ("refs", "text not null default '{}'"),
 ];
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
@@ -120,6 +121,7 @@ fn to_session(r: &Row) -> rusqlite::Result<Session> {
     let view: Option<String> = r.get("view")?;
     let driver: Option<String> = r.get("driver")?;
     let access: Option<String> = r.get("access")?;
+    let refs: String = r.get("refs")?;
     Ok(Session {
         id: r.get("id")?,
         project_id: r.get("project_id")?,
@@ -148,6 +150,7 @@ fn to_session(r: &Row) -> rusqlite::Result<Session> {
         },
         driver: driver.as_deref().and_then(ChatDriver::parse),
         ref_: r.get("ref")?,
+        refs: serde_json::from_str(&refs).unwrap_or_default(),
         access: Access::parse(access.as_deref().unwrap_or("ask")),
         parent_id: r.get("parent_id")?,
     })
@@ -274,14 +277,15 @@ impl Store {
         let command = serde_json::to_string(&x.command).unwrap_or_else(|_| "[]".into());
         let r = self.conn().execute(
             "insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label, refs)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
                status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
                last_activity = excluded.last_activity, command = excluded.command,
                settled_at = excluded.settled_at, summary_path = excluded.summary_path,
                view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
-               kind = excluded.kind, agent = excluded.agent, model_label = excluded.model_label",
+               kind = excluded.kind, agent = excluded.agent, model_label = excluded.model_label, model = excluded.model,
+               refs = excluded.refs",
             params![
                 x.id,
                 x.project_id,
@@ -308,6 +312,7 @@ impl Store {
                 x.access.as_str(),
                 x.parent_id,
                 x.model_label,
+                serde_json::to_string(&x.refs).unwrap_or_else(|_| "{}".into()),
             ],
         );
         if let Err(e) = r {
@@ -543,6 +548,7 @@ mod tests {
             view: SessionView::Terminal,
             driver: Some(ChatDriver::Claude),
             ref_: None,
+            refs: Default::default(),
             access: Access::Ask,
             parent_id: None,
         }

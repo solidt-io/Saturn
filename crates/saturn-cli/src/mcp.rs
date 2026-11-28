@@ -2,7 +2,7 @@ use std::future::Future;
 
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
-use saturn_base::protocol::{AgentDef, BoardStatus, BoardTask, Guide, Task, TaskStatus, WikiFile};
+use saturn_base::protocol::{AgentDef, BoardStatus, BoardTask, Guide, PlanUsage, Session, Task, TaskStatus, Usage, UsageWindow, WikiFile};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -76,6 +76,45 @@ pub fn task_text(t: &Task) -> String {
             None => head,
         },
     }
+}
+
+pub fn usage_text(plans: &[PlanUsage]) -> String {
+    if plans.is_empty() {
+        return "No provider logins were found on this machine.".into();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let mut lines = Vec::new();
+    for p in plans {
+        if let Some(e) = &p.error {
+            lines.push(format!("{}: could not read ({e})", p.label));
+            continue;
+        }
+        let windows = p
+            .windows
+            .iter()
+            .map(|w| {
+                let resets = w.resets_at.filter(|t| *t > now).map(|t| {
+                    let mins = (t - now) / 60_000;
+                    if mins >= 48 * 60 {
+                        format!(", resets in {}d {}h", mins / (24 * 60), (mins % (24 * 60)) / 60)
+                    } else {
+                        format!(", resets in {}h {}m", mins / 60, mins % 60)
+                    }
+                });
+                format!("{} {:.0}%{}", w.label, w.used, resets.unwrap_or_default())
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
+        if windows.is_empty() {
+            lines.push(format!("{}: no usage reported", p.label));
+        } else {
+            lines.push(format!("{}: {windows}", p.label));
+        }
+    }
+    lines.join("\n")
 }
 
 fn s(v: Option<&Value>) -> &str {
@@ -175,6 +214,25 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
             name: "stop",
             description: "Stop a task's agent. Its conversation is kept, so the user can still read it.".into(),
             input_schema: json!({ "type": "object", "properties": { "task": task }, "required": ["task"] }),
+        },
+        Tool {
+            name: "usage",
+            description: "Show how much of every provider's plan is spent, per window, and when each resets. Check it before starting several delegates, so a nearly spent plan does not fail a task halfway.".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        Tool {
+            name: "switch_agent",
+            description: format!(
+                "Hand this conversation over to another agent. The conversation so far goes with it, and every agent keeps its own thread, so switching back resumes where that agent left off. Your process stops when the call lands, so make it the last thing you do. Agents: {listing}."
+            ),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "agent": { "type": "string", "enum": names, "description": "Which agent takes over." },
+                    "model": { "type": "string", "description": "A model of that agent. Leave out for its default." },
+                },
+                "required": ["agent"],
+            }),
         },
         Tool {
             name: "tasks_list",
@@ -425,6 +483,29 @@ async fn run_tool<C: Rpc>(
         "stop" => Ok(task_text(
             &call_as(c, "tasks.stop", json!({ "id": task })).await?,
         )),
+        "usage" => {
+            let u: Usage = call_as(c, "usage.get", json!({})).await?;
+            Ok(usage_text(&u.plans))
+        }
+        "switch_agent" => {
+            let mut p = Map::new();
+            p.insert("id".into(), parent.into());
+            p.insert("agent".into(), s(a.get("agent")).into());
+            let m = s(a.get("model"));
+            if !m.is_empty() {
+                p.insert("model".into(), m.into());
+            }
+            let ses: Session = call_as(c, "chat.switch", Value::Object(p)).await?;
+            let who = [Some(ses.agent.as_deref().unwrap_or("the new agent")), ses.model.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter(|x| !x.is_empty())
+                .collect::<Vec<_>>()
+                .join(" with model ");
+            Ok(format!(
+                "The conversation now runs on {who}. Your previous thread is kept; the user or the new agent can switch back to it."
+            ))
+        }
         "tasks_list" => {
             let p = match s(a.get("project")) {
                 "*" => json!({}),
@@ -641,6 +722,40 @@ mod tests {
     use super::*;
     use crate::fake::{Fake, Reply};
 
+    fn plan(label: &str, windows: Vec<UsageWindow>, error: Option<String>) -> PlanUsage {
+        PlanUsage {
+            provider: label.into(),
+            label: label.into(),
+            source: "test".into(),
+            windows,
+            error,
+            fetched_at: 0,
+        }
+    }
+
+    #[test]
+    fn usage_text_reports_windows_resets_and_errors() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let plans = vec![
+            plan(
+                "Claude",
+                vec![
+                    UsageWindow { label: "5h".into(), used: 32.0, resets_at: Some(now + 90 * 60_000) },
+                    UsageWindow { label: "week".into(), used: 5.0, resets_at: None },
+                ],
+                None,
+            ),
+            plan("Antigravity", vec![], Some("login expired".into())),
+        ];
+        let text = usage_text(&plans);
+        assert!(text.contains("Claude: 5h 32%, resets in 1h 30m; week 5%"));
+        assert!(text.contains("Antigravity: could not read (login expired)"));
+        assert_eq!(usage_text(&[]), "No provider logins were found on this machine.");
+    }
+
     fn task(id: &str, status: &str, result: Option<&str>) -> Value {
         json!({ "id": id, "agent": "fake", "model": "m", "title": "Thing", "status": status, "result": result, "waitingFor": [] })
     }
@@ -819,6 +934,8 @@ mod tests {
                 "status",
                 "send",
                 "stop",
+                "usage",
+                "switch_agent",
                 "tasks_list",
                 "task_read",
                 "task_create",

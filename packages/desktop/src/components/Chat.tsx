@@ -1,10 +1,10 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
 import type { ApprovalDecision, ChatApproval, ChatItem, ImageUpload } from "@saturn/protocol";
-import { attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
+import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
-import { ACCESS } from "./Composer.tsx";
+import { ACCESS, Popover } from "./Composer.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { prefs } from "../prefs.ts";
@@ -390,9 +390,59 @@ export function Chat(p: { id: string; visible: boolean }) {
                 ta.focus();
               }}
             />
-            <span class="tag" title={[session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ")}>
-              {session()?.modelLabel ?? session()?.model ?? session()?.agent}
-            </span>
+            <Show
+              when={session()?.driver}
+              fallback={
+                <span class="tag" title={[session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ")}>
+                  {session()?.modelLabel ?? session()?.model ?? session()?.agent}
+                </span>
+              }
+            >
+              <Popover
+                label="Switch agent"
+                title="Switch this conversation to another agent or model"
+                face={
+                  <span class="ns-agent">
+                    <b>{session()?.agent ?? "agent"}</b>
+                    <span class="muted">{session()?.modelLabel ?? session()?.model ?? "default"}</span>
+                  </span>
+                }
+              >
+                {(done) => (
+                  <>
+                    <For each={agentsOf(machineOf(p.id)).filter((a) => a.chat)}>
+                      {(a) => (
+                        <div class="ns-group">
+                          <div class="ns-group-head">
+                            <span>{a.name}</span>
+                            <Show when={a.name === session()?.agent}><span class="muted">now</span></Show>
+                          </div>
+                          <For each={a.models.length ? a.models : [""]}>
+                            {(m) => (
+                              <button
+                                role="menuitemradio"
+                                aria-checked={a.name === session()?.agent && m === (session()?.model ?? "")}
+                                classList={{ "ns-item": true, on: a.name === session()?.agent && m === (session()?.model ?? "") }}
+                                aria-label={`${a.name} ${m || "default"}`}
+                                onClick={() => {
+                                  void attempt(
+                                    call("chat.switch", { id: p.id, agent: a.name, model: m }).then(() => loadChat(p.id)),
+                                  );
+                                  done();
+                                }}
+                              >
+                                <span>{m || "default model"}</span>
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      )}
+                    </For>
+                    <p class="muted small">Switching keeps each agent's own thread; the first switch carries this conversation over as context.</p>
+                  </>
+                )}
+              </Popover>
+            </Show>
             <span class="tag" title={access()?.title}>
               {access()?.label}
             </span>
