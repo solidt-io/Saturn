@@ -12,7 +12,7 @@
     "saturn": "cargo run -q -p saturn-cli --bin saturn --",
     "desktop": "bun --filter @saturn/desktop start",
     "build": "bun --filter @saturn/desktop build",
-    "typecheck": "tsc -p tests && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck",
+    "typecheck": "tsc -p tests && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck && bun --filter @saturn/mobile typecheck",
     "test": "cargo build -p saturn-daemon -p saturn-cli && bun test",
     "e2e": "cargo build -p saturn-daemon && bun --filter @saturn/desktop e2e",
     "test:all": "cargo test --workspace && bun run test",

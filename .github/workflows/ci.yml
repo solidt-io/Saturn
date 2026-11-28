@@ -55,3 +55,29 @@ jobs:
           name: e2e-trace-${{ matrix.browser }}
           path: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
           if-no-files-found: ignore
+
+  mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      # Expo and React Native want Node 22.13 or later; Gradle runs it for autolinking.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: bun install --frozen-lockfile
+      # Bundling resolves every import the way the phone does, for both platforms.
+      - run: bunx expo export --platform android --platform ios --output-dir ${{ runner.temp }}/export
+        working-directory: packages/mobile
+      - run: bunx expo prebuild --platform android --no-install
+        working-directory: packages/mobile
+      # Compiles the app with its native modules (UnifiedPush included) for one architecture, which is enough to catch breakage.
+      - run: ./gradlew assembleDebug -PreactNativeArchitectures=x86_64
+        working-directory: packages/mobile/android

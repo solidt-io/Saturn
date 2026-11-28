@@ -139,7 +139,11 @@ describe("saturnd", () => {
     expect(readFileSync(path, "utf8")).toBe("hello file");
     await client.call("sessions.kill", { id: s.id });
     const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
-    await expect(client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+    // On a connection of its own: Bun's WebSocket client sometimes drops the connection after sending a message this big.
+    const upload = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(home), false);
+    await upload.connect();
+    await expect(upload.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+    upload.close();
   });
 
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
@@ -167,8 +171,11 @@ describe("saturnd", () => {
     const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
     const second = idle(() => sid);
     await client.call("chat.send", { id: s.id, text: "use a tool" });
-    await client.call("chat.approve", { id: s.id, approval: await asked, decision: "allow" });
+    const approval = await asked;
+    expect((await client.call("chat.statuses", {})).find((x) => x.sessionId === sid)).toMatchObject({ busy: true, approvals: [{ id: approval }] });
+    await client.call("chat.approve", { id: s.id, approval, decision: "allow" });
     await second;
+    expect((await client.call("chat.statuses", {})).some((x) => x.sessionId === sid)).toBe(false);
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: "ran it" });
 
@@ -187,6 +194,82 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("pushes encrypted notifications when a chat waits on you and when it is done", async () => {
+    const got: { path: string; auth: string; body: Uint8Array<ArrayBuffer> }[] = [];
+    const wake: (() => void)[] = [];
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const path = new URL(req.url).pathname;
+        if (path === "/gone") return new Response("", { status: 410 });
+        got.push({ path, auth: req.headers.get("authorization") ?? "", body: new Uint8Array(await req.arrayBuffer()) });
+        wake.splice(0).forEach((w) => w());
+        return new Response("", { status: 201 });
+      },
+    });
+    const b64 = (b: Uint8Array<ArrayBuffer>) => Buffer.from(b).toString("base64url");
+    const text = (s: string) => new TextEncoder().encode(s);
+    const cat = (...parts: Uint8Array<ArrayBuffer>[]) => new Uint8Array(parts.flatMap((p) => [...p]));
+    const ua = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
+    const uaPub = new Uint8Array(await crypto.subtle.exportKey("raw", ua.publicKey));
+    const secret = crypto.getRandomValues(new Uint8Array(16));
+    const hkdf = async (salt: Uint8Array<ArrayBuffer>, ikm: Uint8Array<ArrayBuffer>, info: Uint8Array<ArrayBuffer>, len: number) =>
+      new Uint8Array(
+        await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]), len * 8),
+      );
+    // RFC 8291, as the phone's UnifiedPush connector reads it.
+    const open = async (body: Uint8Array<ArrayBuffer>): Promise<Record<string, string>> => {
+      const salt = body.slice(0, 16);
+      const asPub = body.slice(21, 21 + body[20]);
+      const as = await crypto.subtle.importKey("raw", asPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
+      const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: as }, ua.privateKey, 256));
+      const ikm = await hkdf(secret, shared, cat(text("WebPush: info\0"), uaPub, asPub), 32);
+      const cek = await hkdf(salt, ikm, text("Content-Encoding: aes128gcm\0"), 16);
+      const iv = await hkdf(salt, ikm, text("Content-Encoding: nonce\0"), 12);
+      const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["decrypt"]);
+      const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, body.slice(21 + body[20])));
+      return JSON.parse(new TextDecoder().decode(plain.slice(0, plain.lastIndexOf(2))));
+    };
+    const next = async (): Promise<Record<string, string>> => {
+      for (let i = 0; i < 100 && !got.length; i++) await new Promise<void>((r) => (wake.push(r), setTimeout(r, 100)));
+      const m = got.shift();
+      if (!m) throw new Error("no push arrived");
+      return open(m.body);
+    };
+
+    const { key } = await client.call("push.key", {});
+    expect(key).toMatch(/^[A-Za-z0-9_-]{87}$/);
+    const endpoint = `http://127.0.0.1:${server.port}/up1`;
+    await expect(client.call("push.register", { endpoint, p256dh: "nope", auth: b64(secret), name: "phone" })).rejects.toThrow();
+    await client.call("push.register", { endpoint, p256dh: b64(uaPub), auth: b64(secret), name: "phone" });
+    await client.call("push.test", { endpoint });
+    expect(got[0].auth).toMatch(new RegExp(`^vapid t=[\\w-]+\\.[\\w-]+\\.[\\w-]+, k=${key}$`));
+    expect(await next()).toMatchObject({ kind: "test", title: "Saturn" });
+
+    let sid: string | undefined;
+    const idle = new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    sid = s.id;
+    await idle;
+    expect(await next()).toEqual({ kind: "done", session: s.id, title: s.title, body: "echo: hello" });
+    const asked = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
+    await client.call("chat.send", { id: s.id, text: "use a tool" });
+    const approval = await asked;
+    expect(await next()).toMatchObject({ kind: "approval", session: s.id, body: expect.stringContaining("Waiting for you.") });
+    await client.call("chat.approve", { id: s.id, approval, decision: "allow" });
+    expect(await next()).toMatchObject({ kind: "dismiss", session: s.id });
+    expect(await next()).toMatchObject({ kind: "done", session: s.id, body: "ran it" });
+
+    // A phone that uninstalled the app answers 410, and saturnd forgets it.
+    const gone = `http://127.0.0.1:${server.port}/gone`;
+    await client.call("push.register", { endpoint: gone, p256dh: b64(uaPub), auth: b64(secret), name: "old phone" });
+    await expect(client.call("push.test", { endpoint: gone })).rejects.toThrow(/gone/);
+    await expect(client.call("push.test", { endpoint: gone })).rejects.toThrow(/not registered/);
+    await client.call("push.unregister", { endpoint });
+    await expect(client.call("push.test", { endpoint })).rejects.toThrow(/not registered/);
+    server.stop(true);
   });
 
   it("chats with an ACP agent, asks before tools, and reopens its session after a restart", async () => {

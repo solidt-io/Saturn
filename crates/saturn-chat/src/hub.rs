@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use saturn_base::argv::{fill_template, vars};
 use saturn_base::images::ImageStore;
-use saturn_base::protocol::{ApprovalDecision, ChatDriver, ChatState, Session, Tone};
+use saturn_base::protocol::{ApprovalDecision, ChatDriver, ChatState, ChatStatus, Session, Tone};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -245,6 +245,21 @@ impl ChatHub {
         log.lock()
             .map(|l| l.state())
             .unwrap_or_else(|e| e.into_inner().state())
+    }
+
+    /// The chats that are working or waiting on someone, read without loading any conversation.
+    pub fn statuses(&self) -> Vec<ChatStatus> {
+        let logs: Vec<SharedLog> = self.lock().logs.values().cloned().collect();
+        logs.iter()
+            .filter_map(|l| {
+                let l = l.lock().unwrap_or_else(|e| e.into_inner());
+                (l.busy || !l.approvals.is_empty()).then(|| ChatStatus {
+                    session_id: l.session_id().to_string(),
+                    busy: l.busy,
+                    approvals: l.approvals.clone(),
+                })
+            })
+            .collect()
     }
 
     pub fn notice(&self, s: &Session, text: &str, tone: Tone) {

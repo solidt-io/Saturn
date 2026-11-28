@@ -20,9 +20,8 @@ export class SaturnClient {
 
   constructor(url: string, token: string | null, reconnect = true) {
     this.reconnect = reconnect;
-    const u = new URL(url);
-    if (token) u.searchParams.set("token", token);
-    this.url = u.toString();
+    // String building rather than URL.searchParams, which React Native only partly implements.
+    this.url = token ? `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}` : url;
   }
 
   connect(): Promise<void> {
@@ -108,7 +107,5 @@ export class SaturnClient {
 }
 
 function redact(url: string): string {
-  const u = new URL(url);
-  if (u.searchParams.has("token")) u.searchParams.set("token", "…");
-  return u.toString();
+  return url.replace(/([?&]token=)[^&]*/, "$1…");
 }

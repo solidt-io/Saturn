@@ -583,6 +583,27 @@ export interface TaskPr {
   review: ReviewState;
 }
 
+/** A phone's UnifiedPush registration, one for each machine it paired with. */
+export interface PushDevice {
+  endpoint: string;
+  /** The phone's P-256 key and auth secret (base64url) the message is encrypted for, so the push server sees none of it. */
+  p256dh: string;
+  auth: string;
+  name: string;
+  /** Approvals waiting on you; on unless false. */
+  approvals?: boolean;
+  /** Chats that finished a turn; on unless false. */
+  done?: boolean;
+}
+
+/** The decrypted push message. "dismiss" takes the notification away when an approval was answered elsewhere. */
+export interface PushNote {
+  kind: "approval" | "done" | "dismiss" | "test";
+  session: string;
+  title: string;
+  body: string;
+}
+
 export interface Methods {
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };
@@ -609,6 +630,14 @@ export interface Methods {
   "sessions.restart": { params: { id: string }; result: Session };
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
   "chat.get": { params: { id: string }; result: ChatState };
+  /** The chats that are working or waiting on an approval; the rest are idle. */
+  "chat.statuses": { params: Record<string, never>; result: Events["chat.status"][] };
+  /** The VAPID public key a phone registers with its UnifiedPush distributor for this machine. */
+  "push.key": { params: Record<string, never>; result: { key: string } };
+  "push.register": { params: PushDevice; result: null };
+  "push.unregister": { params: { endpoint: string }; result: null };
+  /** Sends a test notification to one registered phone and fails with the push server's answer. */
+  "push.test": { params: { endpoint: string }; result: null };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };

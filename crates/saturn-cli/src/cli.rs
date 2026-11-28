@@ -35,6 +35,7 @@ usage:
   saturn wiki status|sync|maintain
   saturn wiki setup <dir> [--remote URL] [--sync-at HH:MM] [--maintainer CMD] [--maintainer-at HH:MM]
   saturn token                           print the URL and token for remote clients
+  saturn pair [--url URL]                QR code that pairs the phone app with this saturnd
   saturn mcp [--parent id]               MCP server for delegating to other agents and for the board (default: this session)
 
 env: SATURN_URL and SATURN_TOKEN point the CLI at another machine.";
@@ -496,6 +497,25 @@ async fn connect(ctx: &Ctx) -> anyhow::Result<SaturnClient> {
     Ok(c)
 }
 
+/// Where another device reaches this saturnd, and its token.
+fn remote(ctx: &Ctx) -> anyhow::Result<(String, String)> {
+    let cfg = load_config(&ctx.paths.config)?;
+    let token = read_token(&ctx.paths)
+        .ok_or_else(|| anyhow::anyhow!("no token yet. Start saturnd once first."))?;
+    let host = if cfg.host == "0.0.0.0" || cfg.host == "::" {
+        hostname()
+    } else {
+        cfg.host
+    };
+    Ok((format!("ws://{host}:{}", cfg.port), token))
+}
+
+/// The link the app's QR scanner and deep link take: saturn://pair?url=…&token=….
+pub fn pair_link(url: &str, token: &str) -> String {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    format!("saturn://pair?url={}&token={}", enc(url), enc(token))
+}
+
 /// saturnd is its own binary; `saturn daemon` runs the one next to this one, or the one on PATH.
 fn daemon(args: Args) -> anyhow::Result<i32> {
     use std::os::unix::process::CommandExt;
@@ -524,15 +544,30 @@ pub async fn run(
     match cmd.as_str() {
         "daemon" => return daemon(args),
         "token" => {
-            let cfg = load_config(&ctx.paths.config)?;
-            let token = read_token(&ctx.paths)
-                .ok_or_else(|| anyhow::anyhow!("no token yet. Start saturnd once first."))?;
-            let host = if cfg.host == "0.0.0.0" || cfg.host == "::" {
-                hostname()
-            } else {
-                cfg.host
-            };
-            say!(out, "url   ws://{host}:{}\ntoken {token}", cfg.port);
+            let (url, token) = remote(ctx)?;
+            say!(out, "url   {url}\ntoken {token}");
+            return Ok(0);
+        }
+        "pair" => {
+            let (default, token) = remote(ctx)?;
+            let url = args.opt(&["--url"]).unwrap_or(default);
+            let link = pair_link(&url, &token);
+            let qr = qrcode::QrCode::new(link.as_bytes())?
+                .render::<qrcode::render::unicode::Dense1x2>()
+                .dark_color(qrcode::render::unicode::Dense1x2::Light)
+                .light_color(qrcode::render::unicode::Dense1x2::Dark)
+                .quiet_zone(true)
+                .build();
+            say!(
+                out,
+                "{qr}\nScan it with the Saturn app, or open this on the phone:\n{link}"
+            );
+            if url.contains("127.0.0.1") || url.contains("localhost") {
+                say!(
+                    out,
+                    "\nnote: {url} only works on this machine. Set host under [daemon] in config.toml to an address the phone reaches, such as this machine's Tailscale address, or pass --url."
+                );
+            }
             return Ok(0);
         }
         "mcp" => {
@@ -1290,6 +1325,28 @@ mod tests {
         assert_eq!(
             saturn(&ctx, &["token"]).await.1,
             format!("url   ws://{}:7317\ntoken abc\n", hostname())
+        );
+        let (r, out) = saturn(&ctx, &["pair", "--url", "ws://thor.tail.ts.net:7317"]).await;
+        assert_eq!(r.unwrap(), 0);
+        assert!(out.contains("█"), "{out}");
+        assert!(
+            out.ends_with("saturn://pair?url=ws%3A%2F%2Fthor.tail.ts.net%3A7317&token=abc\n"),
+            "{out}"
+        );
+        std::fs::write(p.config.join("config.toml"), "").unwrap();
+        assert!(
+            saturn(&ctx, &["pair"])
+                .await
+                .1
+                .contains("only works on this machine")
+        );
+    }
+
+    #[test]
+    fn pair_links_escape_the_token() {
+        assert_eq!(
+            pair_link("ws://h:1", "a+b/c"),
+            "saturn://pair?url=ws%3A%2F%2Fh%3A1&token=a%2Bb%2Fc"
         );
     }
 }

@@ -70,6 +70,7 @@ pub struct Core {
     pub store: Store,
     pub pty: Arc<PtyManager>,
     pub chat: Arc<saturn_chat::hub::ChatHub>,
+    pub push: Arc<crate::push::Push>,
     /// Chat starts, sends and view changes wait for any effort change to finish stopping the driver.
     pub(crate) chat_lifecycle: tokio::sync::Mutex<()>,
     pub images: ImageStore,
@@ -124,10 +125,12 @@ impl Core {
         let images = ImageStore::new(paths.data.join("images"));
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
             let chat = crate::chat::hub(me.clone(), images.clone());
+            let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());
             Core {
                 store,
                 pty,
                 chat,
+                push,
                 chat_lifecycle: tokio::sync::Mutex::new(()),
                 images,
                 paths,

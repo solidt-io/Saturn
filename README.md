@@ -97,6 +97,38 @@ icon = "🛰️"
 
 The board, forge, wiki and keys stay on your own daemon.
 
+### On the phone
+
+`packages/mobile` is a phone app, built with Expo and React Native, for the chats on your machines. It lists the sessions with what each is doing, follows a chat live, answers approvals, sends messages (a message waits while the agent works, as on the desktop), stops the agent and starts a new chat in a project. Terminal sessions show in the list but open on the desktop, since the phone has no terminal; a Claude or Codex CLI can be opened as a chat from there.
+
+The phone connects directly to saturnd. Bind the daemon to the server's Tailscale IP and restrict access to port 7317 to your devices in the tailnet's access rules. The phone uses a plain WebSocket inside the encrypted tailnet connection.
+
+```toml
+[daemon]
+host = "100.x.y.z"
+```
+
+Then run `saturn pair` on that machine. It prints a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Both contain the daemon token, so keep them private. Use `--url ws://100.x.y.z:7317` to override the address from config.toml. The app saves the token in the phone's secure storage. Use **Machines** to list or forget paired machines.
+
+```sh
+nix develop .#mobile             # the Android SDK, NDK and JDK the build needs
+cd packages/mobile
+bunx expo prebuild --platform android
+cd android && ./gradlew assembleDebug    # app/build/outputs/apk/debug/app-debug.apk
+bun run start                    # Metro for the development build, from packages/mobile
+```
+
+Outside Nix, `bun run android` in `packages/mobile` builds and installs it with your own Android SDK. iOS needs a Mac: `bun run ios`.
+
+#### Notifications
+
+On Android the app can tell you when a chat waits for an approval and when it finishes a turn, while the app is closed. It uses [UnifiedPush](https://unifiedpush.org), so no Google account or Saturn server is involved: a distributor app on the phone keeps one connection to a push server, and saturnd posts to that server.
+
+1. Install a distributor, such as the [ntfy app](https://ntfy.sh) (F-Droid or Play). Point it at your own ntfy server under **Settings → Default server**, or keep ntfy.sh. Allow it to run in the background when it asks, or messages wait until it is opened.
+2. In Saturn, **Machines → Notifications** turns them on and picks what to hear about. Each paired machine registers the phone by itself the next time it connects, and **Send a test** shows that the path works.
+
+saturnd encrypts each message for the phone (RFC 8291) and signs it with its own VAPID key (RFC 8292), so the push server only sees ciphertext. The key and the registered phones are kept in `state/push.json`. A notification opens its chat, goes away when the approval is answered elsewhere, and is not shown while the app is open. Delegated tasks report to the chat that started them, not to the phone. Notifications on iPhone are not built yet.
+
 ### Sync
 
 Each machine keeps its own settings, so a machine you sit at now and then does not get in the way of the one you use every day. **Sync** in Environments copies them from this machine to the ones you pick: the app's settings (`[app]`: appearance, Thread, machine icons), shortcuts (`keys.toml`), and plugins and themes (the plugins folder and `[plugins]`). **Sync now** copies once; **Keep in sync** sends each change made here a moment later, and catches up a machine that was offline when it is back. Only changes are sent, so a machine that starts with older settings does not overwrite the others, and a machine that already has the same writes nothing, which keeps two machines that sync to each other from echoing. Plugin files are added or replaced, never deleted, and the sync settings themselves (`sync_*`) stay on each machine. Saturn on the other machine needs the same version or newer.
@@ -489,11 +521,13 @@ The tests in `tests/` and the e2e run start `target/debug/saturnd` (under `CARGO
 
 `bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the host bridge (`window.ipc`) is replaced, by a stub with the same interface. WebKit is the default, since the app renders with WebKitGTK; `SATURN_E2E_BROWSER=chromium` checks the UI in a second engine. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace.
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck (the phone app included), `cargo test`, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace. A third job bundles the phone app for Android and iOS and builds its Android app, so a change that breaks the phone fails there.
 
 ## Not built yet
 
 Per-session token counts. They are drawn in the design canvas.
+
+Notifications on iPhone; the phone app shows what waits on you there only while it is open.
 
 ## License
 

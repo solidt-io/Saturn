@@ -282,6 +282,11 @@ struct Preview {
 }
 
 #[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComposeStart {
     project_id: String,
@@ -749,6 +754,22 @@ impl Core {
                 let a: Id = p(params)?;
                 let _guard = c.chat_lifecycle.lock().await;
                 ok(c.chat.state(&c.session(&a.id)?))
+            }
+            "chat.statuses" => ok(c.chat.statuses()),
+            "push.key" => ok(json!({ "key": c.push.public_key() })),
+            "push.register" => {
+                c.push.register(p(params)?)?;
+                Ok(Value::Null)
+            }
+            "push.unregister" => {
+                let a: Endpoint = p(params)?;
+                c.push.unregister(&a.endpoint);
+                Ok(Value::Null)
+            }
+            "push.test" => {
+                let a: Endpoint = p(params)?;
+                c.push.test(&a.endpoint).await?;
+                Ok(Value::Null)
             }
             "chat.effort" => {
                 let a: ChatEffort = p(params)?;

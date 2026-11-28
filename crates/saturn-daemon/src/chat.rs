@@ -49,11 +49,14 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
                 }
             }
             ChatEvent::Status {
-                session_id, busy, ..
+                session_id,
+                busy,
+                approvals,
             } => {
                 if let Some((name, data)) = ev.wire() {
                     c.emitter().emit(name, &data);
                 }
+                c.push.status(session_id, *busy, approvals);
                 let busy = *busy;
                 c.patch(session_id, |s| {
                     s.status = if busy {

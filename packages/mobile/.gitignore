@@ -1,0 +1,5 @@
+.expo/
+/android/
+/ios/
+modules/*/android/build/
+expo-env.d.ts

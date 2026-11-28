@@ -1,0 +1,261 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Stack, useLocalSearchParams } from "expo-router";
+import { useHeaderHeight } from "expo-router/react-navigation";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { delegations } from "@saturn/protocol";
+import type { ChatItem, Session } from "@saturn/protocol";
+import { call, loadChat, useStore } from "../../../src/store.ts";
+import type { Machine } from "../../../src/store.ts";
+import { Approval, Assistant, Notice, Reasoning, TaskRow, ToolRow, UserBubble } from "../../../src/chat.tsx";
+import { describe } from "../../../src/status.ts";
+import { useColors } from "../../../src/theme.ts";
+import { Banner, Button } from "../../../src/ui.tsx";
+
+type Row = { key: string; item: ChatItem; task: string | null } | { key: string; working: true };
+
+/** ACP agents can only be opened in their CLI, or back, when their config says how. */
+function canSwitch(s: Session, m: Machine): boolean {
+  return !!s.driver && !!s.ref && (s.driver !== "acp" || !!m.agents.find((a) => a.name === s.agent)?.resume);
+}
+
+export default function SessionScreen() {
+  const { machine, id } = useLocalSearchParams<{ machine: string; id: string }>();
+  const c = useColors();
+  const m = useStore((st) => st.machines[machine]);
+  const session = m?.sessions[id];
+  const chat = m?.chats[id];
+  const [error, setError] = useState<string | null>(null);
+
+  const open = m?.conn === "open";
+  const isChat = session?.view === "chat";
+  useEffect(() => {
+    if (open && isChat && !chat) loadChat(machine, id).catch((e: Error) => setError(e.message));
+  }, [open, isChat, !!chat, machine, id]);
+
+  return (
+    <View style={{ flex: 1, backgroundColor: c.bg }}>
+      <Stack.Screen options={{ title: session?.title ?? "", headerBackTitle: "Sessions" }} />
+      {m && m.conn !== "open" && <Banner tone="info" text={m.conn === "connecting" ? `Connecting to ${machine}…` : `${machine} is offline`} />}
+      {error && <Banner tone="error" text={error} />}
+      {!session ? (
+        <Centered text={m?.conn === "open" ? "This session is gone. It may have been archived." : "Loading…"} />
+      ) : !isChat ? (
+        <TerminalSession machine={machine} session={session} switchable={!!m && canSwitch(session, m)} />
+      ) : !chat?.ready ? (
+        <View style={{ flex: 1, justifyContent: "center" }}>
+          <ActivityIndicator />
+        </View>
+      ) : (
+        <ChatView machine={machine} id={id} />
+      )}
+    </View>
+  );
+}
+
+function Centered({ text, children }: { text: string; children?: React.ReactNode }) {
+  const c = useColors();
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 16 }}>
+      <Text style={{ color: c.sec, fontSize: 15, textAlign: "center", lineHeight: 21 }}>{text}</Text>
+      {children}
+    </View>
+  );
+}
+
+function TerminalSession({ machine, session, switchable }: { machine: string; session: Session; switchable: boolean }) {
+  const c = useColors();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const what = describe(session);
+  if (!switchable)
+    return <Centered text={`${what} runs in a terminal. The app shows chats; open this one on the desktop.`} />;
+  return (
+    <Centered text={`${what} runs in its own CLI. Open it as a chat to follow it here; the desktop can switch it back.`}>
+      <Button
+        label="Open as chat"
+        busy={busy}
+        onPress={() => {
+          setBusy(true);
+          call(machine, "sessions.view", { id: session.id, view: "chat" })
+            .catch((e: Error) => setError(e.message))
+            .finally(() => setBusy(false));
+        }}
+      />
+      {error && <Text style={{ color: c.red }}>{error}</Text>}
+    </Centered>
+  );
+}
+
+function ChatView({ machine, id }: { machine: string; id: string }) {
+  const c = useColors();
+  const insets = useSafeAreaInsets();
+  const header = useHeaderHeight();
+  const chat = useStore((st) => st.machines[machine]!.chats[id]!);
+  const sessions = useStore((st) => st.machines[machine]!.sessions);
+  const app = useStore((st) => st.machines[machine]!.app);
+  const tools = (app.tool_calls as string | undefined) ?? "collapsed";
+  const reasoning = (app.reasoning as string | undefined) ?? "collapsed";
+  const steer = app.while_busy === "steer";
+
+  const tasks = useMemo(() => {
+    const kids = Object.values(sessions)
+      .filter((s) => s.parentId === id)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((s) => s.id);
+    return delegations(chat.items, kids);
+  }, [chat.items, sessions, id]);
+
+  const lastId = chat.items.length ? chat.items[chat.items.length - 1].id : null;
+  const rows = useMemo(() => {
+    const out: Row[] = [];
+    for (const it of chat.items) {
+      if (it.kind === "tool" && tools === "hidden" && it.status === "done" && !tasks.has(it.id)) continue;
+      if (it.kind === "reasoning" && (reasoning === "hidden" || !it.text) && !(chat.busy && it.id === lastId)) continue;
+      out.push({ key: it.id, item: it, task: tasks.get(it.id) ?? null });
+    }
+    if (chat.busy && !chat.approvals.length) out.push({ key: "working", working: true });
+    return out.reverse();
+  }, [chat.items, chat.busy, chat.approvals.length, tools, reasoning, tasks, lastId]);
+
+  return (
+    <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={header} style={{ flex: 1 }}>
+      <FlatList
+        inverted
+        data={rows}
+        keyExtractor={(r) => r.key}
+        contentContainerStyle={{ paddingVertical: 12, gap: 14 }}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
+        ListEmptyComponent={<Text style={{ color: c.sec, textAlign: "center", padding: 32, transform: [{ scaleY: -1 }] }}>No messages yet.</Text>}
+        renderItem={({ item: r }) => {
+          if ("working" in r)
+            return (
+              <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, alignItems: "center" }}>
+                <ActivityIndicator size="small" />
+                <Text style={{ color: c.sec }}>Working…</Text>
+              </View>
+            );
+          const it = r.item;
+          if (r.task) return <TaskRow machine={machine} id={r.task} />;
+          switch (it.kind) {
+            case "user":
+              return <UserBubble item={it} />;
+            case "assistant":
+              return <Assistant text={it.text} />;
+            case "reasoning":
+              return <Reasoning text={it.text} live={chat.busy && it.id === lastId} expanded={reasoning === "expanded"} />;
+            case "tool":
+              return <ToolRow item={it} expanded={tools === "expanded"} />;
+            case "notice":
+              return <Notice text={it.text} tone={it.tone} />;
+          }
+        }}
+      />
+      {chat.approvals.map((a) => (
+        <View key={a.id} style={{ paddingBottom: 10 }}>
+          <Approval machine={machine} id={id} a={a} />
+        </View>
+      ))}
+      <Composer machine={machine} id={id} busy={chat.busy} steer={steer} bottom={insets.bottom} />
+    </KeyboardAvoidingView>
+  );
+}
+
+/** While the agent works a message waits here and goes when it is done; with "steer" in Settings sending also stops the agent. */
+function Composer({ machine, id, busy, steer, bottom }: { machine: string; id: string; busy: boolean; steer: boolean; bottom: number }) {
+  const c = useColors();
+  const [text, setText] = useState("");
+  const [queue, setQueue] = useState<string[]>([]);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const was = useRef(busy);
+
+  const deliver = async (t: string): Promise<boolean> => {
+    setSending(true);
+    setError(null);
+    try {
+      await call(machine, "chat.send", { id, text: t });
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setSending(false);
+    }
+  };
+
+  useEffect(() => {
+    const done = was.current && !busy;
+    was.current = busy;
+    if (!done || !queue.length || sending) return;
+    const [next, ...rest] = queue;
+    setQueue(rest);
+    void deliver(next).then((ok) => !ok && setQueue((q) => [next, ...q]));
+  }, [busy]);
+
+  const send = async () => {
+    const t = text.trim();
+    if (!t || sending) return;
+    if (busy || queue.length) {
+      setQueue([...queue, t]);
+      setText("");
+      if (steer && busy) void call(machine, "chat.interrupt", { id }).catch(() => {});
+      return;
+    }
+    if (await deliver(t)) setText("");
+  };
+
+  const stop = () => void call(machine, "chat.interrupt", { id }).catch((e: Error) => setError(e.message));
+
+  return (
+    <View style={[st.composer, { borderTopColor: c.sep, paddingBottom: Math.max(bottom, 8), backgroundColor: c.bg }]}>
+      {error && <Text style={{ color: c.red, fontSize: 13, paddingHorizontal: 4 }}>{error}</Text>}
+      {queue.map((q, i) => (
+        <View key={i} style={[st.queued, { backgroundColor: c.fill }]}>
+          <Text numberOfLines={1} style={{ color: c.sec, flex: 1, fontSize: 14 }}>
+            Waiting: {q}
+          </Text>
+          <Pressable onPress={() => setQueue(queue.filter((_, j) => j !== i))} hitSlop={8} accessibilityLabel="Remove from queue">
+            <Text style={{ color: c.ter, fontSize: 16 }}>✕</Text>
+          </Pressable>
+        </View>
+      ))}
+      <View style={[st.capsule, { backgroundColor: c.card, borderColor: c.sep }]}>
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          multiline
+          placeholder={busy ? (steer ? "Sending stops the agent and sends this…" : "Waits until the agent is done…") : "Message"}
+          placeholderTextColor={c.ter}
+          style={[st.input, { color: c.text }]}
+          accessibilityLabel="Message"
+        />
+        {busy && !text.trim() ? (
+          <Pressable onPress={stop} style={[st.send, { backgroundColor: c.fill }]} accessibilityRole="button" accessibilityLabel="Stop the agent">
+            <View style={{ width: 11, height: 11, borderRadius: 2, backgroundColor: c.text }} />
+          </Pressable>
+        ) : (
+          <Pressable
+            onPress={() => void send()}
+            disabled={!text.trim() || sending}
+            style={[st.send, { backgroundColor: text.trim() ? c.acc : c.fill }]}
+            accessibilityRole="button"
+            accessibilityLabel={busy ? "Queue" : "Send"}
+          >
+            <Text style={{ color: text.trim() ? c.onAcc : c.ter, fontSize: 18, fontWeight: "700", marginTop: -2 }}>↑</Text>
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+const st = StyleSheet.create({
+  composer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10, paddingTop: 8, gap: 6 },
+  capsule: { flexDirection: "row", alignItems: "flex-end", borderRadius: 22, borderWidth: StyleSheet.hairlineWidth, paddingLeft: 14, paddingRight: 5, paddingVertical: 5 },
+  input: { flex: 1, fontSize: 16, maxHeight: 140, paddingTop: 7, paddingBottom: 7 },
+  send: { width: 34, height: 34, borderRadius: 17, alignItems: "center", justifyContent: "center" },
+  queued: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 6 },
+});
