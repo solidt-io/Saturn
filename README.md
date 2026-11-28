@@ -75,7 +75,7 @@ systemctl --user enable --now saturnd
 loginctl enable-linger $USER     # keep it running after you log out
 ```
 
-To use it from another machine, keep the daemon on localhost and tunnel to it. The connection is plain `ws://`, protected only by the token.
+To use it from another machine, keep the daemon on localhost and connect through an SSH tunnel. The tunnel encrypts the WebSocket connection. Treat the token like an SSH credential because it grants shell access as the user running saturnd.
 
 ```sh
 ssh -N -L 7318:127.0.0.1:7317 server &
@@ -84,7 +84,7 @@ SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn-desktop
 SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 ```
 
-On a Tailscale network you can set `host = "0.0.0.0"` under `[daemon]` instead.
+On Tailscale, use the server's Tailscale name or IP as the SSH destination. Keep the daemon port off the public internet.
 
 To see several machines at once, keep the desktop on your own daemon and add the others under **Settings › Environments**: a name, the address and the token `saturn token` prints there. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. The list shows which are connected and which Saturn version each runs, with a warning when it differs from this one; click the machine in the sidebar footer for a quick look and to pick another icon. Adding one saves its token to `<config>/machines/<name>.token` (mode 0600) and writes the same table you could write by hand:
 
@@ -101,14 +101,14 @@ The board, forge, wiki and keys stay on your own daemon.
 
 `packages/mobile` is a phone app, built with Expo and React Native, for the chats on your machines. It lists the sessions with what each is doing, follows a chat live, answers approvals, sends messages (a message waits while the agent works, as on the desktop), stops the agent and starts a new chat in a project. Terminal sessions show in the list but open on the desktop, since the phone has no terminal; a Claude or Codex CLI can be opened as a chat from there.
 
-The phone talks to saturnd directly, so saturnd has to listen where the phone can reach it, for example on its Tailscale address:
+The phone connects directly to saturnd. Bind the daemon to the server's Tailscale IP and restrict access to port 7317 to your devices in the tailnet's access rules. The phone uses a plain WebSocket inside the encrypted tailnet connection.
 
 ```toml
 [daemon]
-host = "100.x.y.z"   # or "0.0.0.0" on a tailnet
+host = "100.x.y.z"
 ```
 
-Then run `saturn pair` on that machine. It prints a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Use `--url ws://thor.tail.ts.net:7317` when the address the phone should use is not the one in config.toml. The app keeps the token in the phone's secure storage; **Machines** lists the paired machines and forgets one.
+Then run `saturn pair` on that machine. It prints a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Both contain the daemon token, so keep them private. Use `--url ws://100.x.y.z:7317` to override the address from config.toml. The app saves the token in the phone's secure storage. Use **Machines** to list or forget paired machines.
 
 ```sh
 nix develop .#mobile             # the Android SDK, NDK and JDK the build needs
