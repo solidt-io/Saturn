@@ -15,7 +15,7 @@ use crate::claude::{
 };
 use crate::codex::{CodexDriver, codex_history, codex_resume_argv};
 use crate::detect::{codex_home, codex_rollout};
-use crate::driver::{AgentOpts, Driver, DriverHooks, Prompt};
+use crate::driver::{AgentOpts, Driver, DriverHooks, Prompt, effort_args};
 use crate::log::{ChatEvent, ChatLog, SharedLog, Sink};
 
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
@@ -40,10 +40,14 @@ pub fn resume_argv(s: &Session, bin: &str, template: Option<&str>) -> anyhow::Re
     };
     match s.driver {
         Some(ChatDriver::Claude) => {
-            return Ok(claude_resume_argv(bin, r, s.model.as_deref(), s.access));
+            let mut argv = claude_resume_argv(bin, r, s.model.as_deref(), s.access);
+            argv.extend(effort_args(s.driver, s.effort));
+            return Ok(argv);
         }
         Some(ChatDriver::Codex) => {
-            return Ok(codex_resume_argv(bin, r, s.model.as_deref(), s.access));
+            let mut argv = codex_resume_argv(bin, r, s.model.as_deref(), s.access);
+            argv.extend(effort_args(s.driver, s.effort));
+            return Ok(argv);
         }
         Some(ChatDriver::Acp) => {
             if let Some(t) = template.filter(|t| !t.is_empty()) {

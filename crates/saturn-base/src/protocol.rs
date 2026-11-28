@@ -106,6 +106,53 @@ impl ChatDriver {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Effort {
+    Default,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+    Max,
+    Ultra,
+}
+
+impl Effort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Ultra => "ultra",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "default" => Some(Self::Default),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "xhigh" => Some(Self::Xhigh),
+            "max" => Some(Self::Max),
+            "ultra" => Some(Self::Ultra),
+            _ => None,
+        }
+    }
+
+    pub fn validate(self, driver: Option<ChatDriver>) -> anyhow::Result<()> {
+        match driver {
+            Some(ChatDriver::Codex) => Ok(()),
+            Some(ChatDriver::Claude) if self != Self::Ultra => Ok(()),
+            _ => anyhow::bail!("this agent does not support {} effort", self.as_str()),
+        }
+    }
+}
+
 /// "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide
 /// what is safe; "full" never asks.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -166,6 +213,8 @@ pub struct Session {
     pub kind: SessionKind,
     pub agent: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub effort: Option<Effort>,
     /// What the agent says it runs, with its effort, e.g. "Opus 5.5 · medium effort"; None until a chat agent reports it.
     #[serde(default)]
     pub model_label: Option<String>,

@@ -239,16 +239,32 @@ describe("Saturn desktop", () => {
       .first()
       .click();
     const composer = page.getByRole("region", { name: "New session" });
-    await composer.getByRole("button", { name: "Agent and model" }).click();
-    await composer.getByRole("menuitemradio", { name: /^fake/ }).click();
+    const picker = composer.getByRole("button", { name: "Agent and model" });
+    await picker.click();
+    await composer.getByRole("group", { name: "Agents" }).getByRole("menuitemradio", { name: "fake", exact: true }).click();
+    await composer.getByRole("menuitemradio", { name: "fake default" }).click();
+    const reasoning = composer.getByRole("group", { name: "Reasoning" });
+    await reasoning.getByRole("menuitemradio", { name: "High", exact: true }).click();
+    expect(await picker.innerText()).toContain("High");
+    await picker.click();
     await composer.getByRole("radio", { name: "Chat" }).click();
     await composer.getByRole("textbox", { name: "Prompt" }).fill("first message");
     await composer.getByRole("button", { name: "Start session" }).click();
     await page.locator(".chat-assistant", { hasText: "echo: first message" }).waitFor();
+    const session = await eventually("the agent received high effort", async () =>
+      (await sessions()).find((s) => s.title === "first message" && s.effort === "high" && s.modelLabel === "Opus 5.5 · high effort"),
+    );
+    const chatPicker = page.getByRole("button", { name: "Model and reasoning" });
+    await chatPicker.click();
+    await page.getByRole("menuitemradio", { name: "Extra High", exact: true }).click();
+    await eventually("the updated reasoning level", async () => (await sessions()).find((s) => s.id === session.id)?.effort === "xhigh");
     const input = page.locator(".chat:not(.hidden) .chat-input textarea");
     await input.fill("second message");
     await input.press("Enter");
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
+    await eventually("the agent resumed with the new effort", async () =>
+      (await sessions()).find((s) => s.id === session.id && s.ref === session.ref && s.modelLabel === "Opus 5.5 · xhigh effort"),
+    );
     expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
   });
 

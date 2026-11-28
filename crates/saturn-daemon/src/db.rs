@@ -4,8 +4,8 @@ use std::sync::{LazyLock, Mutex};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use saturn_base::protocol::{
-    Access, ChatDriver, MARK_CLOSE, MARK_OPEN, Project, Sample, Session, SessionHit, SessionKind,
-    SessionStatus, SessionView, Spend, TestRun, TestStatus, TokenUse,
+    Access, ChatDriver, Effort, MARK_CLOSE, MARK_OPEN, Project, Sample, Session, SessionHit,
+    SessionKind, SessionStatus, SessionView, Spend, TestRun, TestStatus, TokenUse,
 };
 
 /// How long machine samples are kept.
@@ -92,6 +92,7 @@ const COLUMNS: &[(&str, &str)] = &[
     ("parent_id", "text"),
     ("model_label", "text"),
     ("refs", "text not null default '{}'"),
+    ("effort", "text"),
 ];
 
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}_]+").unwrap());
@@ -131,6 +132,10 @@ fn to_session(r: &Row) -> rusqlite::Result<Session> {
         kind: SessionKind::parse(&r.get::<_, String>("kind")?),
         agent: r.get("agent")?,
         model: r.get("model")?,
+        effort: r
+            .get::<_, Option<String>>("effort")?
+            .as_deref()
+            .and_then(Effort::parse),
         model_label: r.get("model_label")?,
         command: serde_json::from_str(&command).unwrap_or_default(),
         title: r.get("title")?,
@@ -277,15 +282,15 @@ impl Store {
         let command = serde_json::to_string(&x.command).unwrap_or_else(|_| "[]".into());
         let r = self.conn().execute(
             "insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
-               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label, refs)
-             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label, refs, effort)
+             values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              on conflict(id) do update set title = excluded.title, title_locked = excluded.title_locked,
                status = excluded.status, exit_code = excluded.exit_code, archived = excluded.archived,
                last_activity = excluded.last_activity, command = excluded.command,
                settled_at = excluded.settled_at, summary_path = excluded.summary_path,
                view = excluded.view, driver = excluded.driver, ref = excluded.ref, access = excluded.access,
                kind = excluded.kind, agent = excluded.agent, model_label = excluded.model_label, model = excluded.model,
-               refs = excluded.refs",
+               refs = excluded.refs, effort = excluded.effort",
             params![
                 x.id,
                 x.project_id,
@@ -313,6 +318,7 @@ impl Store {
                 x.parent_id,
                 x.model_label,
                 serde_json::to_string(&x.refs).unwrap_or_else(|_| "{}".into()),
+                x.effort.map(Effort::as_str),
             ],
         );
         if let Err(e) = r {
@@ -534,6 +540,7 @@ mod tests {
             agent: Some("claude".into()),
             model: Some("opus".into()),
             model_label: None,
+            effort: None,
             command: vec!["sh".into()],
             title: title.into(),
             title_locked: false,

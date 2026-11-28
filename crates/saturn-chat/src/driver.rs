@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use saturn_base::env::inherited_env;
 use saturn_base::images::{ImageStore, StoredImage};
-use saturn_base::protocol::{Access, ApprovalDecision, ChatItem, TokenUse};
+use saturn_base::protocol::{Access, ApprovalDecision, ChatDriver, ChatItem, Effort, TokenUse};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -31,6 +31,7 @@ pub struct AgentOpts {
     pub label: Option<String>,
     pub cwd: String,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub access: Access,
     pub env: BTreeMap<String, String>,
     /// An MCP server the agent gets for this session only, with its tools allowed without asking.
@@ -45,6 +46,7 @@ impl AgentOpts {
             label: self.label,
             cwd: self.cwd,
             model: self.model,
+            effort: self.effort,
             ref_,
             access: self.access,
             env: self.env,
@@ -63,6 +65,7 @@ pub struct DriverOpts {
     pub label: Option<String>,
     pub cwd: String,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     /// The agent's session or thread id; None starts a new one.
     pub ref_: Option<String>,
     pub access: Access,
@@ -71,6 +74,19 @@ pub struct DriverOpts {
     pub mcp: Option<McpServer>,
     /// Where images in messages are kept, both those sent and those found in the agent's history.
     pub images: ImageStore,
+}
+
+pub fn effort_args(driver: Option<ChatDriver>, effort: Option<Effort>) -> Vec<String> {
+    match (driver, effort.filter(|e| *e != Effort::Default)) {
+        (Some(ChatDriver::Claude), Some(e)) => vec!["--effort".into(), e.as_str().into()],
+        (Some(ChatDriver::Codex), Some(e)) => {
+            vec![
+                "-c".into(),
+                format!("model_reasoning_effort={:?}", e.as_str()),
+            ]
+        }
+        _ => vec![],
+    }
 }
 
 #[derive(Clone, Debug, Default)]

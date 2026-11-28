@@ -5,7 +5,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 use saturn_base::images::ImageStore;
-use saturn_base::protocol::{Access, ApprovalDecision, ChatApproval, ChatItem, Tone, ToolStatus};
+use saturn_base::protocol::{
+    Access, ApprovalDecision, ChatApproval, ChatDriver, ChatItem, Tone, ToolStatus,
+};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -466,6 +468,10 @@ impl ClaudeDriver {
             args.extend(["--model".into(), m.to_string()]);
         }
         args.extend(claude_access_args(o.access));
+        args.extend(crate::driver::effort_args(
+            Some(ChatDriver::Claude),
+            o.effort,
+        ));
         args.extend(claude_mcp_args(o.mcp.as_ref()));
         let mut po = o.clone();
         if o.mcp.is_some() {

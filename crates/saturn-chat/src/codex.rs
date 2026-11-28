@@ -7,7 +7,9 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
 use saturn_base::images::ImageStore;
-use saturn_base::protocol::{Access, ApprovalDecision, ChatApproval, ChatItem, Tone, ToolStatus};
+use saturn_base::protocol::{
+    Access, ApprovalDecision, ChatApproval, ChatItem, Effort, Tone, ToolStatus,
+};
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
@@ -397,6 +399,7 @@ struct State {
     pending: HashMap<u64, Reply>,
     requests: HashMap<String, Request>,
     thread: String,
+    effort: Option<Effort>,
     turn: Option<String>,
     queue: Vec<Prompt>,
 }
@@ -430,6 +433,7 @@ impl CodexDriver {
                 pending: HashMap::new(),
                 requests: HashMap::new(),
                 thread: String::new(),
+                effort: None,
                 turn: None,
                 queue: Vec::new(),
             }),
@@ -489,8 +493,11 @@ impl Shared {
         rx
     }
 
-    fn report_model(&self, r: &Json) {
-        let label = model_label(r.str("model"), r.str("reasoningEffort"));
+    fn report_model(&self, r: &Json, effort: Option<Effort>) {
+        let level = effort
+            .map(Effort::as_str)
+            .unwrap_or_else(|| r.str("reasoningEffort"));
+        let label = model_label(r.str("model"), level);
         if !label.is_empty() {
             (self.hooks.model)(label);
         }
@@ -500,6 +507,37 @@ impl Shared {
         self.request(method, params)
             .await
             .unwrap_or_else(|_| Err("codex stopped".into()))
+    }
+
+    async fn default_effort(&self, model: &str) -> Result<Effort, String> {
+        if let Ok(res) = self.call("config/read", json!({ "cwd": self.cwd })).await
+            && let Some(effort) = Effort::parse(res.obj("config").str("model_reasoning_effort"))
+            && effort != Effort::Default
+        {
+            return Ok(effort);
+        }
+        let mut cursor = Value::Null;
+        loop {
+            let res = self
+                .call(
+                    "model/list",
+                    json!({ "includeHidden": true, "cursor": cursor }),
+                )
+                .await?;
+            if let Some(effort) = res.arr("data").iter().map(obj).find_map(|m| {
+                if m.str("model") == model {
+                    Effort::parse(m.str("defaultReasoningEffort"))
+                } else {
+                    None
+                }
+            }) {
+                return Ok(effort);
+            }
+            if res.str("nextCursor").is_empty() {
+                return Err(format!("Codex did not report a default effort for {model}"));
+            }
+            cursor = res.val("nextCursor").clone();
+        }
     }
 
     async fn open(self: Arc<Self>, o: DriverOpts, done: LatchSet<()>) -> Result<(), String> {
@@ -528,6 +566,9 @@ impl Shared {
             .map(|(k, v)| (format!("shell_environment_policy.set.{k}"), json!(v)))
             .collect();
         config.extend(codex_mcp_config(o.mcp.as_ref()));
+        if let Some(effort) = o.effort.filter(|e| *e != Effort::Default) {
+            config.insert("model_reasoning_effort".into(), json!(effort));
+        }
         let mut base = Map::new();
         base.insert("cwd".into(), json!(o.cwd));
         base.extend(codex_policy(o.access));
@@ -535,52 +576,50 @@ impl Shared {
             base.insert("model".into(), json!(m));
         }
         base.insert("config".into(), Value::Object(config));
-        if let Some(r) = &o.ref_ {
-            let mut params = Map::new();
-            params.insert("threadId".into(), json!(r));
-            params.extend(base);
-            let res = self.call("thread/resume", Value::Object(params)).await?;
-            self.report_model(&res);
-            let thread = res.obj("thread");
-            let id = if thread.str("id").is_empty() {
-                r.clone()
-            } else {
-                thread.str("id").to_string()
-            };
-            let items: Vec<ChatItem> = thread
-                .arr("turns")
-                .iter()
-                .flat_map(|t| obj(t).arr("items").iter())
-                .filter_map(|it| codex_item(it, &self.cwd, Some(&self.images)))
-                .filter(|x| !matches!(x, ChatItem::Reasoning { text, .. } if text.is_empty()))
-                .collect();
-            if let Ok(mut st) = self.state.lock() {
-                st.thread = id;
-            }
-            if let Ok(mut log) = self.hooks.log.lock() {
-                log.reset(items);
-            }
+        let method = if let Some(r) = &o.ref_ {
+            base.insert("threadId".into(), json!(r));
+            "thread/resume"
         } else {
-            let res = self.call("thread/start", Value::Object(base)).await?;
-            self.report_model(&res);
-            let id = res.obj("thread").str("id").to_string();
-            if let Ok(mut st) = self.state.lock() {
-                st.thread = id.clone();
-            }
-            (self.hooks.ref_)(id);
-            if let Ok(mut log) = self.hooks.log.lock() {
-                let items = if log.ready {
-                    log.items().to_vec()
-                } else {
-                    Vec::new()
-                };
-                log.reset(items);
-            }
+            "thread/start"
+        };
+        let res = self.call(method, Value::Object(base)).await?;
+        let effort = match o.effort {
+            Some(Effort::Default) => Some(self.default_effort(res.str("model")).await?),
+            effort => effort,
+        };
+        let thread = res.obj("thread");
+        let id = match thread.str("id") {
+            "" => o.ref_.clone().unwrap_or_default(),
+            id => id.to_string(),
+        };
+        self.report_model(&res, effort);
+        if o.ref_.is_none() {
+            (self.hooks.ref_)(id.clone());
+        }
+        if let Ok(mut log) = self.hooks.log.lock() {
+            let items = if o.ref_.is_some() {
+                thread
+                    .arr("turns")
+                    .iter()
+                    .flat_map(|t| obj(t).arr("items").iter())
+                    .filter_map(|it| codex_item(it, &self.cwd, Some(&self.images)))
+                    .filter(|x| !matches!(x, ChatItem::Reasoning { text, .. } if text.is_empty()))
+                    .collect()
+            } else if log.ready {
+                log.items().to_vec()
+            } else {
+                Vec::new()
+            };
+            log.reset(items);
         }
         let queued = self
             .state
             .lock()
-            .map(|mut st| std::mem::take(&mut st.queue))
+            .map(|mut st| {
+                st.thread = id;
+                st.effort = effort;
+                std::mem::take(&mut st.queue)
+            })
             .unwrap_or_default();
         for p in queued {
             self.start_turn(p);
@@ -768,12 +807,17 @@ impl Shared {
                 .iter()
                 .map(|i| json!({ "type": "localImage", "path": i.path })),
         );
-        let thread = self
+        let (thread, effort) = self
             .state
             .lock()
-            .map(|st| st.thread.clone())
+            .map(|st| (st.thread.clone(), st.effort))
             .unwrap_or_default();
-        let rx = self.request("turn/start", json!({ "threadId": thread, "input": input }));
+        let mut params = json!({ "threadId": thread, "input": input });
+        // Resuming an already loaded shared thread keeps its running configuration.
+        if let Some(effort) = effort {
+            params["effort"] = json!(effort);
+        }
+        let rx = self.request("turn/start", params);
         let s = self.clone();
         tokio::spawn(async move {
             if let Err(e) = rx.await.unwrap_or_else(|_| Err("codex stopped".into()))

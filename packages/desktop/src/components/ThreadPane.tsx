@@ -98,7 +98,7 @@ export function ThreadPane() {
       </div>
       <h2 class="label">New sessions</h2>
       <div class="group">
-        <Row label="Start with" hint={prefs().new_session === "last" ? "The agent, model and view you used last." : "The same agent every time."}>
+        <Row label="Start with" hint={prefs().new_session === "last" ? "The agent, model, effort and view you used last." : "The same agent every time."}>
           <Segmented<NewSession>
             label="Start with"
             value={prefs().new_session}

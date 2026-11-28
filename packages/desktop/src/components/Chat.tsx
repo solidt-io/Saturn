@@ -1,10 +1,11 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
-import type { ApprovalDecision, ChatApproval, ChatItem, ImageUpload } from "@saturn/protocol";
+import type { ApprovalDecision, ChatApproval, ChatItem, Effort, ImageUpload } from "@saturn/protocol";
 import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
-import { ACCESS, Popover } from "./Composer.tsx";
+import { ACCESS } from "./Composer.tsx";
+import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { prefs } from "../prefs.ts";
@@ -141,6 +142,7 @@ export function Chat(p: { id: string; visible: boolean }) {
   let picker!: HTMLInputElement;
   const [text, setText] = createSignal("");
   const [sending, setSending] = createSignal(false);
+  const [changingModel, setChangingModel] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
   const images = usePending();
   const [queue, setQueue] = createSignal<Queued[]>([]);
@@ -156,6 +158,30 @@ export function Chat(p: { id: string; visible: boolean }) {
   const chat = () => st.chats[p.id];
   const session = () => st.sessions[p.id];
   const access = () => ACCESS.find((a) => a.value === (session()?.access ?? "ask"));
+  const reported = () => session()?.modelLabel?.match(/^(.*?) · (\w+) effort$/);
+  const selectedEffort = () => {
+    const effort = session()?.effort;
+    return effort === "default" ? null : (effort ?? null);
+  };
+  const displayedEffort = () => {
+    const effort = reported()?.[2] ?? selectedEffort();
+    return effort ? effortLabels[effort as Effort] ?? effort : "";
+  };
+  const changeModel = async (change: Promise<unknown>) => {
+    setChangingModel(true);
+    await attempt(change);
+    setChangingModel(false);
+    ta.focus();
+  };
+  const setEffort = (effort: Effort | null) => {
+    if (changingModel() || chat()?.busy || sending()) return;
+    void changeModel(call("chat.effort", { id: p.id, effort }));
+  };
+  const pickModel = (agent: string, model: string) => {
+    if (changingModel() || chat()?.busy || sending()) return;
+    if (agent === session()?.agent && model === (session()?.model ?? "")) return;
+    void changeModel(call("chat.switch", { id: p.id, agent, model }).then(() => loadChat(p.id)));
+  };
 
   createEffect(() => {
     if (connOf(p.id) === "open" && p.visible && !chat()) void loadChat(p.id);
@@ -203,7 +229,7 @@ export function Chat(p: { id: string; visible: boolean }) {
   // While the agent works a message waits here; steering also stops the agent so it goes out sooner.
   const send = async () => {
     const m: Queued = { text: text().trim(), images: images.uploads() };
-    if ((!m.text && !m.images.length) || sending()) return;
+    if ((!m.text && !m.images.length) || sending() || changingModel()) return;
     if (chat()?.busy || queue().length) {
       setQueue([...queue(), m]);
       clearInput();
@@ -390,6 +416,10 @@ export function Chat(p: { id: string; visible: boolean }) {
                 ta.focus();
               }}
             />
+            <span class="tag" title={access()?.title}>
+              {access()?.label}
+            </span>
+            <span class="grow" />
             <Show
               when={session()?.driver}
               fallback={
@@ -398,55 +428,21 @@ export function Chat(p: { id: string; visible: boolean }) {
                 </span>
               }
             >
-              <Popover
-                label="Switch agent"
-                title="Switch this conversation to another agent or model"
-                face={
-                  <span class="ns-agent">
-                    <b>{session()?.agent ?? "agent"}</b>
-                    <span class="muted">{session()?.modelLabel ?? session()?.model ?? "default"}</span>
-                  </span>
-                }
-              >
-                {(done) => (
-                  <>
-                    <For each={agentsOf(machineOf(p.id)).filter((a) => a.chat)}>
-                      {(a) => (
-                        <div class="ns-group">
-                          <div class="ns-group-head">
-                            <span>{a.name}</span>
-                            <Show when={a.name === session()?.agent}><span class="muted">now</span></Show>
-                          </div>
-                          <For each={a.models.length ? a.models : [""]}>
-                            {(m) => (
-                              <button
-                                role="menuitemradio"
-                                aria-checked={a.name === session()?.agent && m === (session()?.model ?? "")}
-                                classList={{ "ns-item": true, on: a.name === session()?.agent && m === (session()?.model ?? "") }}
-                                aria-label={`${a.name} ${m || "default"}`}
-                                onClick={() => {
-                                  void attempt(
-                                    call("chat.switch", { id: p.id, agent: a.name, model: m }).then(() => loadChat(p.id)),
-                                  );
-                                  done();
-                                }}
-                              >
-                                <span>{m || "default model"}</span>
-                              </button>
-                            )}
-                          </For>
-                        </div>
-                      )}
-                    </For>
-                    <p class="muted small">Switching keeps each agent's own thread; the first switch carries this conversation over as context.</p>
-                  </>
-                )}
-              </Popover>
+              <ModelPicker
+                label="Model and reasoning"
+                title={chat()?.busy ? "Wait for the agent to finish before changing model or effort" : "Switch agent, model or reasoning"}
+                disabled={changingModel() || chat()?.busy || sending()}
+                reasoning={session()?.effort !== undefined}
+                agents={agentsOf(p.id).filter((agent) => agent.chat)}
+                agent={session()?.agent ?? session()?.driver ?? ""}
+                model={session()?.model ?? ""}
+                reportedModel={reported()?.[1] || session()?.modelLabel || undefined}
+                reportedEffort={displayedEffort()}
+                effort={selectedEffort()}
+                pickModel={pickModel}
+                pickEffort={setEffort}
+              />
             </Show>
-            <span class="tag" title={access()?.title}>
-              {access()?.label}
-            </span>
-            <span class="grow" />
             <Show when={chat()?.busy}>
               <button class="send stop" onClick={() => void attempt(call("chat.interrupt", { id: p.id }))} aria-label="Stop" title="Stop the agent">
                 <Icon name="stop" size={14} />
@@ -455,7 +451,7 @@ export function Chat(p: { id: string; visible: boolean }) {
             <Show when={!chat()?.busy || text().trim() || images.list().length}>
               <button
                 class="send"
-                disabled={(!text().trim() && !images.list().length) || sending()}
+                disabled={(!text().trim() && !images.list().length) || sending() || changingModel()}
                 onClick={() => void send()}
                 aria-label={chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Queue") : "Send"}
                 title={`${chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Send when the agent is done") : "Send"} (${sendHint()})`}

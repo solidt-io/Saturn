@@ -37,7 +37,7 @@ if (!args.includes("--input-format")) {
     out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(0, 3) } } });
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(3) } } });
-    const a = { type: "assistant", uuid: `a${n}`, message: { id: mid, role: "assistant", content: [{ type: "text", text }] } };
+    const a = { type: "assistant", uuid: `a${process.pid}-${n}`, message: { id: mid, role: "assistant", content: [{ type: "text", text }] } };
     out(a);
     log(a);
     const used = { inputTokens: 40, outputTokens: text.length, cacheReadInputTokens: 1200, cacheCreationInputTokens: 0, costUSD: 0.01 };
@@ -51,12 +51,12 @@ if (!args.includes("--input-format")) {
       const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
       // Reports what arrived, so a test sees the image made it through whole.
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
-      log({ type: "user", uuid: `u${n}`, message: { role: "user", content } });
+      log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
       else if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
       else reply(`echo: ${text}`);
     } else if (m.type === "control_request" && m.request.subtype === "get_settings") {
-      out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { applied: { model: "claude-opus-5-5", effort: "medium" } } } });
+      out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { applied: { model: "claude-opus-5-5", effort: flag("--effort") ?? "medium" } } } });
     } else if (m.type === "control_response") {
       reply(m.response.response.behavior === "allow" ? "ran it" : "declined");
     }
