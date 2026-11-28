@@ -274,6 +274,11 @@ struct Preview {
 }
 
 #[derive(Deserialize)]
+struct Endpoint {
+    endpoint: String,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ComposeStart {
     project_id: String,
@@ -733,6 +738,21 @@ impl Core {
                 ok(c.chat.state(&c.session(&a.id)?))
             }
             "chat.statuses" => ok(c.chat.statuses()),
+            "push.key" => ok(json!({ "key": c.push.public_key() })),
+            "push.register" => {
+                c.push.register(p(params)?)?;
+                Ok(Value::Null)
+            }
+            "push.unregister" => {
+                let a: Endpoint = p(params)?;
+                c.push.unregister(&a.endpoint);
+                Ok(Value::Null)
+            }
+            "push.test" => {
+                let a: Endpoint = p(params)?;
+                c.push.test(&a.endpoint).await?;
+                Ok(Value::Null)
+            }
             "chat.send" => {
                 let a: ChatSend = p(params)?;
                 if a.text.trim().is_empty() && a.images.is_empty() {

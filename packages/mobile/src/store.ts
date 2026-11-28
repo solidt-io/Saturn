@@ -48,14 +48,13 @@ export function getState(): State {
   return state;
 }
 
+export function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}
+
 export function useStore<T>(pick: (s: State) => T): T {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => pick(state),
-  );
+  return useSyncExternalStore(subscribe, () => pick(state));
 }
 
 export function call<M extends Method>(machine: string, method: M, params: Params<M>): Promise<Result<M>> {

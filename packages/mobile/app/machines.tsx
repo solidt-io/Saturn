@@ -1,6 +1,7 @@
-import { Alert, FlatList, StyleSheet, Text, View } from "react-native";
+import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
-import { unpair, useStore } from "../src/store.ts";
+import { forget, pushSupported, usePush } from "../src/push.ts";
+import { useStore } from "../src/store.ts";
 import { useColors } from "../src/theme.ts";
 import { Button, HeaderButton } from "../src/ui.tsx";
 
@@ -8,6 +9,7 @@ export default function Machines() {
   const c = useColors();
   const machines = useStore((s) => s.machines);
   const list = Object.values(machines);
+  const on = usePush().settings.on;
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <Stack.Screen options={{ headerRight: () => <HeaderButton label="Pair" onPress={() => router.push("/pair")} /> }} />
@@ -15,6 +17,18 @@ export default function Machines() {
         data={list}
         keyExtractor={(m) => m.pairing.name}
         contentContainerStyle={{ padding: 16, gap: 12 }}
+        ListHeaderComponent={
+          pushSupported ? (
+            <Pressable
+              onPress={() => router.push("/notifications")}
+              accessibilityRole="button"
+              style={({ pressed }) => [s.card, s.link, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}
+            >
+              <Text style={{ color: c.text, fontSize: 17, flex: 1 }}>Notifications</Text>
+              <Text style={{ color: c.sec, fontSize: 15 }}>{on ? "On" : "Off"} ›</Text>
+            </Pressable>
+          ) : undefined
+        }
         ListEmptyComponent={<Text style={{ color: c.sec, textAlign: "center", padding: 24 }}>No machines yet.</Text>}
         renderItem={({ item: m }) => {
           const state = m.conn === "open" ? "Connected" : m.conn === "connecting" ? "Connecting…" : (m.error ?? "Offline");
@@ -35,7 +49,7 @@ export default function Machines() {
                 onPress={() =>
                   Alert.alert(`Forget ${m.pairing.name}?`, "The phone drops its token. Pair again with saturn pair.", [
                     { text: "Cancel", style: "cancel" },
-                    { text: "Forget", style: "destructive", onPress: () => void unpair(m.pairing.name) },
+                    { text: "Forget", style: "destructive", onPress: () => void forget(m.pairing.name) },
                   ])
                 }
               />
@@ -50,4 +64,5 @@ export default function Machines() {
 const s = StyleSheet.create({
   card: { borderRadius: 14, padding: 14, gap: 8 },
   dot: { width: 9, height: 9, borderRadius: 5 },
+  link: { flexDirection: "row", alignItems: "center" },
 });

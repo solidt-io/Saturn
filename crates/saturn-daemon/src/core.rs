@@ -66,6 +66,7 @@ pub struct Core {
     pub store: Store,
     pub pty: Arc<PtyManager>,
     pub chat: Arc<saturn_chat::hub::ChatHub>,
+    pub push: Arc<crate::push::Push>,
     pub images: ImageStore,
     pub paths: Paths,
     emitter: Arc<Emitter>,
@@ -118,10 +119,12 @@ impl Core {
         let images = ImageStore::new(paths.data.join("images"));
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
             let chat = crate::chat::hub(me.clone(), images.clone());
+            let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());
             Core {
                 store,
                 pty,
                 chat,
+                push,
                 images,
                 paths,
                 emitter,

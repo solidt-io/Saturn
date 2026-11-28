@@ -120,6 +120,15 @@ bun run start                    # Metro for the development build, from package
 
 Outside Nix, `bun run android` in `packages/mobile` builds and installs it with your own Android SDK. iOS needs a Mac: `bun run ios`.
 
+#### Notifications
+
+On Android the app can tell you when a chat waits for an approval and when it finishes a turn, while the app is closed. It uses [UnifiedPush](https://unifiedpush.org), so no Google account or Saturn server is involved: a distributor app on the phone keeps one connection to a push server, and saturnd posts to that server.
+
+1. Install a distributor, such as the [ntfy app](https://ntfy.sh) (F-Droid or Play). Point it at your own ntfy server under **Settings → Default server**, or keep ntfy.sh. Allow it to run in the background when it asks, or messages wait until it is opened.
+2. In Saturn, **Machines → Notifications** turns them on and picks what to hear about. Each paired machine registers the phone by itself the next time it connects, and **Send a test** shows that the path works.
+
+saturnd encrypts each message for the phone (RFC 8291) and signs it with its own VAPID key (RFC 8292), so the push server only sees ciphertext. The key and the registered phones are kept in `state/push.json`. A notification opens its chat, goes away when the approval is answered elsewhere, and is not shown while the app is open. Delegated tasks report to the chat that started them, not to the phone. Notifications on iPhone are not built yet.
+
 ### Sync
 
 Each machine keeps its own settings, so a machine you sit at now and then does not get in the way of the one you use every day. **Sync** in Environments copies them from this machine to the ones you pick: the app's settings (`[app]`: appearance, Thread, machine icons), shortcuts (`keys.toml`), and plugins and themes (the plugins folder and `[plugins]`). **Sync now** copies once; **Keep in sync** sends each change made here a moment later, and catches up a machine that was offline when it is back. Only changes are sent, so a machine that starts with older settings does not overwrite the others, and a machine that already has the same writes nothing, which keeps two machines that sync to each other from echoing. Plugin files are added or replaced, never deleted, and the sync settings themselves (`sync_*`) stay on each machine. Saturn on the other machine needs the same version or newer.
@@ -516,7 +525,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun t
 
 Per-session token counts. They are drawn in the design canvas.
 
-Push notifications for the phone app. Until then it shows what waits on you when it is open.
+Notifications on iPhone; the phone app shows what waits on you there only while it is open.
 
 ## License
 

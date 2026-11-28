@@ -14,12 +14,15 @@ saturn-forge = { path = "crates/saturn-forge" }
 saturn-repo = { path = "crates/saturn-repo" }
 saturn-tools = { path = "crates/saturn-tools" }
 saturn-cli = { path = "crates/saturn-cli" }
+aes-gcm = "0.10"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3"
+hkdf = "0.12"
 libc = "0.2"
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
 portable-pty = "0.9"
 qrcode = { version = "0.14", default-features = false }
 quick-xml = { version = "0.38", features = ["serialize"] }
