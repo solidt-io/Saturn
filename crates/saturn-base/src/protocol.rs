@@ -185,6 +185,9 @@ pub struct Session {
     /// The agent's own session or thread id, used to resume it in either view.
     #[serde(rename = "ref")]
     pub ref_: Option<String>,
+    /// Threads other agents have had on this session, agent name to the agent's own id; the active one is in `ref`.
+    #[serde(default)]
+    pub refs: BTreeMap<String, String>,
     pub access: Access,
     /// Set when another session's agent started this one as a task; it is shown as a card in that chat instead of a tab.
     pub parent_id: Option<String>,
@@ -922,6 +925,13 @@ pub struct Hello {
 #[serde(rename_all = "camelCase")]
 pub struct ImageUpload {
     pub media_type: String,
+    pub data: String,
+}
+
+/// Any file sent from the client, base64; the agent gets a path to it, not its contents.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FileUpload {
+    pub name: String,
     pub data: String,
 }
 

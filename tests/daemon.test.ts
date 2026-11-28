@@ -128,6 +128,20 @@ describe("saturnd", () => {
     expect(scrollback).toContain(`agent: fix "it"; now`);
   });
 
+  it("puts attached files in the session's tmp folder and gives the agent their paths", async () => {
+    const data = Buffer.from("hello file").toString("base64");
+    const s = await client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "", files: [{ name: "notes.txt", data }] });
+    expect(s.title).toBe("notes.txt");
+    await new Promise((r) => setTimeout(r, 400));
+    const { scrollback } = await client.call("pty.attach", { id: s.id, cols: 400, rows: 24 });
+    const path = scrollback.match(/- file: (\S+)/)?.[1] ?? "";
+    expect(path).toEndWith(`tmp/${s.id}/files/notes.txt`);
+    expect(readFileSync(path, "utf8")).toBe("hello file");
+    await client.call("sessions.kill", { id: s.id });
+    const big = Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64");
+    await expect(client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
+  });
+
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
     let chat: ChatState | null = null;
     let deltas = "";
@@ -292,6 +306,43 @@ describe("saturnd", () => {
     await client.call("chat.send", { id: s.id, text: "again" });
     await fourth;
     expect((await texts()).at(-1)).toBe("echo: again (m2)");
+  });
+
+  it("switches a chat to another agent and back, keeping each thread", async () => {
+    let sid: string | undefined;
+    const idle = () => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const texts = async (): Promise<string[]> => (await client.call("chat.get", { id: sid! })).items.map((i) => ("text" in i ? i.text : i.kind));
+    const session = async () => (await client.call("sessions.list", {})).find((x) => x.id === sid)!;
+    const first = idle();
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    sid = s.id;
+    await first;
+    const claudeRef = (await session()).ref!;
+    expect(claudeRef).toMatch(/^[0-9a-f-]{36}$/);
+
+    // The ACP agent has no thread yet, so it gets the conversation so far as its first message.
+    const second = idle();
+    const switched = await client.call("chat.switch", { id: sid, agent: "acpfake" });
+    expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, refs: { fake: claudeRef } });
+    await second;
+    const after = await texts();
+    expect(after[0]).toContain("transcript with fake");
+    expect(after[0]).toContain("echo: hello");
+    expect(after[1].startsWith("echo: Continue the conversation")).toBe(true);
+    const acpRef = (await session()).ref!;
+    expect(acpRef).toMatch(/^[0-9a-f-]{36}$/);
+
+    // Back to the first agent: its own thread resumes, with the history it already had.
+    const back = await client.call("chat.switch", { id: sid, agent: "fake", model: "m" });
+    expect(back).toMatchObject({ agent: "fake", driver: "claude", ref: claudeRef, refs: { acpfake: acpRef } });
+    const resumed = await texts();
+    expect(resumed[0]).toBe("hello");
+    expect(resumed.at(-1)).toBe("echo: hello");
+    const fourth = idle();
+    await client.call("chat.send", { id: s.id, text: "and more" });
+    await fourth;
+    expect((await texts()).at(-1)).toBe("echo: and more");
+    await expect(client.call("chat.switch", { id: sid, agent: "echo" })).rejects.toThrow(/no chat view/);
   });
 
   it("sends images to chat agents and keeps them in the history", async () => {

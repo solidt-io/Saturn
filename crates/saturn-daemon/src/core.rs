@@ -20,11 +20,14 @@ use crate::util::{exists, id, now, title_from};
 pub const VERSION: &str = "0.1.0";
 pub const WIKI_PROJECT: &str = "wiki";
 pub const MAX_IMAGES: usize = 10;
+/// Uploads ride in one websocket message, which saturnd caps at 16 MB.
+pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 pub type R<T> = anyhow::Result<T>;
 
 #[derive(Default, Clone)]
 pub struct StartInput {
+    pub id: Option<String>,
     pub repo: Option<String>,
     pub branch: Option<String>,
     pub kind: Option<SessionKind>,
@@ -426,7 +429,7 @@ impl Core {
                 .and_then(|d| d.chat)
         });
         let s = Session {
-            id: id(),
+            id: input.id.unwrap_or_else(id),
             project_id: project.id.clone(),
             repo: loc.repo,
             branch: loc.branch,
@@ -450,6 +453,7 @@ impl Core {
             view,
             driver,
             ref_: input.ref_,
+            refs: BTreeMap::new(),
             access: input.access.unwrap_or(DEFAULT_ACCESS),
             parent_id: input.parent_id,
             model_label: None,
@@ -577,6 +581,77 @@ impl Core {
         Ok(s)
     }
 
+    /// Moves a chat session to another agent. Each agent keeps its own thread in `refs`; the first
+    /// switch to an agent without one gets the conversation so far as its first message, so the
+    /// work continues with the context intact.
+    pub async fn switch_chat(&self, sid: &str, agent: &str, model: Option<String>) -> R<Session> {
+        let s = self.session(sid)?;
+        if s.view != SessionView::Chat || s.driver.is_none() {
+            anyhow::bail!("this session has no chat to switch");
+        }
+        if s.archived {
+            anyhow::bail!("that session is archived");
+        }
+        if self.chat.busy(sid) {
+            anyhow::bail!("wait for the agent to finish before switching");
+        }
+        let def = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|d| d.name == agent)
+            .ok_or_else(|| anyhow::anyhow!("no agent called {agent}"))?;
+        let driver = def
+            .chat
+            .ok_or_else(|| anyhow::anyhow!("{agent} has no chat view"))?;
+        let same = s.agent.as_deref() == Some(agent);
+        if same && model == s.model {
+            return Ok(s);
+        }
+        let old = s
+            .agent
+            .clone()
+            .or_else(|| s.driver.map(|d| d.as_str().to_string()))
+            .unwrap_or_else(|| "the previous agent".into());
+        let transcript = if same {
+            String::new()
+        } else {
+            self.chat.text(&s)
+        };
+        self.chat.stop(sid).await;
+        self.chat.forget(sid);
+        let mut refs = s.refs.clone();
+        if !same
+            && let Some(r) = &s.ref_
+        {
+            refs.insert(old.clone(), r.clone());
+        }
+        let ref_ = if same {
+            s.ref_.clone()
+        } else {
+            refs.remove(agent)
+        };
+        self.patch(sid, |x| {
+            x.agent = Some(agent.to_string());
+            x.model = model.filter(|m| !m.is_empty());
+            x.driver = Some(driver);
+            x.model_label = None;
+            x.ref_ = ref_;
+            x.refs = refs;
+        })
+        .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
+        if !same && self.session(sid)?.ref_.is_none() && !transcript.is_empty() {
+            let cur = self.session(sid)?;
+            let prompt = format!(
+                "Continue the conversation below. It began with {old}, another agent, and its transcript follows for context. Do not repeat or redo anything; answer with a one-line acknowledgement that you are up to date, and wait for the next message.\n\n--- transcript with {old} ---\n\n{transcript}\n\n--- end of transcript ---"
+            );
+            if let Err(e) = self.send_chat(&cur, prompt.into()) {
+                self.chat.notice(&cur, &e.to_string(), Tone::Error);
+            }
+        }
+        self.session(sid)
+    }
+
     pub fn task(&self, s: &Session) -> Task {
         let base = |status: TaskStatus, result: Option<String>, waiting_for: Vec<String>| Task {
             id: s.id.clone(),
@@ -694,6 +769,41 @@ impl Core {
             anyhow::bail!("send at most {MAX_IMAGES} images at a time");
         }
         images.iter().map(|u| self.images.upload(u)).collect()
+    }
+
+    /// Writes the files into the session's tmp folder and points the agent at them, so any agent can open them,
+    /// in the chat view or a terminal.
+    pub fn attach_files(
+        &self,
+        sid: &str,
+        attachments: &[Attachment],
+        files: &[FileUpload],
+    ) -> R<Vec<Attachment>> {
+        if files.len() > MAX_IMAGES {
+            anyhow::bail!("attach at most {MAX_IMAGES} files at a time");
+        }
+        let decoded: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| saturn_base::images::decode_b64(&f.data))
+            .collect();
+        let total: usize = decoded.iter().map(Vec::len).sum();
+        if total > MAX_FILE_BYTES {
+            anyhow::bail!(
+                "the files come to {:.1} MB; the limit is {} MB",
+                total as f64 / 1048576.0,
+                MAX_FILE_BYTES >> 20
+            );
+        }
+        let mut out = attachments.to_vec();
+        for (f, bytes) in files.iter().zip(&decoded) {
+            let path = saturn_tools::snapshots::attach(&self.paths.state, sid, &f.name, bytes)?;
+            out.push(Attachment {
+                kind: AttachmentKind::File,
+                label: f.name.clone(),
+                value: path.to_string_lossy().into_owned(),
+            });
+        }
+        Ok(out)
     }
 
     pub fn full_prompt(prompt: &str, attachments: &[Attachment]) -> String {

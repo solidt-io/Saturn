@@ -54,6 +54,8 @@ export interface Session {
   driver: ChatDriver | null;
   /** The agent's own session or thread id, used to resume it in either view. */
   ref: string | null;
+  /** Threads other agents have had on this session, by agent name; the active one is in `ref`. */
+  refs: Record<string, string>;
   access: Access;
   /** Set when another session's agent started this one as a task; it is shown as a card in that chat instead of a tab. */
   parentId: string | null;
@@ -516,6 +518,12 @@ export interface ImageUpload {
   data: string;
 }
 
+/** Any file sent from the client, base64; the agent gets a path to it in the session's tmp folder. */
+export interface FileUpload {
+  name: string;
+  data: string;
+}
+
 export interface Attachment {
   kind: "file" | "test" | "text";
   label: string;
@@ -628,6 +636,7 @@ export interface Methods {
   /** Sends a test notification to one registered phone and fails with the push server's answer. */
   "push.test": { params: { endpoint: string }; result: null };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
+  "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };
@@ -662,6 +671,7 @@ export interface Methods {
       attachments?: Attachment[];
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
       images?: ImageUpload[];
+      files?: FileUpload[];
       view?: SessionView;
       access?: Access;
     };
