@@ -278,6 +278,7 @@ struct Preview {
     #[serde(default)]
     attachments: Vec<Attachment>,
     access: Option<Access>,
+    effort: Option<Effort>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +303,13 @@ struct ComposeStart {
     files: Vec<FileUpload>,
     view: Option<SessionView>,
     access: Option<Access>,
+    effort: Option<Effort>,
+}
+
+#[derive(Deserialize)]
+struct ChatEffort {
+    id: String,
+    effort: Option<Effort>,
 }
 
 #[derive(Deserialize)]
@@ -744,6 +752,7 @@ impl Core {
 
             "chat.get" => {
                 let a: Id = p(params)?;
+                let _guard = c.chat_lifecycle.lock().await;
                 ok(c.chat.state(&c.session(&a.id)?))
             }
             "chat.statuses" => ok(c.chat.statuses()),
@@ -762,6 +771,10 @@ impl Core {
                 c.push.test(&a.endpoint).await?;
                 Ok(Value::Null)
             }
+            "chat.effort" => {
+                let a: ChatEffort = p(params)?;
+                ok(c.set_chat_effort(&a.id, a.effort).await?)
+            }
             "chat.send" => {
                 let a: ChatSend = p(params)?;
                 if a.text.trim().is_empty() && a.images.is_empty() {
@@ -778,7 +791,7 @@ impl Core {
                 if s.archived {
                     c.patch(&a.id, |x| x.archived = false);
                 }
-                c.send_chat(&s, prompt)?;
+                c.send_chat(&s.id, prompt).await?;
                 Ok(Value::Null)
             }
             "images.get" => {
@@ -889,12 +902,13 @@ impl Core {
                 }
                 c.m().stopped.remove(&s.id);
                 c.send_chat(
-                    &s,
+                    &s.id,
                     saturn_chat::driver::Prompt {
                         text: a.text,
                         images: vec![],
                     },
-                )?;
+                )
+                .await?;
                 ok(c.task(&s))
             }
             "tasks.stop" => {
@@ -1078,6 +1092,7 @@ impl Core {
                     &a.attachments,
                     ref_,
                     a.access.unwrap_or(DEFAULT_ACCESS),
+                    a.effort,
                 )?;
                 let shown = display(&argv);
                 ok(json!({ "argv": argv, "display": shown }))
@@ -1518,6 +1533,9 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
         .ok_or_else(|| anyhow::anyhow!("unknown agent {}", a.agent))?;
     let project = c.project(&a.project_id)?;
     let access = a.access.unwrap_or(DEFAULT_ACCESS);
+    if let Some(effort) = a.effort {
+        effort.validate(def.chat)?;
+    }
     let base = StartInput {
         id: Some(sid.to_string()),
         repo: a.repo.clone(),
@@ -1530,6 +1548,7 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
         },
         agent: Some(a.agent.clone()),
         model: Some(a.model.clone()),
+        effort: a.effort,
         prompt: Some(a.prompt.trim().to_string()),
         access: Some(access),
         ..Default::default()
@@ -1567,6 +1586,7 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
         attachments,
         ref_.as_deref(),
         access,
+        a.effort,
     )?;
     ok(c.start(
         &project,

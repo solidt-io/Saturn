@@ -9,6 +9,7 @@ export type SessionStatus = "running" | "idle" | "exited";
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
 export type ChatDriver = "claude" | "codex" | "acp";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 /** "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide what is safe; "full" never asks. */
 export type Access = "ask" | "auto" | "full";
 export const DEFAULT_ACCESS: Access = "auto";
@@ -37,6 +38,8 @@ export interface Session {
   kind: SessionKind;
   agent: string | null;
   model: string | null;
+  /** Session override. "default" explicitly restores the agent's default. */
+  effort?: Effort | "default" | null;
   /** What the agent says it runs, with its effort, e.g. "Opus 5.5 · medium effort"; null until a chat agent reports it. */
   modelLabel: string | null;
   command: string[];
@@ -637,6 +640,7 @@ export interface Methods {
   "push.test": { params: { endpoint: string }; result: null };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
+  "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };
@@ -657,7 +661,7 @@ export interface Methods {
   "config.suggest": { params: { projectId: string; repo?: string }; result: { path: string; content: string } };
   "agents.list": { params: Record<string, never>; result: AgentDef[] };
   "compose.preview": {
-    params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access };
+    params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access; effort?: Effort };
     result: { argv: string[]; display: string };
   };
   "compose.start": {
@@ -667,6 +671,7 @@ export interface Methods {
       branch?: string;
       agent: string;
       model: string;
+      effort?: Effort;
       prompt: string;
       attachments?: Attachment[];
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */

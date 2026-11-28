@@ -36,6 +36,7 @@ pub struct StartInput {
     pub title: String,
     pub agent: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<Effort>,
     pub prompt: Option<String>,
     pub cwd: Option<String>,
     pub env: BTreeMap<String, String>,
@@ -70,6 +71,8 @@ pub struct Core {
     pub pty: Arc<PtyManager>,
     pub chat: Arc<saturn_chat::hub::ChatHub>,
     pub push: Arc<crate::push::Push>,
+    /// Chat starts, sends and view changes wait for any effort change to finish stopping the driver.
+    pub(crate) chat_lifecycle: tokio::sync::Mutex<()>,
     pub images: ImageStore,
     pub paths: Paths,
     emitter: Arc<Emitter>,
@@ -128,6 +131,7 @@ impl Core {
                 pty,
                 chat,
                 push,
+                chat_lifecycle: tokio::sync::Mutex::new(()),
                 images,
                 paths,
                 emitter,
@@ -437,6 +441,7 @@ impl Core {
             kind,
             agent: input.agent,
             model: input.model,
+            effort: input.effort,
             command: input
                 .raw
                 .unwrap_or_else(|| self.wrap(kind, input.inner.as_deref(), &setup)),
@@ -545,10 +550,46 @@ impl Core {
         })
     }
 
+    pub async fn send_chat(&self, sid: &str, prompt: saturn_chat::driver::Prompt) -> R<()> {
+        let _guard = self.chat_lifecycle.lock().await;
+        self.send_chat_now(&self.session(sid)?, prompt)
+    }
+
     /// The hub cannot report a bad agent command itself, so it is checked here first.
-    pub fn send_chat(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+    fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+        if s.view != SessionView::Chat {
+            anyhow::bail!("this session is shown as a terminal");
+        }
         self.chat_command(s)?;
         self.chat.send(s, prompt)
+    }
+
+    pub async fn set_chat_effort(&self, sid: &str, effort: Option<Effort>) -> R<Session> {
+        let _guard = self.chat_lifecycle.lock().await;
+        let s = self.session(sid)?;
+        if s.view != SessionView::Chat
+            || !matches!(s.driver, Some(ChatDriver::Claude | ChatDriver::Codex))
+        {
+            anyhow::bail!("this chat has no effort setting");
+        }
+        if let Some(effort) = effort {
+            effort.validate(s.driver)?;
+        }
+        // A loaded Codex thread keeps its last settings, so clearing an override must explicitly
+        // tell the driver to restore the default on the next turn.
+        let effort = effort.or(s.effort.map(|_| Effort::Default));
+        if s.effort == effort {
+            return Ok(s);
+        }
+        if self.chat.busy(sid) {
+            anyhow::bail!("wait for the agent to finish before changing effort");
+        }
+        self.chat.stop(sid).await;
+        self.patch(sid, |s| {
+            s.effort = effort;
+            s.model_label = None;
+        })
+        .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))
     }
 
     /// Starts a chat session and sends its first message once a fresh worktree's setup has run.
@@ -573,7 +614,7 @@ impl Core {
             me.chat_setup(&first).await;
             if let Some(cur) = me.store.session(&first.id)
                 && !me.is_closed()
-                && let Err(e) = me.send_chat(&cur, prompt)
+                && let Err(e) = me.send_chat(&cur.id, prompt).await
             {
                 me.chat.notice(&cur, &e.to_string(), Tone::Error);
             }
@@ -585,6 +626,7 @@ impl Core {
     /// switch to an agent without one gets the conversation so far as its first message, so the
     /// work continues with the context intact.
     pub async fn switch_chat(&self, sid: &str, agent: &str, model: Option<String>) -> R<Session> {
+        let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
         if s.view != SessionView::Chat || s.driver.is_none() {
             anyhow::bail!("this session has no chat to switch");
@@ -605,6 +647,7 @@ impl Core {
             .chat
             .ok_or_else(|| anyhow::anyhow!("{agent} has no chat view"))?;
         let same = s.agent.as_deref() == Some(agent);
+        let model = model.filter(|m| !m.is_empty());
         if same && model == s.model {
             return Ok(s);
         }
@@ -633,7 +676,9 @@ impl Core {
         };
         self.patch(sid, |x| {
             x.agent = Some(agent.to_string());
-            x.model = model.filter(|m| !m.is_empty());
+            x.model = model;
+            x.effort = (same && driver == ChatDriver::Codex && s.effort.is_some())
+                .then_some(Effort::Default);
             x.driver = Some(driver);
             x.model_label = None;
             x.ref_ = ref_;
@@ -645,7 +690,7 @@ impl Core {
             let prompt = format!(
                 "Continue the conversation below. It began with {old}, another agent, and its transcript follows for context. Do not repeat or redo anything; answer with a one-line acknowledgement that you are up to date, and wait for the next message.\n\n--- transcript with {old} ---\n\n{transcript}\n\n--- end of transcript ---"
             );
-            if let Err(e) = self.send_chat(&cur, prompt.into()) {
+            if let Err(e) = self.send_chat_now(&cur, prompt.into()) {
                 self.chat.notice(&cur, &e.to_string(), Tone::Error);
             }
         }
@@ -827,6 +872,7 @@ impl Core {
         attachments: &[Attachment],
         ref_: Option<&str>,
         access: Access,
+        effort: Option<Effort>,
     ) -> R<Vec<String>> {
         let def = self
             .config()
@@ -839,7 +885,7 @@ impl Core {
             &def.run,
             &vars(&[("model", Some(model)), ("prompt", Some(&full))]),
         )?;
-        let extra: Vec<String> = match def.chat {
+        let mut extra: Vec<String> = match def.chat {
             Some(ChatDriver::Claude) => {
                 let mut e = match ref_ {
                     Some(r) => vec!["--session-id".to_string(), r.to_string()],
@@ -851,6 +897,10 @@ impl Core {
             Some(ChatDriver::Codex) => saturn_chat::codex::codex_access_args(access),
             _ => vec![],
         };
+        if let Some(effort) = effort {
+            effort.validate(def.chat)?;
+            extra.extend(saturn_chat::driver::effort_args(def.chat, Some(effort)));
+        }
         let bin = agent_binary(&def.run).unwrap_or_default();
         match argv.iter().position(|a| *a == bin) {
             Some(i) if !extra.is_empty() => {
@@ -959,6 +1009,7 @@ impl Core {
     }
 
     pub async fn switch_view(&self, sid: &str, view: SessionView) -> R<Session> {
+        let _guard = self.chat_lifecycle.lock().await;
         if view == SessionView::Chat {
             self.detect(Some(sid));
         }

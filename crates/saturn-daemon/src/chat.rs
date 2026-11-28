@@ -91,6 +91,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
             ),
             cwd: s.cwd.clone(),
             model: s.model.clone(),
+            effort: s.effort,
             access: s.access,
             env: c.session_env(s, &Default::default()),
             mcp: c.mcp_for(s),

@@ -318,7 +318,7 @@ describe("saturnd", () => {
     const texts = async (): Promise<string[]> => (await client.call("chat.get", { id: sid! })).items.map((i) => ("text" in i ? i.text : i.kind));
     const session = async () => (await client.call("sessions.list", {})).find((x) => x.id === sid)!;
     const first = idle();
-    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", effort: "high", prompt: "hello", view: "chat" });
     sid = s.id;
     await first;
     const claudeRef = (await session()).ref!;
@@ -327,7 +327,7 @@ describe("saturnd", () => {
     // The ACP agent has no thread yet, so it gets the conversation so far as its first message.
     const second = idle();
     const switched = await client.call("chat.switch", { id: sid, agent: "acpfake" });
-    expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, refs: { fake: claudeRef } });
+    expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, effort: null, refs: { fake: claudeRef } });
     await second;
     const after = await texts();
     expect(after[0]).toContain("transcript with fake");

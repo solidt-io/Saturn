@@ -1,13 +1,14 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import type { JSX } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
-import type { Access, Attachment, SessionView } from "@saturn/protocol";
+import type { Access, Attachment, Effort, SessionView } from "@saturn/protocol";
 import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineOf, openSession, setSt, st } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
 import { FileChips, usePendingFiles } from "./Files.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
+import { Popover } from "../ui/Popover.tsx";
 import { prefs } from "../prefs.ts";
+import { ModelPicker, effortOptions } from "./ModelPicker.tsx";
 
 const LAST_KEY = "saturn.composer";
 
@@ -29,10 +30,11 @@ export const ACCESS: { value: Access; label: string; title: string }[] = [
   },
 ];
 
-/** What a new session starts with: the last one's agent, model and view, or the ones fixed in Settings › Thread. */
+/** What a new session starts with: the last selection, or the defaults fixed in Settings › Thread. */
 export function remembered(): {
   agent: string;
   model: string;
+  effort?: Effort | null;
   view?: SessionView;
 } | null {
   const p = prefs();
@@ -73,51 +75,6 @@ const ICONS = {
   close: "M6 6l12 12M18 6 6 18",
 };
 
-/** A button with a menu below it that closes on outside clicks and on Escape without closing the composer. */
-export function Popover(p: { class?: string; label: string; title?: string; face: JSX.Element; children: (close: () => void) => JSX.Element; onOpen?: () => void }) {
-  const [open, setOpen] = createSignal(false);
-  const [up, setUp] = createSignal(false);
-  let root!: HTMLDivElement;
-  const close = () => setOpen(false);
-  const outside = (e: PointerEvent) => !root.contains(e.target as Node) && close();
-  const esc = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") return;
-    e.preventDefault();
-    close();
-  };
-  createEffect(() => {
-    if (!open()) return;
-    setUp(window.innerHeight - root.getBoundingClientRect().bottom < 380);
-    p.onOpen?.();
-    window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("keydown", esc);
-    onCleanup(() => {
-      window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("keydown", esc);
-    });
-  });
-  return (
-    <div class="ns-pop-root" ref={root} data-popover={open() ? "open" : undefined}>
-      <button
-        class={`ns-tool ${p.class ?? ""}`}
-        aria-haspopup="menu"
-        aria-expanded={open()}
-        aria-label={p.label}
-        title={p.title}
-        onClick={() => setOpen(!open())}
-      >
-        {p.face}
-        <Icon d={ICONS.chevron} size={12} />
-      </button>
-      <Show when={open()}>
-        <div classList={{ "ns-pop": true, up: up() }} role="menu" aria-label={p.label}>
-          {p.children(close)}
-        </div>
-      </Show>
-    </div>
-  );
-}
-
 export function Composer() {
   const cur = activeSession();
   const last = remembered();
@@ -132,6 +89,7 @@ export function Composer() {
   const agents = createMemo(() => [...agentsOf(projectId())].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
   const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
+  const [selectedEffort, setEffort] = createSignal<Effort | null>(seed?.agent ? null : (last?.effort ?? null));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
   const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
   const [access, setAccess] = createSignal<Access>(DEFAULT_ACCESS);
@@ -145,6 +103,10 @@ export function Composer() {
   const [dragging, setDragging] = createSignal(false);
 
   const agentDef = createMemo(() => agents().find((a) => a.name === agent()));
+  const effort = () => {
+    const selected = selectedEffort();
+    return selected && effortOptions(agentDef()?.chat, model()).includes(selected) ? selected : null;
+  };
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
   const close = () => setSt("composer", false);
@@ -189,9 +151,11 @@ export function Composer() {
       if (!a || a.name === agent()) return;
       setAgent(a.name);
       setModel(a.models[0] ?? "");
+      setEffort(null);
     }),
   );
   const pick = (a: string, m: string) => {
+    if (a !== agent() || m !== model()) setEffort(null);
     setAgent(a);
     setModel(m);
   };
@@ -230,27 +194,32 @@ export function Composer() {
     return q && !branches().includes(q) ? q : null;
   };
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
   createEffect(() => {
     const a = agent();
     const m = model();
     const pr = prompt();
     const att = attachments();
     const acc = access();
+    const reasoning = effort();
     if (asChat()) return;
-    clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const r = await callOn(machineOf(projectId()), "compose.preview", {
+    const machine = machineOf(projectId());
+    let stale = false;
+    const timer = setTimeout(async () => {
+      const r = await callOn(machine, "compose.preview", {
         agent: a,
         model: m,
         prompt: pr,
         attachments: att,
         access: acc,
+        effort: reasoning ?? undefined,
       }).catch((e: Error) => ({ display: e.message }));
-      setPreview(r.display);
+      if (!stale) setPreview(r.display);
     }, 120);
+    onCleanup(() => {
+      stale = true;
+      clearTimeout(timer);
+    });
   });
-  onCleanup(() => clearTimeout(timer));
 
   const grow = () => {
     ta.style.height = "auto";
@@ -271,12 +240,14 @@ export function Composer() {
     const fs = docs.uploads();
     if (busy() || (!prompt().trim() && !imgs.length && !fs.length) || !projectId()) return;
     setBusy(true);
+    const chosen = { agent: agent(), model: model(), effort: effort(), view: view() };
     const s = await attempt(
       call("compose.start", {
         projectId: projectId(),
         branch: branch().trim() || undefined,
-        agent: agent(),
-        model: model(),
+        agent: chosen.agent,
+        model: chosen.model,
+        effort: chosen.effort ?? undefined,
         prompt: prompt(),
         attachments: attachments(),
         ...(imgs.length ? { images: imgs } : {}),
@@ -288,7 +259,7 @@ export function Composer() {
     setBusy(false);
     if (!s) return;
     try {
-      localStorage.setItem(LAST_KEY, JSON.stringify({ agent: agent(), model: model(), view: view() }));
+      localStorage.setItem(LAST_KEY, JSON.stringify(chosen));
     } catch {}
     setSt("sessions", s.id, s);
     setSt("composer", false);
@@ -373,76 +344,6 @@ export function Composer() {
 
             <div class="ns-toolbar">
               <div class="ns-tools">
-                <Popover
-                  label="Agent and model"
-                  title="Agent and model"
-                  face={
-                    <span class="ns-agent">
-                      <b>{agent()}</b>
-                      <span class="muted">{model() || "default"}</span>
-                    </span>
-                  }
-                >
-                  {(done) => (
-                    <>
-                      <For each={agents()}>
-                        {(a) => (
-                          <div class="ns-group">
-                            <div class="ns-group-head">
-                              <span>{a.name}</span>
-                              <Show when={a.installed === false}>
-                                <span class="muted" title={`${a.name} was not found on the daemon's PATH`}>
-                                  not installed
-                                </span>
-                              </Show>
-                              <Show when={a.chat}>
-                                <span class="muted">chat</span>
-                              </Show>
-                            </div>
-                            <For each={a.models.length ? a.models : [""]}>
-                              {(m) => {
-                                const on = () => agent() === a.name && model() === m;
-                                return (
-                                  <button
-                                    role="menuitemradio"
-                                    aria-checked={on()}
-                                    aria-label={`${a.name} ${m || "default"}`}
-                                    classList={{
-                                      "ns-item": true,
-                                      on: on(),
-                                      muted: a.installed === false,
-                                    }}
-                                    onClick={() => {
-                                      pick(a.name, m);
-                                      done();
-                                    }}
-                                  >
-                                    <span>{m || "default model"}</span>
-                                    <Show when={on()}>
-                                      <Icon d={ICONS.check} />
-                                    </Show>
-                                  </button>
-                                );
-                              }}
-                            </For>
-                          </div>
-                        )}
-                      </For>
-                      <label class="ns-other">
-                        <span class="muted small">Other {agent()} model</span>
-                        <input
-                          value={agentDef()?.models.includes(model()) ? "" : model()}
-                          onInput={(e) => setModel(e.currentTarget.value)}
-                          onKeyDown={(e) => e.key === "Enter" && done()}
-                          placeholder={agentDef()?.models.length ? "model id" : "default"}
-                          aria-label="Other model"
-                          spellcheck={false}
-                        />
-                      </label>
-                    </>
-                  )}
-                </Popover>
-
                 <Show when={agentDef()?.chat}>
                   <Segmented<SessionView>
                     label="Show as"
@@ -505,6 +406,7 @@ export function Composer() {
                     ta.focus();
                   }}
                 />
+                <ModelPicker agents={agents()} agent={agent()} model={model()} effort={effort()} pickModel={pick} pickEffort={setEffort} />
                 <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start session" title="Start (Enter)">
                   <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
                     <span class="ns-spin" aria-hidden="true" />

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use saturn_base::images::{ImageStore, StoredImage, decode_b64};
 use saturn_base::protocol::{
-    Access, ApprovalDecision, ChatDriver, ChatItem, ChatState, Session, SessionKind, SessionStatus,
-    SessionView, Tone,
+    Access, ApprovalDecision, ChatDriver, ChatItem, ChatState, Effort, Session, SessionKind,
+    SessionStatus, SessionView, Tone,
 };
 use saturn_chat::detect::{detect_agent, procs};
 use saturn_chat::{AgentOpts, ChatEvent, ChatHub, HubHost, McpServer, Prompt, resume_argv};
@@ -104,6 +104,7 @@ fn session(id: &str, driver: ChatDriver, cwd: &Path, model: Option<&str>) -> Ses
         parent_id: None,
         model_label: None,
         refs: BTreeMap::new(),
+        effort: None,
     }
 }
 
@@ -558,6 +559,28 @@ async fn chats_with_codex_over_a_private_app_server_and_resumes_the_thread() {
     let kept: Vec<String> = before.into_iter().filter(|t| t != "boom").collect();
     assert_eq!(texts(&h.idle(&s, kept.len()).await), kept);
     h.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn applies_codex_effort_to_turns_even_if_the_server_keeps_the_old_setting_on_resume() {
+    let h = Harness::new();
+    let mut opts = codex_opts(&env().codex);
+    opts.effort = Some(Effort::High);
+    let s = h.add("effort", ChatDriver::Codex, Some("gpt"), opts);
+    for (i, (effort, label)) in [
+        (Effort::High, "effort: high"),
+        (Effort::Xhigh, "effort: xhigh"),
+        (Effort::Default, "effort: medium"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        h.opts.lock().unwrap().get_mut(&s.id).unwrap().effort = Some(effort);
+        h.hub.send(&h.current(&s), "effort").unwrap();
+        let st = h.idle(&s, (i + 1) * 2).await;
+        assert_eq!(texts(&st).last().unwrap(), label);
+        h.hub.stop(&s.id).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

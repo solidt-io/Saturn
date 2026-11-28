@@ -21,7 +21,7 @@ function server(send, mode) {
   const waiting = new Map();
 
   const reply = (t, turn, text) => {
-    const id = `a-${n++}`;
+    const id = randomUUID();
     notify("item/started", { item: { type: "agentMessage", id, text: "" } });
     notify("item/agentMessage/delta", { itemId: id, delta: text.slice(0, 3) });
     notify("item/agentMessage/delta", { itemId: id, delta: text.slice(3) });
@@ -47,8 +47,12 @@ function server(send, mode) {
       case "thread/resume": {
         if (!existsSync(file(p.threadId))) return send({ id: m.id, error: { code: -32600, message: `no rollout found for thread id ${p.threadId}` } });
         const t = load(p.threadId);
-        return send({ id: m.id, result: { thread: { id: t.id, turns: [{ items: t.items }] } } });
+        return send({ id: m.id, result: { thread: { id: t.id, turns: [{ items: t.items }] }, model: t.model, reasoningEffort: t.effort } });
       }
+      case "config/read":
+        return send({ id: m.id, result: { config: {} } });
+      case "model/list":
+        return send({ id: m.id, result: { data: [{ model: "gpt", defaultReasoningEffort: "medium" }] } });
       case "turn/interrupt":
         return send({ id: m.id, result: {} });
       case "turn/start": {
@@ -58,9 +62,10 @@ function server(send, mode) {
         const images = p.input.filter((i) => i.type === "localImage").map((i) => basename(i.path));
         send({ id: m.id, result: { turn: { id: turn } } });
         notify("turn/started", { turn: { id: turn } });
-        const user = { type: "userMessage", id: `u-${n++}`, content: p.input };
+        const user = { type: "userMessage", id: randomUUID(), content: p.input };
         notify("item/completed", { item: user });
         t.items.push(user);
+        t.effort = p.effort ?? t.effort ?? t.config.model_reasoning_effort;
         save(t);
         const via = mode === "ws" ? " via ws" : "";
         if (text.includes("tool")) {
@@ -71,6 +76,7 @@ function server(send, mode) {
           return reply(t, turn, r.decision === "decline" ? "declined" : `ran it (${r.decision})`);
         }
         if (text.includes("fail")) return notify("turn/completed", { turn: { id: turn, status: "failed", error: { message: "boom" } } });
+        if (text === "effort") return reply(t, turn, `effort: ${t.effort}`);
         if (text.includes("config")) return reply(t, turn, `config: ${Object.keys(t.config).sort().join(",")} model=${t.model}`);
         return reply(t, turn, `echo: ${text}${images.length ? ` [${images.length} image]` : ""}${via}`);
       }
