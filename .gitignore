@@ -3,6 +3,7 @@ dist/
 out/
 .saturn/
 saturn.local.toml
+/.claude/settings.local.json
 *.log
 .hutch/
 packages/desktop/build/
