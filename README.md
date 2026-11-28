@@ -521,7 +521,7 @@ The tests in `tests/` and the e2e run start `target/debug/saturnd` (under `CARGO
 
 `bun e2e` builds the UI, starts saturnd in a temporary `SATURN_HOME` and drives the app in a headless browser. It adds a project, types into a shell, runs a project command from the palette, chats with a fake agent and checks that a reload or a daemon restart keeps everything. Only the host bridge (`window.ipc`) is replaced, by a stub with the same interface. WebKit is the default, since the app renders with WebKitGTK; `SATURN_E2E_BROWSER=chromium` checks the UI in a second engine. Outside Nix, run `bunx playwright install webkit` once. Inside `nix develop`, the browsers come from nixpkgs. `SATURN_E2E_TRACE=trace.zip` saves a Playwright trace you can open with `bunx playwright show-trace trace.zip`.
 
-GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, `cargo test`, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace.
+GitHub Actions (`.github/workflows/ci.yml`) runs typecheck (the phone app included), `cargo test`, `bun test` and `bun e2e` in WebKit and Chromium on every pull request and every push to main. A failed e2e run uploads its trace. A third job bundles the phone app for Android and iOS and builds its Android app, so a change that breaks the phone fails there.
 
 ## Not built yet
 
