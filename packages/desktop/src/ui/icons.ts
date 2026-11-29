@@ -55,4 +55,10 @@ export const ICONS = {
   camera: `<path d="M4.5 8.5A1.5 1.5 0 0 1 6 7h2l1.5-2h5L16 7h2a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 18 19H6a1.5 1.5 0 0 1-1.5-1.5Z"/><circle cx="12" cy="12.5" r="3.5"/>`,
   globe: `<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.3 3.5 5.3 3.5 8.5s-1 6.2-3.5 8.5c-2.5-2.3-3.5-5.3-3.5-8.5s1-6.2 3.5-8.5Z"/>`,
   sync: `<path d="M19 9.5A7.5 7.5 0 0 0 5.4 8M5 14.5A7.5 7.5 0 0 0 18.6 16"/><path d="M5 4.5V8h3.5M19 19.5V16h-3.5"/>`,
+  device: `<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>`,
+  power: `<path d="M12 3v8.5"/><path d="M7.2 6.5a7 7 0 1 0 9.6 0"/>`,
+  rotate: `<path d="M4.5 12a7.5 7.5 0 0 1 13-5.1M19.5 12a7.5 7.5 0 0 1-13 5.1"/><path d="M17.5 3v4h-4M6.5 21v-4h4"/>`,
+  navhome: `<circle cx="12" cy="12" r="6"/>`,
+  recents: `<rect x="6" y="6" width="12" height="12" rx="1.5"/>`,
+  apps: `<rect x="4.5" y="4.5" width="5.5" height="5.5" rx="1.2"/><rect x="14" y="4.5" width="5.5" height="5.5" rx="1.2"/><rect x="4.5" y="14" width="5.5" height="5.5" rx="1.2"/><rect x="14" y="14" width="5.5" height="5.5" rx="1.2"/>`,
 } as const;

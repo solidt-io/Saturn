@@ -1380,6 +1380,7 @@ impl Core {
                 c.emit("snapshots.changed", &json!({ "session": a.session }));
                 Ok(Value::Null)
             }
+            m if m.starts_with("device.") => c.devices.handle(c, m, params).await,
             "app.get" => ok(app_settings(&read_raw(&c.paths.config)?)),
             "app.set" => {
                 let a: AppSet = p(params)?;

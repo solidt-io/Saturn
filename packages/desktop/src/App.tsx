@@ -50,6 +50,8 @@ import { canCapture, snap, toggleSnapshots } from "./snapshots.ts";
 import { SnapBar } from "./components/SnapBar.tsx";
 import { BrowserPane } from "./components/BrowserPane.tsx";
 import { browser, canBrowse, toggleBrowser } from "./browser.ts";
+import { DevicePane } from "./components/DevicePane.tsx";
+import { device, toggleDevice } from "./device.ts";
 
 function TitleBar() {
   const s = () => activeSession();
@@ -135,6 +137,15 @@ function TitleBar() {
             <Icon name="globe" />
           </button>
         </Show>
+        <button
+          classList={{ "icon-btn": true, on: device.open }}
+          onClick={toggleDevice}
+          title={title(device.open ? "Close the emulator" : "Emulator", "device")}
+          aria-label="Emulator"
+          aria-pressed={device.open}
+        >
+          <Icon name="device" />
+        </button>
         <Show when={canCapture()}>
           <button
             classList={{ "icon-btn": true, on: !!s() && snap.sid === s()!.id }}
@@ -277,6 +288,9 @@ export function App() {
             </div>
             <Show when={browser.open}>
               <BrowserPane />
+            </Show>
+            <Show when={device.open}>
+              <DevicePane />
             </Show>
             <Show when={st.inspector && st.view === "terminal" && activeSession()}>
               <Inspector session={activeSession()!} />

@@ -74,6 +74,7 @@ pub struct Core {
     /// Chat starts, sends and view changes wait for any effort change to finish stopping the driver.
     pub(crate) chat_lifecycle: tokio::sync::Mutex<()>,
     pub images: ImageStore,
+    pub devices: crate::device::Devices,
     pub paths: Paths,
     emitter: Arc<Emitter>,
     pub m: Mutex<Mutable>,
@@ -133,6 +134,7 @@ impl Core {
                 push,
                 chat_lifecycle: tokio::sync::Mutex::new(()),
                 images,
+                devices: Default::default(),
                 paths,
                 emitter,
                 m: Mutex::new(Mutable::default()),
