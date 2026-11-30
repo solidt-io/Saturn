@@ -68,12 +68,15 @@ Categories=Development;
 EOF
 
 # The user manager's PATH leaves out ~/.local/bin, where agent CLIs such as claude often live.
+# KillMode=mixed: on a stop only saturnd gets SIGTERM, so it notes which terminals were live before they go and
+# brings them back when it starts again.
 cat >"$units/saturnd.service" <<EOF
 [Unit]
 Description=Saturn daemon
 
 [Service]
 ExecStart=/bin/sh -c 'PATH="$bin:\$\$PATH" exec "$dest/app/bin/saturnd"'
+KillMode=mixed
 Restart=on-failure
 RestartSec=2
 

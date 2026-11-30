@@ -64,6 +64,7 @@ Description=Saturn daemon
 
 [Service]
 ExecStart=%h/.local/share/saturn/app/bin/saturnd
+KillMode=mixed
 Restart=on-failure
 
 [Install]
