@@ -612,6 +612,41 @@ describe("Saturn desktop", () => {
     await page.locator(".srow.on .srow-ic", { hasText: "🦀" }).waitFor();
   });
 
+  it("shows the same repo on two machines as one project", async () => {
+    const clone = (dir: string) => {
+      mkdirSync(dir);
+      execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, stdio: "ignore" });
+      execFileSync("git", ["remote", "add", "origin", dir.endsWith("here") ? "git@github.com:x/twin.git" : "https://github.com/x/twin"], { cwd: dir });
+    };
+    const here = join(root, "twin-here");
+    const there = join(root, "twin-there");
+    clone(here);
+    clone(there);
+    const mine = await client.call("projects.add", { paths: [here], name: "twin" });
+    const theirs = await odinClient.call("projects.add", { paths: [there], name: "twin on odin" });
+    const head = page.locator(".project-head", { hasText: "twin" });
+    await head.locator(".project-on[title='On e2e and odin']").waitFor();
+    expect(await head.count()).toBe(1);
+
+    const local = await client.call("sessions.create", { projectId: mine.id, kind: "shell" });
+    const remote = await odinClient.call("sessions.create", { projectId: theirs.id, kind: "shell" });
+    const project = page.locator(".project", { has: head });
+    await eventually("both shells under one project", async () => (await project.locator(".srow").count()) === 2);
+
+    await head.click({ button: "right" });
+    await page.getByRole("menuitem", { name: "New shell on odin" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    for (const [c, s, p] of [
+      [client, local, mine],
+      [odinClient, remote, theirs],
+    ] as const) {
+      await c.call("sessions.kill", { id: s.id });
+      await c.call("projects.remove", { id: p.id });
+    }
+    await head.waitFor({ state: "detached" });
+  });
+
   it("adds a machine in Environments and syncs settings to it", async () => {
     await page.getByRole("button", { name: "Settings" }).click();
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Environments" }).click();

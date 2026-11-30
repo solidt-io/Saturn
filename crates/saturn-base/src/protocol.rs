@@ -203,6 +203,19 @@ pub struct Project {
 pub struct Repo {
     pub name: String,
     pub path: String,
+    /// The origin URL, so the same repo on two machines can show as one project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
+}
+
+impl Repo {
+    pub fn at(path: &str) -> Repo {
+        Repo {
+            name: crate::paths::basename(path),
+            path: path.into(),
+            remote: crate::git::remote_url(path, "origin"),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

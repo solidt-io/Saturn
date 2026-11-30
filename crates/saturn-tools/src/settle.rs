@@ -444,6 +444,7 @@ mod tests {
             repos: vec![saturn_base::protocol::Repo {
                 name: "app".into(),
                 path: "/x/app".into(),
+                remote: None,
             }],
             wiki: None,
             created_at: 0,

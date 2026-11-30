@@ -546,6 +546,16 @@ describe("saturnd", () => {
     expect(archived.find((x) => x.id === s.id)?.title).toBe("mine");
   });
 
+  it("tells which origin each repo has, so machines can show it as one project", async () => {
+    const dir = join(root, "with-origin");
+    mkdirSync(dir);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: dir, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:x/with-origin.git"], { cwd: dir });
+    const p = await client.call("projects.add", { paths: [dir] });
+    expect(p.repos[0].remote).toBe("git@github.com:x/with-origin.git");
+    expect(await client.call("projects.remove", { id: p.id })).toBeNull();
+  });
+
   it("removes a duplicate project and tells clients its sessions are archived", async () => {
     const dup = await client.call("projects.add", { paths: [repo], name: "demo again" });
     const s = await client.call("sessions.create", { projectId: dup.id, kind: "shell" });
