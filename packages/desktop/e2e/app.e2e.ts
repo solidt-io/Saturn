@@ -351,6 +351,27 @@ describe("Saturn desktop", () => {
     expect(readFileSync(join(home, "config", "config.toml"), "utf8")).not.toContain("send_key");
   });
 
+  it("asks the agent's questions in the chat, with a masked field for secrets", async () => {
+    const input = page.locator(".chat:not(.hidden) .chat-input textarea");
+    await input.fill("ask me a question");
+    await input.press("Enter");
+    const card = page.getByRole("dialog", { name: "Which color?" });
+    await card.waitFor();
+    const answer = card.getByRole("button", { name: "Answer" });
+    expect(await answer.isDisabled()).toBe(true);
+    await card.getByRole("radio", { name: /Blue/ }).click();
+    const secret = card.getByLabel("Token (secret)");
+    expect(await secret.getAttribute("type")).toBe("password");
+    await secret.fill("ghp_s3cret");
+    if (process.env.SATURN_SHOTS) await card.screenshot({ path: process.env.SATURN_SHOTS });
+    await card.getByRole("button", { name: "Show" }).click();
+    expect(await secret.getAttribute("type")).toBe("text");
+    await secret.press("Enter");
+    await page.locator(".chat-assistant", { hasText: '"Your GitHub token?"="••••••"' }).waitFor();
+    await card.waitFor({ state: "detached" });
+    expect(await page.locator(".chat:not(.hidden)").textContent()).not.toContain("ghp_s3cret");
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();

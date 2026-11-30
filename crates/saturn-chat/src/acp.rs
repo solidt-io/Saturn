@@ -5,7 +5,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use regex::Regex;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
-    ApprovalDecision, ChatApproval, ChatItem, TASK_STARTED, Tone, ToolStatus,
+    ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatOption, ChatQuestion, TASK_STARTED,
+    Tone, ToolStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -268,6 +269,162 @@ type Reply = oneshot::Sender<Result<Json, CallError>>;
 struct Request {
     rpc: Value,
     options: Vec<Json>,
+    /// The requestedSchema of an elicitation/create, which is answered with content rather than an option.
+    form: Option<Json>,
+}
+
+/// Where opencode puts free text for the choice field `key`.
+fn custom_key(key: &str) -> String {
+    format!("{key}_custom")
+}
+
+/// A form field's choices as (value, label): string enums with or without titles, their array forms, and booleans.
+fn field_choices(f: &Json) -> (Vec<(Value, String)>, bool) {
+    let titled = |v: &[Value]| -> Vec<(Value, String)> {
+        v.iter()
+            .map(|o| {
+                let o = obj(o);
+                let label = match o.str("title") {
+                    "" => o.str("const"),
+                    t => t,
+                };
+                (o.val("const").clone(), label.to_string())
+            })
+            .collect()
+    };
+    let plain = |v: &[Value], names: &[Value]| -> Vec<(Value, String)> {
+        v.iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let label = names
+                    .get(i)
+                    .and_then(Value::as_str)
+                    .or(e.as_str())
+                    .unwrap_or("");
+                (e.clone(), label.to_string())
+            })
+            .collect()
+    };
+    match f.str("type") {
+        "boolean" => (
+            vec![(json!(true), "Yes".into()), (json!(false), "No".into())],
+            false,
+        ),
+        "array" => {
+            let items = f.obj("items");
+            let c = if items.is_arr("anyOf") {
+                titled(items.arr("anyOf"))
+            } else {
+                plain(items.arr("enum"), &[])
+            };
+            (c, true)
+        }
+        _ if f.is_arr("oneOf") => (titled(f.arr("oneOf")), false),
+        _ => (plain(f.arr("enum"), f.arr("enumNames")), false),
+    }
+}
+
+/// An elicitation form as questions, one per field.
+fn form_questions(id: String, message: &str, schema: &Json) -> ChatApproval {
+    let fields = schema.obj("properties");
+    let questions: Vec<ChatQuestion> = fields
+        .iter()
+        .filter(|(k, _)| {
+            !k.strip_suffix("_custom")
+                .is_some_and(|base| fields.contains_key(base))
+        })
+        .map(|(k, f)| {
+            let f = obj(f);
+            let (choices, multi) = field_choices(f);
+            let lone =
+                fields.len() == 1 || (fields.len() == 2 && fields.contains_key(&custom_key(k)));
+            let question = [
+                f.str("description"),
+                if lone { message } else { "" },
+                f.str("title"),
+                k,
+            ]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or_default();
+            ChatQuestion {
+                id: k.clone(),
+                header: f.str("title").into(),
+                question: question.into(),
+                other: choices.is_empty() || fields.contains_key(&custom_key(k)),
+                options: choices
+                    .into_iter()
+                    .map(|(_, label)| ChatOption {
+                        label,
+                        description: String::new(),
+                    })
+                    .collect(),
+                multi,
+                // ACP forbids secrets in forms; opencode withholds answers that look like one.
+                secret: false,
+            }
+        })
+        .collect();
+    ChatApproval {
+        id,
+        title: message.into(),
+        detail: String::new(),
+        questions,
+    }
+}
+
+/// The answers as the form's content: picked labels back to their values, text to numbers where the field wants one.
+fn form_content(schema: &Json, answers: &ChatAnswers) -> Json {
+    let fields = schema.obj("properties");
+    let mut out = Json::new();
+    for (k, f) in fields {
+        let f = obj(f);
+        let Some(given) = answers.get(k).filter(|a| !a.is_empty()) else {
+            continue;
+        };
+        let (choices, multi) = field_choices(f);
+        let value_of = |label: &str| {
+            choices
+                .iter()
+                .find(|(_, l)| l == label)
+                .map(|(v, _)| v.clone())
+        };
+        let mut free: Vec<&str> = Vec::new();
+        let picked: Vec<Value> = given
+            .iter()
+            .filter_map(|a| {
+                let v = value_of(a);
+                if v.is_none() {
+                    free.push(a);
+                }
+                v
+            })
+            .collect();
+        if let Some(text) = free.first().filter(|_| fields.contains_key(&custom_key(k))) {
+            out.insert(custom_key(k), json!(text));
+        }
+        let value = if multi {
+            json!(picked)
+        } else if let Some(v) = picked.into_iter().next() {
+            v
+        } else if let Some(text) = free.first().filter(|_| choices.is_empty()) {
+            match f.str("type") {
+                "integer" => match text.trim().parse::<i64>() {
+                    Ok(n) => json!(n),
+                    Err(_) => continue,
+                },
+                "number" => match text.trim().parse::<f64>() {
+                    Ok(n) => json!(n),
+                    Err(_) => continue,
+                },
+                _ => json!(text),
+            }
+        } else {
+            continue;
+        };
+        out.insert(k.clone(), value);
+    }
+    out
 }
 
 struct State {
@@ -435,7 +592,7 @@ impl Shared {
                 "initialize",
                 json!({
                     "protocolVersion": 1,
-                    "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false },
+                    "clientCapabilities": { "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false, "elicitation": { "form": {} } },
                     "clientInfo": { "name": "saturn", "title": "Saturn", "version": VERSION },
                 }),
             )
@@ -784,6 +941,30 @@ impl Shared {
     }
 
     fn on_request(self: &Arc<Self>, rpc: Value, method: &str, params: &Json) {
+        if method == "elicitation/create" && params.str("mode") == "form" {
+            let id = id_text(&rpc);
+            let schema = params.obj("requestedSchema").clone();
+            let ask = form_questions(id.clone(), params.str("message"), &schema);
+            if let Ok(mut st) = self.state.lock() {
+                st.requests.insert(
+                    id,
+                    Request {
+                        rpc,
+                        options: Vec::new(),
+                        form: Some(schema),
+                    },
+                );
+            }
+            self.log_do(|log| log.ask(ask));
+            return;
+        }
+        if method == "elicitation/create" {
+            write(
+                &self.proc,
+                &json!({ "jsonrpc": "2.0", "id": rpc, "error": { "code": -32602, "message": "Saturn only takes form elicitations" } }),
+            );
+            return;
+        }
         if method != "session/request_permission" {
             write(
                 &self.proc,
@@ -814,7 +995,14 @@ impl Shared {
                 target.upsert(item);
                 target.get(call_id).cloned()
             });
-            st.requests.insert(id.clone(), Request { rpc, options });
+            st.requests.insert(
+                id.clone(),
+                Request {
+                    rpc,
+                    options,
+                    form: None,
+                },
+            );
             tool
         };
         if self.full {
@@ -829,7 +1017,14 @@ impl Shared {
             }) => (format!("{name}: {summary}"), detail),
             _ => ("Use a tool".to_string(), String::new()),
         };
-        self.log_do(|log| log.ask(ChatApproval { id, title, detail }));
+        self.log_do(|log| {
+            log.ask(ChatApproval {
+                id,
+                title,
+                detail,
+                ..Default::default()
+            })
+        });
     }
 
     fn on_exit(&self, code: Option<i32>, stderr: &str) {
@@ -960,6 +1155,13 @@ impl Shared {
         else {
             return;
         };
+        if req.form.is_some() {
+            write(
+                &self.proc,
+                &json!({ "jsonrpc": "2.0", "id": req.rpc, "result": { "action": "decline" } }),
+            );
+            return self.log_do(|log| log.answered(id));
+        }
         let outcome = match choose(&req.options, decision) {
             Some(option) => json!({ "outcome": "selected", "optionId": option }),
             None => json!({ "outcome": "cancelled" }),
@@ -1010,9 +1212,14 @@ impl Driver for AcpDriver {
             Err(_) => return,
         };
         for (id, req) in requests {
+            let result = if req.form.is_some() {
+                json!({ "action": "cancel" })
+            } else {
+                json!({ "outcome": { "outcome": "cancelled" } })
+            };
             write(
                 &s.proc,
-                &json!({ "jsonrpc": "2.0", "id": req.rpc, "result": { "outcome": { "outcome": "cancelled" } } }),
+                &json!({ "jsonrpc": "2.0", "id": req.rpc, "result": result }),
             );
             s.log_do(|log| log.answered(&id));
         }
@@ -1026,6 +1233,25 @@ impl Driver for AcpDriver {
 
     fn approve(&self, id: &str, decision: ApprovalDecision) {
         self.shared.answer(id, decision);
+    }
+
+    fn answer(&self, id: &str, answers: ChatAnswers) {
+        let s = &self.shared;
+        let Some(req) = s.state.lock().ok().and_then(|mut st| {
+            st.requests
+                .get(id)
+                .is_some_and(|r| r.form.is_some())
+                .then(|| st.requests.remove(id))
+                .flatten()
+        }) else {
+            return s.answer(id, ApprovalDecision::Deny);
+        };
+        let content = form_content(req.form.as_ref().unwrap_or(&Json::new()), &answers);
+        write(
+            &s.proc,
+            &json!({ "jsonrpc": "2.0", "id": req.rpc, "result": { "action": "accept", "content": content } }),
+        );
+        s.log_do(|log| log.answered(id));
     }
 
     fn stop(&self) {
@@ -1045,6 +1271,43 @@ mod tests {
 
     fn m(v: Value) -> Json {
         v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn elicitation_forms_are_asked_as_questions_and_answered_as_content() {
+        let schema = m(json!({ "type": "object", "properties": {
+            "strategy": { "type": "string", "title": "Strategy", "oneOf": [{ "const": "safe", "title": "Conservative" }, { "const": "fast", "title": "Aggressive" }] },
+            "strategy_custom": { "type": "string" },
+            "langs": { "type": "array", "items": { "enum": ["rust", "ts"] } },
+            "retries": { "type": "integer", "description": "How many retries?" },
+            "push": { "type": "boolean", "title": "Push?" },
+        } }));
+        let a = form_questions("e1".into(), "Pick a plan", &schema);
+        assert_eq!(a.title, "Pick a plan");
+        let ids: Vec<&str> = a.questions.iter().map(|q| q.id.as_str()).collect();
+        assert_eq!(ids, ["strategy", "langs", "retries", "push"]);
+        let q = |id: &str| a.questions.iter().find(|q| q.id == id).unwrap();
+        assert!(q("strategy").other && !q("strategy").multi);
+        assert_eq!(q("strategy").options[1].label, "Aggressive");
+        assert!(q("langs").multi && !q("langs").other);
+        assert!(q("retries").other && q("retries").options.is_empty());
+        assert_eq!(q("push").options.len(), 2);
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let picked = ChatAnswers::from([
+            ("strategy".into(), s(&["Aggressive"])),
+            ("langs".into(), s(&["rust", "ts"])),
+            ("retries".into(), s(&["3"])),
+            ("push".into(), s(&["No"])),
+        ]);
+        assert_eq!(
+            Value::Object(form_content(&schema, &picked)),
+            json!({ "strategy": "fast", "langs": ["rust", "ts"], "retries": 3, "push": false })
+        );
+        let typed = ChatAnswers::from([("strategy".into(), s(&["something gentler"]))]);
+        assert_eq!(
+            Value::Object(form_content(&schema, &typed)),
+            json!({ "strategy_custom": "something gentler" })
+        );
     }
 
     #[test]
