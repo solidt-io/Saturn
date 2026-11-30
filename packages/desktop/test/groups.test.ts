@@ -33,18 +33,21 @@ describe("groupProjects", () => {
     ]);
   });
 
-  it("keeps projects apart without an origin, with other repos, or twice on one machine", () => {
+  it("keeps projects apart without an origin or with other repos", () => {
     const g = groupProjects(
       [
         project("a", "one", undefined),
         project("b", "one", undefined),
         project("x", "pair", "git@h:x/a", "git@h:x/b"),
         project("c", "pair", "git@h:x/a"),
-        project("y", "dup", "git@h:x/d"),
-        project("z", "dup", "git@h:x/d"),
       ],
       machineOf,
     );
-    expect(g.map((x) => x.projects.map((p) => p.id))).toEqual([["a"], ["b"], ["x"], ["c"], ["y"], ["z"]]);
+    expect(g.map((x) => x.projects.map((p) => p.id))).toEqual([["a"], ["b"], ["x"], ["c"]]);
+  });
+
+  it("joins the same repo added twice on one machine", () => {
+    const g = groupProjects([project("y", "dup", "git@h:x/d"), project("c", "dup on odin", "git@h:x/d"), project("z", "dup", "git@h:x/d")], machineOf);
+    expect(g.map((x) => [x.key, x.projects.map((p) => p.id)])).toEqual([["y", ["y", "z", "c"]]]);
   });
 });

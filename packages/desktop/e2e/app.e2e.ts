@@ -626,6 +626,7 @@ describe("Saturn desktop", () => {
     clone(there);
     const mine = await client.call("projects.add", { paths: [here], name: "twin" });
     const theirs = await odinClient.call("projects.add", { paths: [there], name: "twin on odin" });
+    const again = await client.call("projects.add", { paths: [here], name: "twin again" });
     const head = page.locator(".project-head", { hasText: "twin" });
     await head.locator(".project-on[title='On e2e and odin']").waitFor();
     expect(await head.count()).toBe(1);
@@ -637,7 +638,9 @@ describe("Saturn desktop", () => {
 
     await head.click({ button: "right" });
     await page.getByRole("menuitem", { name: "New shell on odin" }).waitFor();
+    await page.getByRole("menuitem", { name: /^Remove from e2e \(.*twin-here, 2\)…$/ }).waitFor();
     await page.keyboard.press("Escape");
+    await client.call("projects.remove", { id: again.id });
 
     for (const [c, s, p] of [
       [client, local, mine],

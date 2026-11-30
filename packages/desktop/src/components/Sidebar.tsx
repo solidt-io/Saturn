@@ -1,10 +1,11 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
-import type { Session, UsageWindow } from "@saturn/protocol";
+import type { Project, Session, UsageWindow } from "@saturn/protocol";
 import {
   activeSession,
   addProject,
   archiveSession,
   connOf,
+  homeOf,
   machineName,
   machineOf,
   newShell,
@@ -238,6 +239,14 @@ export function Sidebar() {
             const p = () => g.projects[0];
             const ids = () => g.projects.map((x) => x.id);
             const on = (id: string) => machineOf(id) ?? st.hello?.machine ?? "this machine";
+            const machines = () => [...new Set(g.projects.map((x) => on(x.id)))];
+            const where = (x: Project) => {
+              const twins = g.projects.filter((y) => on(y.id) === on(x.id));
+              if (twins.length === 1) return on(x.id);
+              const home = homeOf(x.id);
+              const dir = x.repos[0]?.path ?? "";
+              return `${on(x.id)} (${home && dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir}, ${twins.indexOf(x) + 1})`;
+            };
             const menu = (): MenuItem[] =>
               g.projects.length === 1
                 ? [
@@ -248,11 +257,11 @@ export function Sidebar() {
                   ]
                 : [
                     ...g.projects.flatMap((x): MenuItem[] => [
-                      { label: `New shell on ${on(x.id)}`, run: () => void newShell(x.id) },
-                      { label: `New agent session on ${on(x.id)}`, run: () => compose(x.id) },
+                      { label: `New shell on ${where(x)}`, run: () => void newShell(x.id) },
+                      { label: `New agent session on ${where(x)}`, run: () => compose(x.id) },
                     ]),
                     "sep",
-                    ...g.projects.map((x): MenuItem => ({ label: `Remove from ${on(x.id)}…`, danger: true, run: () => void removeProject(x.id) })),
+                    ...g.projects.map((x): MenuItem => ({ label: `Remove from ${where(x)}…`, danger: true, run: () => void removeProject(x.id) })),
                   ];
             return (
               <div class="project">
@@ -269,7 +278,7 @@ export function Sidebar() {
                     {g.name}
                   </button>
                   <Show
-                    when={g.projects.length > 1}
+                    when={machines().length > 1}
                     fallback={
                       <Show when={machineOf(p().id)}>
                         <span class="project-on" title={`On ${machineOf(p().id)}`}>
@@ -278,8 +287,8 @@ export function Sidebar() {
                       </Show>
                     }
                   >
-                    <span class="project-on" title={`On ${g.projects.map((x) => on(x.id)).join(" and ")}`}>
-                      {g.projects.map((x) => machineIcon(on(x.id))).join("")}
+                    <span class="project-on" title={`On ${machines().join(" and ")}`}>
+                      {machines().map((m) => machineIcon(m)).join("")}
                     </span>
                   </Show>
                   <span class="project-actions">
