@@ -27,6 +27,8 @@ export interface Project {
 export interface Repo {
   name: string;
   path: string;
+  /** The origin URL, so the same repo on two machines can show as one project. */
+  remote?: string;
 }
 
 export interface Session {

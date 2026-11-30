@@ -28,6 +28,7 @@ import { Icon, type IconName } from "../ui/Icon.tsx";
 import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
+import { groupProjects } from "../groups.ts";
 
 export function statusDot(s: Session): string {
   if (s.status === "exited") return s.exitCode === 0 || s.exitCode === null ? "dot-off" : "dot-bad";
@@ -175,8 +176,10 @@ export function Sidebar() {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
     } catch {}
   };
-  const live = (id: string) => (byProject().get(id) ?? []).filter((s) => s.status !== "exited" || st.tabs.includes(s.id));
-  const stopped = (id: string) => (byProject().get(id) ?? []).filter((s) => s.status === "exited" && !st.tabs.includes(s.id));
+  const sessionsOf = (ids: string[]) => ids.flatMap((id) => byProject().get(id) ?? []).sort((a, b) => b.lastActivity - a.lastActivity);
+  const live = (ids: string[]) => sessionsOf(ids).filter((s) => s.status !== "exited" || st.tabs.includes(s.id));
+  const stopped = (ids: string[]) => sessionsOf(ids).filter((s) => s.status === "exited" && !st.tabs.includes(s.id));
+  const groups = createMemo(() => groupProjects(st.projects, machineOf));
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
@@ -185,7 +188,6 @@ export function Sidebar() {
       list.push(s);
       m.set(s.projectId, list);
     }
-    for (const list of m.values()) list.sort((a, b) => b.lastActivity - a.lastActivity);
     return m;
   });
   const compose = (projectId?: string) =>
@@ -231,69 +233,85 @@ export function Sidebar() {
       </div>
 
       <div class="projects">
-        <For each={st.projects}>
-          {(p) => (
-            <div class="project">
-              <div
-                class="project-head"
-                onContextMenu={(e) =>
-                  showMenu(
-                    e,
-                    [
-                      { label: "New shell", run: () => void newShell(p.id) },
-                      { label: "New agent session", run: () => compose(p.id) },
-                      "sep",
-                      { label: "Remove project…", danger: true, run: () => void removeProject(p.id) },
-                    ],
-                    p.name,
-                  )
-                }
-              >
-                <button
-                  class="chev"
-                  onClick={() => fold(p.id)}
-                  aria-expanded={!collapsed()[p.id]}
-                  aria-label={`${collapsed()[p.id] ? "Expand" : "Collapse"} ${p.name}`}
-                >
-                  <Icon name={collapsed()[p.id] ? "chev-r" : "chev-d"} size={12} />
-                </button>
-                <button class="project-name" onClick={() => setSt("focusProject", p.id)} title={p.repos.map((r) => r.name).join(", ")}>
-                  {p.name}
-                </button>
-                <Show when={machineOf(p.id)}>
-                  <span class="project-on" title={`On ${machineOf(p.id)}`}>
-                    {machineIcon(machineOf(p.id)!)} {machineOf(p.id)}
-                  </span>
-                </Show>
-                <span class="project-actions">
-                  <button class="icon-btn small" onClick={() => void newShell(p.id)} title="New shell in this project" aria-label={`New shell in ${p.name}`}>
-                    <Icon name="terminal" size={14} />
-                  </button>
+        <For each={groups()}>
+          {(g) => {
+            const p = () => g.projects[0];
+            const ids = () => g.projects.map((x) => x.id);
+            const on = (id: string) => machineOf(id) ?? st.hello?.machine ?? "this machine";
+            const menu = (): MenuItem[] =>
+              g.projects.length === 1
+                ? [
+                    { label: "New shell", run: () => void newShell(p().id) },
+                    { label: "New agent session", run: () => compose(p().id) },
+                    "sep",
+                    { label: "Remove project…", danger: true, run: () => void removeProject(p().id) },
+                  ]
+                : [
+                    ...g.projects.flatMap((x): MenuItem[] => [
+                      { label: `New shell on ${on(x.id)}`, run: () => void newShell(x.id) },
+                      { label: `New agent session on ${on(x.id)}`, run: () => compose(x.id) },
+                    ]),
+                    "sep",
+                    ...g.projects.map((x): MenuItem => ({ label: `Remove from ${on(x.id)}…`, danger: true, run: () => void removeProject(x.id) })),
+                  ];
+            return (
+              <div class="project">
+                <div class="project-head" onContextMenu={(e) => showMenu(e, menu(), g.name)}>
                   <button
-                    class="icon-btn small"
-                    onClick={() => compose(p.id)}
-                    title="New agent session in this project"
-                    aria-label={`New agent session in ${p.name}`}
+                    class="chev"
+                    onClick={() => fold(g.key)}
+                    aria-expanded={!collapsed()[g.key]}
+                    aria-label={`${collapsed()[g.key] ? "Expand" : "Collapse"} ${g.name}`}
                   >
-                    <Icon name="sparkle" size={14} />
+                    <Icon name={collapsed()[g.key] ? "chev-r" : "chev-d"} size={12} />
                   </button>
-                </span>
-              </div>
-              <Show when={!collapsed()[p.id]}>
-                <For each={live(p.id)} fallback={<div class="empty-sessions">{stopped(p.id).length ? "Nothing running" : "No sessions yet"}</div>}>
-                  {(s) => <SessionRow s={s} />}
-                </For>
-                <Show when={stopped(p.id).length}>
-                  <button class="stopped-toggle" onClick={() => toggle(p.id)} aria-expanded={!!open()[p.id]}>
-                    {open()[p.id] ? "Hide" : "Show"} {stopped(p.id).length} stopped
+                  <button class="project-name" onClick={() => setSt("focusProject", p().id)} title={p().repos.map((r) => r.name).join(", ")}>
+                    {g.name}
                   </button>
-                  <Show when={open()[p.id]}>
-                    <For each={stopped(p.id)}>{(s) => <SessionRow s={s} />}</For>
+                  <Show
+                    when={g.projects.length > 1}
+                    fallback={
+                      <Show when={machineOf(p().id)}>
+                        <span class="project-on" title={`On ${machineOf(p().id)}`}>
+                          {machineIcon(machineOf(p().id)!)} {machineOf(p().id)}
+                        </span>
+                      </Show>
+                    }
+                  >
+                    <span class="project-on" title={`On ${g.projects.map((x) => on(x.id)).join(" and ")}`}>
+                      {g.projects.map((x) => machineIcon(on(x.id))).join("")}
+                    </span>
+                  </Show>
+                  <span class="project-actions">
+                    <button class="icon-btn small" onClick={() => void newShell(p().id)} title="New shell in this project" aria-label={`New shell in ${g.name}`}>
+                      <Icon name="terminal" size={14} />
+                    </button>
+                    <button
+                      class="icon-btn small"
+                      onClick={() => compose(p().id)}
+                      title="New agent session in this project"
+                      aria-label={`New agent session in ${g.name}`}
+                    >
+                      <Icon name="sparkle" size={14} />
+                    </button>
+                  </span>
+                </div>
+                <Show when={!collapsed()[g.key]}>
+                  <For each={live(ids())} fallback={<div class="empty-sessions">{stopped(ids()).length ? "Nothing running" : "No sessions yet"}</div>}>
+                    {(s) => <SessionRow s={s} />}
+                  </For>
+                  <Show when={stopped(ids()).length}>
+                    <button class="stopped-toggle" onClick={() => toggle(g.key)} aria-expanded={!!open()[g.key]}>
+                      {open()[g.key] ? "Hide" : "Show"} {stopped(ids()).length} stopped
+                    </button>
+                    <Show when={open()[g.key]}>
+                      <For each={stopped(ids())}>{(s) => <SessionRow s={s} />}</For>
+                    </Show>
                   </Show>
                 </Show>
-              </Show>
-            </div>
-          )}
+              </div>
+            );
+          }}
         </For>
         <Show when={!st.projects.length && st.conn === "open"}>
           <div class="hint">Add a folder to start. A project can hold several repos.</div>

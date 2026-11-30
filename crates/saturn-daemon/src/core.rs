@@ -7,7 +7,7 @@ use std::time::Duration;
 use saturn_base::agents::agent_binary;
 use saturn_base::argv::{display, fill_template, quote, vars};
 use saturn_base::config::{Config, load_config};
-use saturn_base::git::{current_branch, is_repo, remote_urls, worktree_for};
+use saturn_base::git::{current_branch, is_repo, remote_url, remote_urls, worktree_for};
 use saturn_base::images::{ImageStore, StoredImage};
 use saturn_base::paths::{Paths, basename, dirname, join};
 use saturn_base::protocol::*;
@@ -226,7 +226,29 @@ impl Core {
                 tokio::task::block_in_place(|| c.detect(None));
             }
         });
+        core.refresh_remotes();
         Ok(core)
+    }
+
+    /// Projects saved before repos carried their origin, or whose origin moved since, get the current one.
+    fn refresh_remotes(&self) {
+        for mut p in self.store.projects() {
+            if p.id == WIKI_PROJECT {
+                continue;
+            }
+            let fresh: Vec<Repo> = p
+                .repos
+                .iter()
+                .map(|r| Repo {
+                    remote: remote_url(&r.path, "origin"),
+                    ..r.clone()
+                })
+                .collect();
+            if fresh != p.repos {
+                p.repos = fresh;
+                self.store.save_project(&p);
+            }
+        }
     }
 
     pub fn me(&self) -> Weak<Core> {
@@ -1184,6 +1206,7 @@ impl Core {
         let repos = vec![Repo {
             name: "wiki".into(),
             path: path.into(),
+            remote: None,
         }];
         let p = match self.store.project(WIKI_PROJECT) {
             Some(existing) => Project {
@@ -1555,10 +1578,7 @@ impl Core {
                 let p = Project {
                     id: id(),
                     name,
-                    repos: vec![Repo {
-                        name: basename(&target),
-                        path: target.clone(),
-                    }],
+                    repos: vec![Repo::at(&target)],
                     wiki: None,
                     created_at: now(),
                     hidden: vec![],

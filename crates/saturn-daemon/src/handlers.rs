@@ -566,10 +566,7 @@ impl Core {
                     if !exists(&path) {
                         anyhow::bail!("{path} does not exist");
                     }
-                    repos.push(Repo {
-                        name: basename(&path),
-                        path,
-                    });
+                    repos.push(Repo::at(&path));
                 }
                 let name = a
                     .name
@@ -606,10 +603,7 @@ impl Core {
                 if let Some(paths) = a.paths {
                     pr.repos = paths
                         .iter()
-                        .map(|raw| Repo {
-                            name: basename(&expand_home(raw)),
-                            path: expand_home(raw),
-                        })
+                        .map(|raw| Repo::at(&expand_home(raw)))
                         .collect();
                 }
                 if let Some(h) = a.hidden {
