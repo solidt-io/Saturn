@@ -1,9 +1,6 @@
-use base64::Engine;
 use saturn_base::protocol::UsageWindow;
 use saturn_forge::usage::*;
 use serde_json::json;
-
-const HOUR: i64 = 3_600_000;
 
 fn ms(s: &str) -> i64 {
     chrono::DateTime::parse_from_rfc3339(s)
@@ -17,12 +14,6 @@ fn win(label: &str, used: f64, resets_at: Option<i64>) -> UsageWindow {
         used,
         resets_at,
     }
-}
-
-fn iso(ms: i64) -> String {
-    chrono::DateTime::from_timestamp_millis(ms)
-        .unwrap()
-        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 #[test]
@@ -91,70 +82,41 @@ fn reads_codex_windows() {
 }
 
 #[test]
-fn reads_antigravity_quota_groups() {
-    let at = ms("2026-11-25T10:00:00Z");
-    let w = antigravity_windows(
-        &json!({
-          "groups": [
-            {
-              "displayName": "Gemini models",
-              "buckets": [
-                { "bucketId": "gemini-pro-5h", "window": "5h", "remainingFraction": 0.75, "resetTime": "2026-11-25T12:00:00Z" },
-                { "bucketId": "gemini-pro-weekly", "window": "weekly", "remainingFraction": 1, "resetTime": iso(at + 7 * 24 * HOUR) }
-              ]
-            },
-            {
-              "displayName": "Third party",
-              "buckets": [
-                { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.1, "resetTime": "2026-11-28T00:00:00Z" },
-                { "bucketId": "3p-off", "window": "5h", "remainingFraction": 0, "disabled": true }
-              ]
-            }
-          ]
-        }),
-        at,
-    );
+fn reads_antigravity_usage_from_agy() {
+    let line = json!({
+      "status": "SUCCESS",
+      "command": { "name": "usage", "data": { "groups": [
+        { "name": "Gemini Models", "buckets": [
+          { "id": "gemini-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0.25, "reset_time": "2026-12-03T07:19:08Z" },
+          { "id": "gemini-5h", "name": "Five Hour Limit Remaining", "window": "5h", "disabled": true, "remaining_fraction": 1 }
+        ]},
+        { "name": "Claude and GPT models", "buckets": [
+          { "id": "3p-weekly", "name": "Weekly Limit Remaining", "window": "weekly", "remaining_fraction": 0, "reset_time": "2026-12-03T13:48:41Z" },
+          { "id": "3p-5h", "name": "Five Hour Limit Remaining", "window": "5h", "remaining_fraction": 1.5 }
+        ]}
+      ]}}
+    })
+    .to_string();
     assert_eq!(
-        w,
+        agy_usage(&line).unwrap(),
         [
-            win("5h Gemini", 25.0, Some(ms("2026-11-25T12:00:00Z"))),
-            win("week Gemini", 0.0, None),
-            win("week Claude & GPT", 90.0, Some(ms("2026-11-28T00:00:00Z")))
+            win("week Gemini", 75.0, Some(ms("2026-12-03T07:19:08Z"))),
+            win("week Claude & GPT", 100.0, Some(ms("2026-12-03T13:48:41Z"))),
+            win("5h Claude & GPT", 0.0, None)
         ]
     );
 }
 
 #[test]
-fn reads_flat_antigravity_buckets_and_keeps_group_names_for_named_families() {
-    let w = antigravity_windows(
-        &json!({ "buckets": [{ "bucketId": "gemini-argon-5h", "window": "5h", "remainingFraction": 1.5 }] }),
-        0,
+fn reports_a_missing_agy_login() {
+    let line = r#"{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out"}"#;
+    assert!(
+        agy_usage(line)
+            .unwrap_err()
+            .to_string()
+            .contains("start agy once")
     );
-    assert_eq!(w, [win("5h Gemini Argon", 0.0, None)]);
-}
-
-#[test]
-fn parses_agy_tokens_and_go_keyring_encodings() {
-    let raw =
-        json!({ "token": { "access_token": "a", "expiry": "2026-11-25T10:00:00Z" } }).to_string();
-    assert_eq!(
-        agy_token(&raw),
-        Some(AgyToken {
-            access: "a".into(),
-            expiry: Some(ms("2026-11-25T10:00:00Z"))
-        })
-    );
-    assert_eq!(agy_token("{}"), None);
-    assert_eq!(agy_token("not json"), None);
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
-    assert_eq!(decode_go_keyring(&format!("go-keyring-base64:{b64}")), raw);
-    assert_eq!(
-        decode_go_keyring(&format!("go-keyring-base64:{}", b64.trim_end_matches('='))),
-        raw
-    );
-    let hex: String = raw.bytes().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(decode_go_keyring(&format!("go-keyring-encoded:{hex}")), raw);
-    assert_eq!(decode_go_keyring(&raw), raw);
+    assert!(agy_usage("not json").is_err());
 }
 
 #[test]
