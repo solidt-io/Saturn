@@ -8,7 +8,7 @@ export type SessionStatus = "running" | "idle" | "exited";
 /** How a session is shown: the agent's own CLI in a terminal, or a chat driven over the agent's structured protocol. */
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
-export type ChatDriver = "claude" | "codex" | "acp";
+export type ChatDriver = "claude" | "codex" | "pi" | "acp";
 export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 /** "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide what is safe; "full" never asks. */
 export type Access = "ask" | "auto" | "full";

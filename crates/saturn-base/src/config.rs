@@ -112,7 +112,14 @@ pub fn default_agents() -> Vec<AgentDef> {
             None,
             None,
         ),
-        def("pi", "pi --model {model} {prompt}", &[], None, None, None),
+        def(
+            "pi",
+            "pi --model {model} {prompt}",
+            &[],
+            Some(Pi),
+            None,
+            None,
+        ),
         def(
             "antigravity",
             "agy --model {model} -i {prompt}",
