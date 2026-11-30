@@ -760,6 +760,22 @@ export function renameSession(id: string): void {
   setSt("renaming", id);
 }
 
+export async function removeProject(id: string): Promise<void> {
+  const p = st.projects.find((x) => x.id === id);
+  if (!p) return;
+  const where = machineOf(id) ? ` on ${machineOf(id)}` : "";
+  const yes = await confirmSheet({
+    title: `Remove ${p.name}?`,
+    body: `Saturn stops and archives its sessions${where}. The folders on disk are left alone, and you can add them again later.`,
+    ok: "Remove",
+    danger: true,
+  });
+  if (!yes) return;
+  if ((await attempt(call("projects.remove", { id }))) === undefined) return;
+  if (st.focusProject === id) setSt("focusProject", null);
+  toast(`Removed ${p.name}`);
+}
+
 export async function setHidden(projectId: string, key: string, hide: boolean): Promise<void> {
   const p = st.projects.find((x) => x.id === projectId);
   if (!p) return;

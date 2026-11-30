@@ -20,6 +20,7 @@ futures-util.workspace = true
 hkdf.workspace = true
 libc.workspace = true
 p256.workspace = true
+qrcode = { workspace = true, features = ["svg"] }
 portable-pty.workspace = true
 rand.workspace = true
 regex.workspace = true

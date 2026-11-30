@@ -43,6 +43,7 @@ export const ICONS = {
   link: `<path d="M9.5 14.5 14.5 9.5"/><path d="M11 6.5l1.5-1.5a4 4 0 0 1 5.7 5.7L16.7 12M13 17.5 11.5 19a4 4 0 0 1-5.7-5.7L7.3 12"/>`,
   cpu: `<rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9.5 2.5v3.5M14.5 2.5v3.5M9.5 18v3.5M14.5 18v3.5M2.5 9.5H6M2.5 14.5H6M18 9.5h3.5M18 14.5h3.5"/>`,
   bolt: `<path d="M13 2.5 4.5 13.5H12l-1 8 8.5-11H12Z"/>`,
+  phone: `<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>`,
   laptop: `<rect x="4.5" y="5" width="15" height="10.5" rx="1.5"/><path d="M2.5 19h19"/>`,
   eye: `<path d="M3 12s3.5-6.5 9-6.5 9 6.5 9 6.5-3.5 6.5-9 6.5S3 12 3 12Z"/><circle cx="12" cy="12" r="3"/>`,
   lock: `<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/>`,

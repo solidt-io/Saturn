@@ -7,8 +7,10 @@ use saturn_base::config::{
     app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
 };
 use saturn_base::git::{branches, current_branch};
+use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
+use saturn_base::token::read_token;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -627,10 +629,7 @@ impl Core {
                 {
                     c.pty.kill(&s.id);
                     c.chat.forget(&s.id);
-                    c.store.save_session(&Session {
-                        archived: true,
-                        ..s
-                    });
+                    c.patch(&s.id, |x| x.archived = true);
                 }
                 c.store.remove_project(&a.id);
                 c.emit("project.removed", &json!({ "id": a.id }));
@@ -779,6 +778,20 @@ impl Core {
                 let a: Endpoint = p(params)?;
                 c.push.test(&a.endpoint).await?;
                 Ok(Value::Null)
+            }
+            // The caller already holds the token, so handing it back gives nothing away.
+            "pair.link" => {
+                let (host, port) = c.m().listen.clone();
+                let url = reach_url(&host, port);
+                let token = read_token(&c.paths)
+                    .ok_or_else(|| anyhow::anyhow!("saturnd has no token yet"))?;
+                let link = pair_link(&url, &token);
+                let svg = qrcode::QrCode::new(link.as_bytes())?
+                    .render::<qrcode::render::svg::Color>()
+                    .min_dimensions(220, 220)
+                    .quiet_zone(true)
+                    .build();
+                ok(json!({ "url": url, "link": link, "svg": svg, "localOnly": local_only(&url) }))
             }
             "chat.effort" => {
                 let a: ChatEffort = p(params)?;

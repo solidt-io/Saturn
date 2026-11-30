@@ -53,7 +53,8 @@ export default function Sessions() {
         <Stack.Screen options={{ title: "Saturn" }} />
         <Text style={[st.emptyTitle, { color: c.text }]}>Pair a machine</Text>
         <Text style={[st.emptyText, { color: c.sec }]}>
-          Run <Text style={{ fontWeight: "600" }}>saturn pair</Text> on the machine that runs saturnd and scan the code it shows.
+          Open Settings › Phone in Saturn on your computer, or run <Text style={{ fontWeight: "600" }}>saturn pair</Text> on the machine that runs saturnd, and
+          scan the code it shows.
         </Text>
         <Button label="Scan the code" onPress={() => router.push("/pair")} />
       </View>

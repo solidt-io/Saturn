@@ -4246,3 +4246,17 @@ button.img-thumb:focus-visible {
   justify-content: flex-end;
   gap: 6px;
 }
+.pair-code {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 0;
+}
+.pair-code img {
+  border-radius: 8px;
+}
+.pair-url {
+  color: var(--sec);
+  font-size: 12px;
+}

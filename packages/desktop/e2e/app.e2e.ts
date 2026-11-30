@@ -287,6 +287,11 @@ describe("Saturn desktop", () => {
     await page.locator(".provider-name", { hasText: "fake" }).waitFor();
     await nav.getByRole("button", { name: "Environments" }).click();
     await page.locator(".machine-title", { hasText: "e2e" }).waitFor();
+    await nav.getByRole("button", { name: "Phone" }).click();
+    await page.getByRole("button", { name: "Show", exact: true }).click();
+    await page.getByRole("img", { name: "Pairing QR code" }).waitFor();
+    await page.locator(".notice.bad", { hasText: "only works on this machine" }).waitFor();
+    await page.getByRole("button", { name: "Hide", exact: true }).click();
     await nav.getByRole("button", { name: "Keyboard" }).click();
     await page.getByRole("heading", { name: "Shortcuts", exact: true }).waitFor();
     await nav.getByRole("button", { name: "General" }).click();

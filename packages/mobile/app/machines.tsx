@@ -47,7 +47,7 @@ export default function Machines() {
                 kind="danger"
                 label="Forget"
                 onPress={() =>
-                  Alert.alert(`Forget ${m.pairing.name}?`, "The phone drops its token. Pair again with saturn pair.", [
+                  Alert.alert(`Forget ${m.pairing.name}?`, "The phone drops its token. Pair again from Settings › Phone or with saturn pair.", [
                     { text: "Cancel", style: "cancel" },
                     { text: "Forget", style: "destructive", onPress: () => void forget(m.pairing.name) },
                   ])

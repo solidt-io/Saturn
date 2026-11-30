@@ -61,6 +61,8 @@ pub struct Mutable {
     pub stopped: HashSet<String>,
     /// Where agents' MCP servers reach saturnd; set once it listens.
     pub url: String,
+    /// The address and port saturnd listens on, as --host and --port or config.toml gave them.
+    pub listen: (String, u16),
 }
 
 /// Held while a session row is read, changed and written back.
@@ -266,7 +268,9 @@ impl Core {
         } else {
             host.to_string()
         };
-        self.m().url = format!("ws://{h}:{port}");
+        let mut m = self.m();
+        m.url = format!("ws://{h}:{port}");
+        m.listen = (host.to_string(), port);
     }
 
     pub fn shutdown(&self) {
