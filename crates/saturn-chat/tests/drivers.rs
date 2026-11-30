@@ -21,6 +21,7 @@ struct Env {
     claude: PathBuf,
     acp: PathBuf,
     codex: PathBuf,
+    pi: PathBuf,
 }
 
 /// One config dir for the whole binary: the hub reads Claude's transcripts from CLAUDE_CONFIG_DIR, so it is set once, before any test starts an agent.
@@ -36,6 +37,9 @@ fn env() -> &'static Env {
         std::fs::create_dir_all(&home).unwrap();
         // SAFETY: set inside get_or_init, which every test calls before it starts anything; no other thread reads the environment yet.
         unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", &home) };
+        // Pi's MCP extension is written to Saturn's state dir.
+        // SAFETY: as above.
+        unsafe { std::env::set_var("SATURN_HOME", root.join("saturn")) };
         let fakes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests");
         let wrap = |name: &str, script: &Path, vars: &str| {
             let p = root.join(name);
@@ -49,7 +53,14 @@ fn env() -> &'static Env {
         };
         let codex_fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex.mjs");
         let threads = root.join("codex-threads");
+        let pi_fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-pi.mjs");
+        let pi_dir = root.join("pi-sessions");
         Env {
+            pi: wrap(
+                "bin-pi",
+                &pi_fake,
+                &format!("export FAKE_PI_DIR={}\n", pi_dir.display()),
+            ),
             claude: wrap("bin-claude", &fakes.join("fake-claude.mjs"), ""),
             acp: wrap("bin-acp", &fakes.join("fake-acp.mjs"), ""),
             codex: wrap(
@@ -696,5 +707,84 @@ async fn finds_claude_started_in_a_shell_and_reads_its_conversation() {
     );
     assert_eq!(h.hub.text(&s), "> hello from the cli\n\nhi there");
     assert_eq!(texts(&h.hub.state(&s)), ["hello from the cli", "hi there"]);
+    h.hub.shutdown();
+}
+
+fn pi_opts() -> AgentOpts {
+    AgentOpts {
+        bin: env().pi.to_string_lossy().into_owned(),
+        label: Some("pi".into()),
+        effort: Some(Effort::High),
+        mcp: Some(McpServer {
+            name: "saturn".into(),
+            command: "saturn".into(),
+            args: vec!["mcp".into()],
+            env: BTreeMap::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chats_with_pi_asks_through_its_dialogs_and_resumes_the_session() {
+    let h = Harness::new();
+    let s = h.add("p1", ChatDriver::Pi, Some("local/qwen"), pi_opts());
+    h.hub.send(&s, "hello").unwrap();
+    let st = h.idle(&s, 4).await;
+    assert_eq!(texts(&st), ["hello", "hmm", "tool:done", "echo: hello"]);
+    let Some(ChatItem::Tool {
+        name,
+        summary,
+        output,
+        ..
+    }) = st.items.get(2)
+    else {
+        panic!("{:?}", st.items)
+    };
+    assert_eq!(
+        (name.as_str(), summary.as_str(), output.as_deref()),
+        ("bash", "ls -la", Some("total 0"))
+    );
+    assert_eq!(
+        h.deltas.lock().unwrap().get("p1").map(String::as_str),
+        Some("hmmecho: hello")
+    );
+
+    h.hub.send(&h.current(&s), "model").unwrap();
+    let st = h.idle(&s, 8).await;
+    assert_eq!(texts(&st).last().unwrap(), "model: local/qwen high");
+    h.hub.send(&h.current(&s), "mcp").unwrap();
+    let st = h.idle(&s, 12).await;
+    assert_eq!(texts(&st).last().unwrap(), "mcp: saturn");
+
+    h.hub.send(&h.current(&s), "ask").unwrap();
+    let st = h.asked(&s).await;
+    let a = &st.approvals[0];
+    assert_eq!(
+        (a.title.as_str(), a.detail.as_str()),
+        ("Allow bash?", "rm -rf build\n\nAllow picks: Approve")
+    );
+    h.hub.approve("p1", &a.id.clone(), ApprovalDecision::Allow);
+    let st = h.idle(&s, 16).await;
+    assert!(st.approvals.is_empty());
+    assert_eq!(texts(&st).last().unwrap(), "chose Approve");
+
+    let r = h.current(&s).ref_.unwrap();
+    assert_eq!(
+        resume_argv(&h.current(&s), "pi", None).unwrap(),
+        ["pi", "--session", r.as_str(), "--model", "local/qwen"]
+    );
+    let before = texts(&st);
+    h.hub.stop("p1").await;
+    h.hub.forget("p1");
+    assert_eq!(texts(&h.idle(&s, before.len()).await), before);
+
+    h.hub.send(&h.current(&s), "fail").unwrap();
+    let st = h
+        .until(&s, "the refusal", |st| {
+            !st.busy && matches!(st.items.last(), Some(ChatItem::Notice { text, .. }) if text == "no model")
+        })
+        .await;
+    assert_eq!(st.items.len(), before.len() + 2);
     h.hub.shutdown();
 }

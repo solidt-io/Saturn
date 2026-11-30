@@ -17,6 +17,7 @@ use crate::codex::{CodexDriver, codex_history, codex_resume_argv};
 use crate::detect::{codex_home, codex_rollout};
 use crate::driver::{AgentOpts, Driver, DriverHooks, Prompt, effort_args};
 use crate::log::{ChatEvent, ChatLog, SharedLog, Sink};
+use crate::pi::{PiDriver, pi_history, pi_resume_argv, pi_session_file, pi_sessions_dir};
 
 const IDLE_STOP: Duration = Duration::from_secs(15 * 60);
 
@@ -46,6 +47,11 @@ pub fn resume_argv(s: &Session, bin: &str, template: Option<&str>) -> anyhow::Re
         }
         Some(ChatDriver::Codex) => {
             let mut argv = codex_resume_argv(bin, r, s.model.as_deref(), s.access);
+            argv.extend(effort_args(s.driver, s.effort));
+            return Ok(argv);
+        }
+        Some(ChatDriver::Pi) => {
+            let mut argv = pi_resume_argv(bin, r, s.model.as_deref());
             argv.extend(effort_args(s.driver, s.effort));
             return Ok(argv);
         }
@@ -195,6 +201,7 @@ impl ChatHub {
             ChatDriver::Claude => Arc::new(ClaudeDriver::new(opts, hooks)),
             ChatDriver::Acp => Arc::new(AcpDriver::new(opts, hooks)),
             ChatDriver::Codex => Arc::new(CodexDriver::new(opts, hooks)),
+            ChatDriver::Pi => Arc::new(PiDriver::new(opts, hooks)),
         };
         st.drivers.insert(
             s.id.clone(),
@@ -220,13 +227,17 @@ impl ChatHub {
         Ok(driver)
     }
 
-    /// The conversation so far. Claude's is read from its transcript; Codex and ACP agents have to be asked, so their process starts.
+    /// The conversation so far. Claude's is read from its transcript; Codex, Pi and ACP agents have to be asked, so their process starts.
     pub fn state(&self, s: &Session) -> ChatState {
         let mut st = self.lock();
         let log = self.log_in(&mut st, &s.id);
         let ready = log.lock().map(|l| l.ready).unwrap_or(true);
         if !ready && !st.drivers.contains_key(&s.id) {
-            if matches!(s.driver, Some(ChatDriver::Codex | ChatDriver::Acp)) && s.ref_.is_some() {
+            if matches!(
+                s.driver,
+                Some(ChatDriver::Codex | ChatDriver::Pi | ChatDriver::Acp)
+            ) && s.ref_.is_some()
+            {
                 let _ = self.start_in(&mut st, s);
             } else {
                 let file = match (s.driver, s.ref_.as_deref()) {
@@ -350,6 +361,8 @@ impl ChatHub {
             Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
                 .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
             Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).map(|f| codex_history(&f)),
+            Some(ChatDriver::Pi) => pi_session_file(r, &pi_sessions_dir())
+                .map(|f| pi_history(&f, &s.cwd, Some(&self.inner.host.images))),
             _ => None,
         };
         let Some(items) = items else {

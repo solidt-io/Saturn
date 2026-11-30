@@ -570,7 +570,10 @@ impl Core {
         let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
         if s.view != SessionView::Chat
-            || !matches!(s.driver, Some(ChatDriver::Claude | ChatDriver::Codex))
+            || !matches!(
+                s.driver,
+                Some(ChatDriver::Claude | ChatDriver::Codex | ChatDriver::Pi)
+            )
         {
             anyhow::bail!("this chat has no effort setting");
         }
@@ -897,6 +900,10 @@ impl Core {
                 e
             }
             Some(ChatDriver::Codex) => saturn_chat::codex::codex_access_args(access),
+            Some(ChatDriver::Pi) => match ref_ {
+                Some(r) => vec!["--session-id".to_string(), r.to_string()],
+                None => vec![],
+            },
             _ => vec![],
         };
         if let Some(effort) = effort {

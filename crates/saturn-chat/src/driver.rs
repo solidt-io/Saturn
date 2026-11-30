@@ -79,6 +79,9 @@ pub struct DriverOpts {
 pub fn effort_args(driver: Option<ChatDriver>, effort: Option<Effort>) -> Vec<String> {
     match (driver, effort.filter(|e| *e != Effort::Default)) {
         (Some(ChatDriver::Claude), Some(e)) => vec!["--effort".into(), e.as_str().into()],
+        (Some(ChatDriver::Pi), Some(e)) => crate::pi::pi_thinking(Some(e))
+            .map(|l| vec!["--thinking".into(), l.into()])
+            .unwrap_or_default(),
         (Some(ChatDriver::Codex), Some(e)) => {
             vec![
                 "-c".into(),

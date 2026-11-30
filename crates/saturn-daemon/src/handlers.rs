@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use saturn_base::agents::with_installed;
+use saturn_base::agents::{agent_binary, with_installed};
 use saturn_base::argv::{display, fill_template, quote, vars};
 use saturn_base::config::{
     app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
@@ -1070,7 +1070,19 @@ impl Core {
                 ok(saturn_repo::repo_config::load_repo_config(&r.path))
             }
 
-            "agents.list" => ok(with_installed(&c.config().agents, None)),
+            "agents.list" => {
+                let mut list = with_installed(&c.config().agents, None);
+                for a in list.iter_mut().filter(|a| {
+                    a.chat == Some(ChatDriver::Pi)
+                        && a.models.is_empty()
+                        && a.installed == Some(true)
+                }) {
+                    if let Some(bin) = agent_binary(&a.run) {
+                        a.models = saturn_chat::pi::pi_models(&bin).await;
+                    }
+                }
+                ok(list)
+            }
             "compose.preview" => {
                 let a: Preview = p(params)?;
                 let chat = c
@@ -1084,7 +1096,8 @@ impl Core {
                 } else {
                     a.prompt.as_str()
                 };
-                let ref_ = (chat == Some(ChatDriver::Claude)).then_some("<id>");
+                let ref_ =
+                    matches!(chat, Some(ChatDriver::Claude | ChatDriver::Pi)).then_some("<id>");
                 let argv = c.agent_argv(
                     &a.agent,
                     &a.model,
@@ -1579,7 +1592,8 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
             "images only go with the chat view; a CLI in a terminal takes its prompt as text"
         );
     }
-    let ref_ = (def.chat == Some(ChatDriver::Claude)).then(|| uuid::Uuid::new_v4().to_string());
+    let ref_ = matches!(def.chat, Some(ChatDriver::Claude | ChatDriver::Pi))
+        .then(|| uuid::Uuid::new_v4().to_string());
     let inner = c.agent_argv(
         &a.agent,
         &a.model,

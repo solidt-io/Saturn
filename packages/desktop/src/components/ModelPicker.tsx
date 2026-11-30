@@ -23,6 +23,7 @@ export function effortOptions(driver: ChatDriver | null | undefined, model: stri
     if (/(?:opus|sonnet)[ -]4[.-]6/.test(id)) return claude46;
     if (!id || /^(opus|sonnet|fable|haiku)$|(?:fable[ -]5|opus[ -](?:5|4[.-][78])|sonnet[ -]5|haiku[ -]5[.-]5)/.test(id)) return standard;
   }
+  if (driver === "pi") return standard;
   if (driver === "codex") {
     if (/^gpt-6(?:\.\d+)?-(?:astra|sol|terra)$/.test(id)) return gpt6;
     if (!id || /^gpt-6(?:\.\d+)?-luna$/.test(id)) return standard;

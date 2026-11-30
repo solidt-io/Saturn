@@ -85,6 +85,7 @@ impl SessionView {
 pub enum ChatDriver {
     Claude,
     Codex,
+    Pi,
     Acp,
 }
 
@@ -93,6 +94,7 @@ impl ChatDriver {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Pi => "pi",
             Self::Acp => "acp",
         }
     }
@@ -100,6 +102,7 @@ impl ChatDriver {
         match s {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "pi" => Some(Self::Pi),
             "acp" => Some(Self::Acp),
             _ => None,
         }
@@ -147,7 +150,7 @@ impl Effort {
     pub fn validate(self, driver: Option<ChatDriver>) -> anyhow::Result<()> {
         match driver {
             Some(ChatDriver::Codex) => Ok(()),
-            Some(ChatDriver::Claude) if self != Self::Ultra => Ok(()),
+            Some(ChatDriver::Claude | ChatDriver::Pi) if self != Self::Ultra => Ok(()),
             _ => anyhow::bail!("this agent does not support {} effort", self.as_str()),
         }
     }
