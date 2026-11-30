@@ -200,7 +200,7 @@ models = ["sonnet"]
 disabled_agents = ["gemini"]
 ```
 
-The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. **New session** (Ctrl+Shift+N) opens in the main pane as one prompt card, laid out like T3 Code's: the agent and model picker, Chat or Terminal, access and images sit in its toolbar, and the project and branch sit under it. The current branch works in the checkout, another branch in a worktree, and a new name creates the branch in a new worktree. Enter starts the session and Shift+Enter adds a line. The picker lists the agents saturnd finds on its PATH first and marks the rest as not installed, and a terminal session shows its exact command before it runs.
+The built-in agents are claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. **New session** (Ctrl+Shift+N) opens in the main pane as one prompt card: the agent and model picker, Chat or Terminal, access and images sit in its toolbar, and the project and branch sit under it. The current branch works in the checkout, another branch in a worktree, and a new name creates the branch in a new worktree. Enter starts the session and Shift+Enter adds a line. The picker lists the agents saturnd finds on its PATH first and marks the rest as not installed, and a terminal session shows its exact command before it runs.
 
 ### Chat or terminal
 
@@ -415,7 +415,7 @@ The Usage page and `saturn status` show plan limits for every provider you are l
 | --- | --- | --- |
 | Claude | `~/.claude/.credentials.json` | 5 hours, week, and the per-model weekly limits |
 | Codex | `~/.codex/auth.json` | 5 hours, week |
-| Antigravity | the `agy` keyring entry, or T3 Code's Antigravity login | per model group |
+| Antigravity | `agy -p /usage`, so agy must be signed in | per model group |
 | Mistral Vibe | `MISTRAL_API_KEY`, `~/.vibe/.env` or the `ai.mistral.vibe` keyring entry | month |
 | Grok | `GROK_AUTH` or `~/.grok/auth.json` | credits |
 | Cursor | `CURSOR_AUTH_TOKEN` or `CURSOR_API_KEY` | month |

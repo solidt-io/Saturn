@@ -76,7 +76,25 @@ export interface ChatApproval {
   id: string;
   title: string;
   detail: string;
+  /** Set when the agent asks the user something instead of asking leave to act; answered with chat.answer. */
+  questions?: ChatQuestion[];
 }
+
+export interface ChatQuestion {
+  id: string;
+  header: string;
+  question: string;
+  options: { label: string; description: string }[];
+  /** Several options may be picked. */
+  multi: boolean;
+  /** A free-text answer is allowed besides the options; always so when there are none. */
+  other: boolean;
+  /** The answer is a password, token or key: masked while typed and kept out of the chat. */
+  secret: boolean;
+}
+
+/** Answers by question id; a question nobody answered is left out. */
+export type ChatAnswers = Record<string, string[]>;
 
 export type ApprovalDecision = "allow" | "always" | "deny";
 
@@ -694,6 +712,8 @@ export interface Methods {
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
+  /** Answers an approval's questions; the answers to `secret` question ids are masked in the chat from then on. */
+  "chat.answer": { params: { id: string; approval: string; answers: ChatAnswers; secret?: string[] }; result: null };
   "chat.interrupt": { params: { id: string }; result: null };
   "tasks.start": { params: { parent: string; agent: string; prompt: string; model?: string; title?: string; branch?: string }; result: Task };
   /** With `wait`, answers once the task is no longer running, or after that many seconds. */

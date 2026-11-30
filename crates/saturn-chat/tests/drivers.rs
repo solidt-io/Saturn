@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use saturn_base::images::{ImageStore, StoredImage, decode_b64};
 use saturn_base::protocol::{
-    Access, ApprovalDecision, ChatDriver, ChatItem, ChatState, Effort, Session, SessionKind,
-    SessionStatus, SessionView, Tone,
+    Access, ApprovalDecision, ChatAnswers, ChatDriver, ChatItem, ChatState, Effort, Session,
+    SessionKind, SessionStatus, SessionView, Tone,
 };
 use saturn_chat::detect::{detect_agent, procs};
 use saturn_chat::{AgentOpts, ChatEvent, ChatHub, HubHost, McpServer, Prompt, resume_argv};
@@ -341,6 +341,36 @@ async fn chats_with_claude_asks_before_tools_and_reloads_from_its_transcript() {
     h.hub.notice(&s, "hi", Tone::Info);
     assert!(
         matches!(h.hub.state(&h.current(&s)).items.last(), Some(ChatItem::Notice { text, .. }) if text == "hi")
+    );
+    h.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_an_acp_agents_elicitation_form_as_questions() {
+    let h = Harness::new();
+    let s = h.add("a1", ChatDriver::Acp, Some("m2"), acp_opts(false));
+    h.hub.send(&s, "a question").unwrap();
+    let st = h.asked(&s).await;
+    let a = &st.approvals[0];
+    assert_eq!(a.title, "Which one?");
+    assert_eq!(a.questions.len(), 1);
+    assert!(a.questions[0].other);
+    let answers = ChatAnswers::from([("pick".to_string(), vec!["Option B".to_string()])]);
+    h.hub.answer("a1", &a.id.clone(), answers, &[]);
+    let st = h.idle(&s, 2).await;
+    assert_eq!(
+        texts(&st).last().map(String::as_str),
+        Some(r#"answer: {"action":"accept","content":{"pick":"b"}}"#)
+    );
+
+    h.hub.send(&s, "another question").unwrap();
+    let st = h.asked(&s).await;
+    h.hub
+        .approve("a1", &st.approvals[0].id.clone(), ApprovalDecision::Deny);
+    let st = h.idle(&s, 4).await;
+    assert_eq!(
+        texts(&st).last().map(String::as_str),
+        Some(r#"answer: {"action":"decline"}"#)
     );
     h.hub.shutdown();
 }

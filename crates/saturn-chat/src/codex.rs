@@ -8,7 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
-    Access, ApprovalDecision, ChatApproval, ChatItem, Effort, Tone, ToolStatus,
+    Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, Tone,
+    ToolStatus,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -16,8 +17,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, codex_usage, exit_message, id_text, js_string, json_process, latch,
-    model_label, obj, stringify, truncate, truthy, write,
+    ProcEvent, Prompt, Ready, asks_secret, chat_options, codex_usage, exit_message, id_text,
+    js_string, json_process, latch, model_label, obj, stringify, truncate, truthy, write,
 };
 use crate::log::Items;
 
@@ -393,6 +394,49 @@ type Reply = oneshot::Sender<Result<Json, String>>;
 
 struct Request {
     rpc: Value,
+    /// request_user_input, which is answered with answers rather than a decision.
+    ask: bool,
+}
+
+/// request_user_input's questions; Codex marks secrets itself only for some of its own prompts.
+fn codex_questions(id: String, params: &Json) -> ChatApproval {
+    let questions: Vec<ChatQuestion> = params
+        .arr("questions")
+        .iter()
+        .map(|q| {
+            let q = obj(q);
+            let options = chat_options(q.arr("options"));
+            ChatQuestion {
+                id: q.str("id").into(),
+                header: q.str("header").into(),
+                question: q.str("question").into(),
+                other: truthy(q.val("isOther")) || options.is_empty(),
+                options,
+                multi: false,
+                secret: truthy(q.val("isSecret"))
+                    || asks_secret(&format!("{} {}", q.str("header"), q.str("question"))),
+            }
+        })
+        .collect();
+    let title = questions
+        .first()
+        .map(|q| q.question.clone())
+        .unwrap_or_default();
+    ChatApproval {
+        id,
+        title,
+        detail: String::new(),
+        questions,
+    }
+}
+
+fn codex_answers(answers: &ChatAnswers) -> Value {
+    let by_id: Json = answers
+        .iter()
+        .filter(|(_, a)| !a.is_empty())
+        .map(|(k, a)| (k.clone(), json!({ "answers": a })))
+        .collect();
+    json!({ "answers": by_id })
 }
 
 struct State {
@@ -556,7 +600,8 @@ impl Shared {
         }
         self.call(
             "initialize",
-            json!({ "clientInfo": { "name": "saturn", "title": "Saturn", "version": VERSION } }),
+            // request_user_input is still experimental in the app server.
+            json!({ "clientInfo": { "name": "saturn", "title": "Saturn", "version": VERSION }, "capabilities": { "experimentalApi": true } }),
         )
         .await?;
         self.post(&json!({ "method": "initialized" }));
@@ -566,6 +611,11 @@ impl Shared {
             .map(|(k, v)| (format!("shell_environment_policy.set.{k}"), json!(v)))
             .collect();
         config.extend(codex_mcp_config(o.mcp.as_ref()));
+        // Without it Codex can only ask the user questions in plan mode.
+        config.insert(
+            "features.default_mode_request_user_input".into(),
+            json!(true),
+        );
         if let Some(effort) = o.effort.filter(|e| *e != Effort::Default) {
             config.insert("model_reasoning_effort".into(), json!(effort));
         }
@@ -751,15 +801,15 @@ impl Shared {
                 let title = format!("Run {}", truncate(cmd.split('\n').next().unwrap_or(""), 100));
                 let detail = [cmd.as_str(), params.str("reason")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
                 if let Ok(mut st) = self.state.lock() {
-                    st.requests.insert(id.clone(), Request { rpc });
+                    st.requests.insert(id.clone(), Request { rpc, ask: false });
                 }
                 if let Ok(mut log) = self.hooks.log.lock() {
-                    log.ask(ChatApproval { id, title, detail });
+                    log.ask(ChatApproval { id, title, detail, ..Default::default() });
                 }
             }
             "item/fileChange/requestApproval" => {
                 if let Ok(mut st) = self.state.lock() {
-                    st.requests.insert(id.clone(), Request { rpc });
+                    st.requests.insert(id.clone(), Request { rpc, ask: false });
                 }
                 if let Ok(mut log) = self.hooks.log.lock() {
                     let (files, detail) = match log.get(params.str("itemId")) {
@@ -767,7 +817,15 @@ impl Shared {
                         _ => ("files".to_string(), String::new()),
                     };
                     let detail = [params.str("reason"), detail.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n");
-                    log.ask(ChatApproval { id, title: format!("Change {files}"), detail });
+                    log.ask(ChatApproval { id, title: format!("Change {files}"), detail, ..Default::default() });
+                }
+            }
+            "item/tool/requestUserInput" => {
+                if let Ok(mut st) = self.state.lock() {
+                    st.requests.insert(id.clone(), Request { rpc, ask: true });
+                }
+                if let Ok(mut log) = self.hooks.log.lock() {
+                    log.ask(codex_questions(id, params));
                 }
             }
             _ => self.post(&json!({ "id": rpc, "error": { "code": -32601, "message": format!("Saturn does not handle {method}") } })),
@@ -884,12 +942,41 @@ impl Driver for CodexDriver {
         else {
             return;
         };
-        let value = match decision {
-            ApprovalDecision::Allow => "accept",
-            ApprovalDecision::Always => "acceptForSession",
-            ApprovalDecision::Deny => "decline",
+        let result = if req.ask {
+            codex_answers(&ChatAnswers::new())
+        } else {
+            let value = match decision {
+                ApprovalDecision::Allow => "accept",
+                ApprovalDecision::Always => "acceptForSession",
+                ApprovalDecision::Deny => "decline",
+            };
+            json!({ "decision": value })
         };
-        s.post(&json!({ "id": req.rpc, "result": { "decision": value } }));
+        s.post(&json!({ "id": req.rpc, "result": result }));
+        if let Ok(mut log) = s.hooks.log.lock() {
+            log.answered(id);
+        }
+    }
+
+    fn answer(&self, id: &str, answers: ChatAnswers) {
+        let s = &self.shared;
+        let asked = s
+            .state
+            .lock()
+            .ok()
+            .and_then(|st| st.requests.get(id).map(|r| r.ask));
+        if asked != Some(true) {
+            return self.approve(id, ApprovalDecision::Deny);
+        }
+        let Some(req) = s
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut st| st.requests.remove(id))
+        else {
+            return;
+        };
+        s.post(&json!({ "id": req.rpc, "result": codex_answers(&answers) }));
         if let Ok(mut log) = s.hooks.log.lock() {
             log.answered(id);
         }
@@ -912,6 +999,27 @@ impl Driver for CodexDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_user_input_is_asked_and_answered_by_id() {
+        let params = obj(&json!({ "questions": [
+            { "id": "color", "header": "Color", "question": "Which color?", "isOther": true, "options": [{ "label": "Red", "description": "" }] },
+            { "id": "pw", "header": "Login", "question": "Password for the box?", "isSecret": true, "options": null },
+        ] }))
+        .clone();
+        let a = codex_questions("7".into(), &params);
+        assert_eq!(a.questions[0].id, "color");
+        assert!(a.questions[0].other && !a.questions[0].secret);
+        assert!(a.questions[1].secret && a.questions[1].other);
+        let answers = ChatAnswers::from([
+            ("color".to_string(), vec!["Red".to_string()]),
+            ("pw".to_string(), vec![]),
+        ]);
+        assert_eq!(
+            codex_answers(&answers),
+            json!({ "answers": { "color": { "answers": ["Red"] } } })
+        );
+    }
 
     fn tool(
         id: &str,

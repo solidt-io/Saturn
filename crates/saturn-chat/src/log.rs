@@ -190,6 +190,45 @@ pub struct ChatLog {
     pub ready: bool,
     session_id: String,
     sink: Sink,
+    secrets: Vec<String>,
+}
+
+const MASK: &str = "••••••";
+
+fn mask_item(item: ChatItem, secrets: &[String]) -> ChatItem {
+    if secrets.is_empty() {
+        return item;
+    }
+    let m = |s: String| secrets.iter().fold(s, |s, x| s.replace(x.as_str(), MASK));
+    match item {
+        ChatItem::Tool {
+            id,
+            name,
+            summary,
+            detail,
+            output,
+            status,
+        } => ChatItem::Tool {
+            id,
+            name,
+            summary: m(summary),
+            detail: m(detail),
+            output: output.map(m),
+            status,
+        },
+        ChatItem::User { id, text, images } => ChatItem::User {
+            id,
+            text: m(text),
+            images,
+        },
+        ChatItem::Assistant { id, text } => ChatItem::Assistant { id, text: m(text) },
+        ChatItem::Reasoning { id, text } => ChatItem::Reasoning { id, text: m(text) },
+        ChatItem::Notice { id, text, tone } => ChatItem::Notice {
+            id,
+            text: m(text),
+            tone,
+        },
+    }
 }
 
 pub type SharedLog = Arc<Mutex<ChatLog>>;
@@ -203,6 +242,7 @@ impl ChatLog {
             ready: false,
             session_id: session_id.into(),
             sink,
+            secrets: Vec::new(),
         }
     }
 
@@ -232,7 +272,7 @@ impl ChatLog {
     pub fn reset(&mut self, items: Vec<ChatItem>) {
         self.buf.clear();
         for it in items {
-            self.buf.upsert(it);
+            self.buf.upsert(mask_item(it, &self.secrets));
         }
         self.ready = true;
         (self.sink)(ChatEvent::Reset(self.state()));
@@ -262,6 +302,13 @@ impl ChatLog {
         self.approvals.retain(|x| x.id != a.id);
         self.approvals.push(a);
         self.status();
+    }
+
+    /// Keeps a secret the user typed out of what the chat shows from now on; the agent itself still has it.
+    pub fn hide(&mut self, secret: &str) {
+        if !secret.is_empty() && !self.secrets.iter().any(|s| s == secret) {
+            self.secrets.push(secret.into());
+        }
     }
 
     pub fn answered(&mut self, id: &str) {
@@ -314,7 +361,7 @@ impl Items for ChatLog {
 
     fn upsert(&mut self, item: ChatItem) {
         let id = item.id().to_string();
-        self.buf.upsert(item);
+        self.buf.upsert(mask_item(item, &self.secrets));
         if let Some(it) = self.buf.get(&id) {
             (self.sink)(ChatEvent::Item {
                 session_id: self.session_id.clone(),
@@ -324,11 +371,15 @@ impl Items for ChatLog {
     }
 
     fn append(&mut self, id: &str, text: &str) -> Option<&ChatItem> {
-        self.buf.append(id, text)?;
+        let text = self
+            .secrets
+            .iter()
+            .fold(text.to_string(), |s, x| s.replace(x.as_str(), MASK));
+        self.buf.append(id, &text)?;
         (self.sink)(ChatEvent::Delta {
             session_id: self.session_id.clone(),
             item_id: id.into(),
-            text: text.into(),
+            text,
         });
         self.buf.get(id)
     }
@@ -382,6 +433,7 @@ mod tests {
             id: "1".into(),
             title: "t".into(),
             detail: "".into(),
+            ..Default::default()
         });
         log.set_busy(false);
         assert!(log.approvals.is_empty());
@@ -403,5 +455,29 @@ mod tests {
                 "chat.status"
             ]
         );
+    }
+
+    #[test]
+    fn hides_secrets_the_user_answered_with() {
+        let mut log = ChatLog::detached("s");
+        log.hide("sk-123");
+        log.upsert(ChatItem::Tool {
+            id: "t".into(),
+            name: "AskUserQuestion".into(),
+            summary: "".into(),
+            detail: "".into(),
+            output: Some("\"Token?\"=\"sk-123\"".into()),
+            status: ToolStatus::Done,
+        });
+        log.upsert(ChatItem::Assistant {
+            id: "a".into(),
+            text: "got ".into(),
+        });
+        log.append("a", "sk-123");
+        assert_eq!(log.text(), "[AskUserQuestion] \n\ngot ••••••");
+        let Some(ChatItem::Tool { output, .. }) = log.get("t") else {
+            panic!()
+        };
+        assert_eq!(output.as_deref(), Some("\"Token?\"=\"••••••\""));
     }
 }

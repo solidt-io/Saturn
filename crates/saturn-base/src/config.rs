@@ -131,9 +131,9 @@ pub fn default_agents() -> Vec<AgentDef> {
                 "claude-opus-5-5",
                 "claude-sonnet-5-5",
             ],
-            Some(Acp),
-            Some("agy acp"),
-            Some("agy --conversation {ref} --model {model}"),
+            None,
+            None,
+            None,
         ),
         // vibe's --model only applies to headless runs; the interactive TUI reads active_model, which VIBE_ACTIVE_MODEL overrides.
         def(
@@ -630,11 +630,10 @@ mod tests {
         assert_eq!(agent("codex").chat, Some(ChatDriver::Codex));
         assert_eq!(agent("mine").chat, Some(ChatDriver::Codex));
         let agy = agent("antigravity");
-        assert_eq!(agy.chat, Some(ChatDriver::Acp));
-        assert_eq!(agy.acp.as_deref(), Some("agy acp"));
+        assert_eq!((agy.chat, agy.acp.as_deref()), (None, None));
         assert_eq!(
-            agy.resume.as_deref(),
-            Some("agy --conversation {ref} --model {model}")
+            (agent("opencode").chat, agent("opencode").acp.as_deref()),
+            (Some(ChatDriver::Acp), Some("opencode acp"))
         );
         assert_eq!(
             (agent("gemini").chat, agent("gemini").acp.as_deref()),
