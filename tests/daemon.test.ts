@@ -735,4 +735,30 @@ describe("saturnd", () => {
     for (const s of [main, wt, echo]) await client.call("sessions.kill", { id: s.id });
     for (const dir of [main.cwd, wt.cwd]) rmSync(join(dir, "compose.yaml"));
   });
+
+  it("brings terminals back after saturnd restarts: agents on their conversation, shells fresh", async () => {
+    const agent = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hi", view: "terminal" });
+    const shell = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
+    const ref = agent.ref!;
+    expect(ref).toMatch(/^[0-9a-f-]{36}$/);
+    await new Promise((r) => setTimeout(r, 400));
+
+    client.close();
+    await daemon.close();
+    daemon = await spawnDaemon();
+    client = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(home), false);
+    await client.connect();
+
+    const list = await client.call("sessions.list", {});
+    expect(list.find((x) => x.id === agent.id)).toMatchObject({ status: "running", ref });
+    expect(list.find((x) => x.id === shell.id)!.status).toBe("running");
+    let back = "";
+    for (let i = 0; i < 40 && !back.includes("resumed=true"); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      back = (await client.call("pty.attach", { id: agent.id, cols: 200, rows: 24 })).scrollback;
+    }
+    expect(back).toContain("restarted");
+    expect(back).toContain(`fake cli on ${ref} resumed=true`);
+    for (const s of [agent, shell]) await client.call("sessions.kill", { id: s.id });
+  });
 });
