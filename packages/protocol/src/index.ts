@@ -329,6 +329,57 @@ export interface SyncBundle {
 }
 
 /** What an import changed; all false when the other machine already had the same. */
+/** An Android emulator definition (AVD) on the daemon's machine. */
+export interface Avd {
+  name: string;
+  title: string;
+  api: string | null;
+  device: string | null;
+  width: number;
+  height: number;
+}
+
+/** An emulator that is running, whoever started it: Saturn, an agent or Android Studio. */
+export interface Emulator {
+  serial: string;
+  avd: string;
+  title: string;
+  /** Its screen in its natural orientation, in pixels. */
+  width: number;
+  height: number;
+  /** False when it was started without gRPC, so its screen can't be shown. */
+  viewable: boolean;
+  booted: boolean;
+}
+
+export interface DeviceList {
+  avds: Avd[];
+  running: Emulator[];
+  /** The SDK Saturn found, if any. */
+  sdk: string | null;
+  /** Why there is nothing to start. */
+  problem: string | null;
+}
+
+/** A picture of the screen as it is turned; rotation is 0 upright, 1 and 3 on their sides, 2 upside down. */
+export interface DeviceFrame {
+  seq: number;
+  width: number;
+  height: number;
+  rotation: number;
+  /** A JPEG, base64. */
+  data: string;
+}
+
+export interface DeviceApps {
+  /** Packages installed on the emulator that didn't come with it. */
+  installed: string[];
+  /** Android apps in the session's checkout. */
+  project: { name: string; package: string; dir: string }[];
+  /** APKs the checkout has built, newest first. */
+  apks: { path: string; name: string; size: number; at: number }[];
+}
+
 /** A screenshot or recording in a session's tmp folder on the session's machine. It goes when the session is settled. */
 export interface Snapshot {
   name: string;
@@ -703,6 +754,25 @@ export interface Methods {
   "sync.export": { params: { parts: SyncPart[] }; result: SyncBundle };
   /** Writes only what differs, and announces only that, so two machines syncing to each other settle at once. */
   "sync.import": { params: { bundle: SyncBundle }; result: SyncResult };
+  "device.list": { params: Record<string, never>; result: DeviceList };
+  /** Starts an AVD with no window of its own, or returns it when it already runs. */
+  "device.start": { params: { avd: string }; result: Emulator };
+  "device.stop": { params: { serial: string }; result: null };
+  /** The next picture after `after`, sized to `width`; null when the screen didn't change for a while. */
+  "device.frame": { params: { serial: string; width: number; after?: number }; result: DeviceFrame | null };
+  /** A full-size PNG of the screen, base64. */
+  "device.shot": { params: { serial: string }; result: { data: string; width: number; height: number } };
+  /** x and y are 0..1 of the picture as it is shown. */
+  "device.touch": { params: { serial: string; x: number; y: number; down: boolean; pointer?: number }; result: null };
+  /** A key by its DOM name (GoBack, GoHome, AppSwitch, Enter, Backspace…), or text to type. */
+  "device.key": { params: { serial: string; key?: string; text?: string }; result: null };
+  "device.wheel": { params: { serial: string; x: number; y: number; dy: number }; result: null };
+  /** Turns between portrait and landscape. */
+  "device.rotate": { params: { serial: string }; result: null };
+  "device.apps": { params: { serial: string; session?: string }; result: DeviceApps };
+  "device.launch": { params: { serial: string; package: string }; result: null };
+  /** Installs an APK on the daemon's machine, then opens `package` if given. */
+  "device.install": { params: { serial: string; path: string; package?: string }; result: null };
   "app.get": { params: Record<string, never>; result: AppConfig };
   /** null removes a setting, so it falls back to the app's default. */
   "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
@@ -777,6 +847,8 @@ export interface Events {
   "wiki.changed": WikiStatus;
   "wiki.pages": { path: string };
   "app.changed": AppConfig;
+  /** An emulator started or stopped through Saturn. */
+  "device.changed": Record<string, never>;
   "machines.changed": MachineInfo[];
   "snapshots.changed": { session: string };
   "plugins.changed": PluginState;

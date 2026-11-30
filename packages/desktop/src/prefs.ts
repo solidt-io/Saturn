@@ -40,6 +40,7 @@ export const DEFAULTS = {
   browser_home: "",
   browser_search: "duckduckgo" as SearchEngine,
   browser_zoom: 100,
+  device_sdk: "",
 };
 
 export type Prefs = typeof DEFAULTS;

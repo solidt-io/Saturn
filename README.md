@@ -344,6 +344,14 @@ Everything goes to the session's tmp folder on the session's machine, `~/.local/
 
 The browser is WebKitGTK in the desktop app, with its own cookies and storage under `~/.local/share/saturn/browser`, apart from Saturn and from your other browser. Pages in it don't get Saturn's host or its connection to saturnd. Ctrl+L in a page goes to the address field. Downloads go to your Downloads folder. **Settings › Browser** sets the home page, the search engine and the starting zoom, and clears the site data. In the web UI, links open in a new tab instead.
 
+## Emulator
+
+**Emulator** (Ctrl+Alt+D, or the phone in the title bar) shows an Android emulator beside the session, live, on the machine the session runs on. Pick a running emulator or start an AVD from the list at the top. Click and drag to touch, scroll with the wheel, and type when the screen has focus; Ctrl+V types the clipboard. Back, home and recent apps sit under the screen. The apps button opens or installs the session's own Android app (an Expo `app.json` or a Gradle `applicationId` in the checkout, with the APK it has built) and the other apps you installed.
+
+Since an agent drives the same emulator with `adb -s <serial>`, you see what it does as it does it. **Mark up** (the pencil) takes a full-size screenshot you can draw arrows, boxes and lines on; write what's wrong and send it. A chat gets the picture with your note and the emulator's serial, a terminal session gets the note and the picture's path. It is kept with the session's snapshots.
+
+Closing the pane leaves the emulator running; the power button stops it. Saturn starts emulators headless with gRPC on localhost behind a token, which is how it gets the screen. An emulator started elsewhere without `-grpc` can't be shown, and the pane offers to restart it. **Settings › Emulator** sets the Android SDK, if Saturn doesn't find it in `ANDROID_HOME`, `~/Android/Sdk` or where the AVD last ran from.
+
 ## Forge
 
 **Forge** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Repos are sorted by how much needs you, and a repo you have cloned is linked to its Saturn project by its remote URL.
@@ -482,6 +490,7 @@ Every call returns a function that undoes it. Everything a plugin registered is 
 | Ctrl+Shift+E | Settle the current session |
 | Ctrl+Alt+S | Snapshots: capture a window for the session |
 | Ctrl+Shift+O | Browser: open or close |
+| Ctrl+Alt+D | Emulator: open or close |
 | Ctrl+Shift+B | Board: tasks per project |
 | Ctrl+Shift+G | Forge: reviews, pull requests, issues |
 | Ctrl+Shift+D | Services for the current checkout |
