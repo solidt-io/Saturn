@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use saturn_base::config::{hostname, load_config};
+use saturn_base::config::load_config;
+use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{Paths, normalize, paths};
 use saturn_base::protocol::{
     Hello, Project, Session, SessionHit, SettleResult, TestRun, TestStatus, Usage, WikiStatus,
@@ -502,18 +503,7 @@ fn remote(ctx: &Ctx) -> anyhow::Result<(String, String)> {
     let cfg = load_config(&ctx.paths.config)?;
     let token = read_token(&ctx.paths)
         .ok_or_else(|| anyhow::anyhow!("no token yet. Start saturnd once first."))?;
-    let host = if cfg.host == "0.0.0.0" || cfg.host == "::" {
-        hostname()
-    } else {
-        cfg.host
-    };
-    Ok((format!("ws://{host}:{}", cfg.port), token))
-}
-
-/// The link the app's QR scanner and deep link take: saturn://pair?url=…&token=….
-pub fn pair_link(url: &str, token: &str) -> String {
-    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-    format!("saturn://pair?url={}&token={}", enc(url), enc(token))
+    Ok((reach_url(&cfg.host, cfg.port), token))
 }
 
 /// saturnd is its own binary; `saturn daemon` runs the one next to this one, or the one on PATH.
@@ -562,7 +552,7 @@ pub async fn run(
                 out,
                 "{qr}\nScan it with the Saturn app, or open this on the phone:\n{link}"
             );
-            if url.contains("127.0.0.1") || url.contains("localhost") {
+            if local_only(&url) {
                 say!(
                     out,
                     "\nnote: {url} only works on this machine. Set host under [daemon] in config.toml to an address the phone reaches, such as this machine's Tailscale address, or pass --url."
@@ -1324,7 +1314,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             saturn(&ctx, &["token"]).await.1,
-            format!("url   ws://{}:7317\ntoken abc\n", hostname())
+            format!(
+                "url   ws://{}:7317\ntoken abc\n",
+                saturn_base::config::hostname()
+            )
         );
         let (r, out) = saturn(&ctx, &["pair", "--url", "ws://thor.tail.ts.net:7317"]).await;
         assert_eq!(r.unwrap(), 0);
@@ -1339,14 +1332,6 @@ mod tests {
                 .await
                 .1
                 .contains("only works on this machine")
-        );
-    }
-
-    #[test]
-    fn pair_links_escape_the_token() {
-        assert_eq!(
-            pair_link("ws://h:1", "a+b/c"),
-            "saturn://pair?url=ws%3A%2F%2Fh%3A1&token=a%2Bb%2Fc"
         );
     }
 }

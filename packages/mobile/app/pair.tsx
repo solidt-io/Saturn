@@ -53,8 +53,8 @@ export default function Pair() {
       {error && <Banner tone="error" text={error} />}
       <ScrollView contentContainerStyle={{ padding: 16, gap: 12, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
         <Text style={{ color: c.sec, fontSize: 15, lineHeight: 21 }}>
-          Run <Text style={{ fontFamily: mono, color: c.text }}>saturn pair</Text> on the machine with saturnd. The phone must reach it, for example over
-          Tailscale.
+          Open Settings › Phone in Saturn on your computer, or run <Text style={{ fontFamily: mono, color: c.text }}>saturn pair</Text> on the machine
+          with saturnd. The phone must reach it, for example over Tailscale.
         </Text>
         {scanning &&
           (perm?.granted ? (

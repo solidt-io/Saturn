@@ -102,6 +102,14 @@ describe("saturnd", () => {
     expect(h.machine).toBe("it");
   });
 
+  it("hands out the pairing link the phone scans", async () => {
+    const p = await client.call("pair.link", {});
+    expect(p.url).toBe(`ws://127.0.0.1:${daemon.port}`);
+    expect(p.localOnly).toBe(true);
+    expect(p.link).toBe(`saturn://pair?url=${encodeURIComponent(p.url)}&token=${encodeURIComponent(readToken(home))}`);
+    expect(p.svg).toStartWith("<?xml");
+  });
+
   it("runs a shell and streams output to attached clients", async () => {
     const s = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
     expect(s.cwd).toBe(repo);
@@ -536,6 +544,22 @@ describe("saturnd", () => {
     const archived = await client.call("sessions.list", { archived: true });
     expect(live.some((x) => x.id === s.id)).toBe(false);
     expect(archived.find((x) => x.id === s.id)?.title).toBe("mine");
+  });
+
+  it("removes a duplicate project and tells clients its sessions are archived", async () => {
+    const dup = await client.call("projects.add", { paths: [repo], name: "demo again" });
+    const s = await client.call("sessions.create", { projectId: dup.id, kind: "shell" });
+    const gone = new Promise<void>((resolve) => {
+      client.on("session.changed", (x) => {
+        if (x.id === s.id && x.archived) resolve();
+      });
+    });
+    expect(await client.call("projects.remove", { id: dup.id })).toBeNull();
+    await gone;
+    const ids = (await client.call("projects.list", {})).map((x) => x.id);
+    expect(ids).not.toContain(dup.id);
+    expect(ids).toContain(project.id);
+    expect(existsSync(repo)).toBe(true);
   });
 
   it("sets up a wiki as a git repo and commits on sync", async () => {

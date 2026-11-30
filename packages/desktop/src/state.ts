@@ -457,6 +457,7 @@ export async function init(): Promise<void> {
   }
   const c = await host.connection();
   localUrl = c.url;
+  localToken = c.token;
   if (c.error) setSt("error", c.error);
   client = new SaturnClient(c.url, c.token, true);
   client.onState((s) => {
@@ -550,6 +551,23 @@ function wire(c: SaturnClient, machine: string | null): void {
 }
 
 let localUrl = "";
+let localToken: string | null = null;
+
+/** Puts this machine under [machines] on the one at url, so that one shows this one's projects and sessions too. */
+export async function addBack(url: string, token: string): Promise<void> {
+  const me = st.hello?.machine;
+  if (!me || !localToken) throw new Error("not connected to this machine's saturnd");
+  const self = await callOn(null, "pair.link", {});
+  if (self.localOnly) throw new Error(`saturnd here only listens on ${self.url}. Set host under [daemon] in config.toml.`);
+  const c = new SaturnClient(url, token, false);
+  try {
+    await c.connect();
+    await c.call("machines.add", { name: me, url: self.url, token: localToken });
+  } finally {
+    c.close();
+  }
+}
+
 const used = new Map<string, RemoteInfo>();
 const fromConfig = new Set<string>();
 
@@ -758,6 +776,22 @@ export async function archiveSession(id: string): Promise<void> {
 export function renameSession(id: string): void {
   openSession(id);
   setSt("renaming", id);
+}
+
+export async function removeProject(id: string): Promise<void> {
+  const p = st.projects.find((x) => x.id === id);
+  if (!p) return;
+  const where = machineOf(id) ? ` on ${machineOf(id)}` : "";
+  const yes = await confirmSheet({
+    title: `Remove ${p.name}?`,
+    body: `Saturn stops and archives its sessions${where}. The folders on disk are left alone, and you can add them again later.`,
+    ok: "Remove",
+    danger: true,
+  });
+  if (!yes) return;
+  if ((await attempt(call("projects.remove", { id }))) === undefined) return;
+  if (st.focusProject === id) setSt("focusProject", null);
+  toast(`Removed ${p.name}`);
 }
 
 export async function setHidden(projectId: string, key: string, hide: boolean): Promise<void> {

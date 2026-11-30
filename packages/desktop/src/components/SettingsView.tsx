@@ -14,6 +14,7 @@ import { ThreadPane } from "./ThreadPane.tsx";
 import { BrowserSettings } from "./BrowserSettings.tsx";
 import { DeviceSettings } from "./DeviceSettings.tsx";
 import { SnapshotsPane } from "./SnapshotsPane.tsx";
+import { PhonePane } from "./PhonePane.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -381,7 +382,7 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "wiki" | "plugins" | "keyboard";
+export type Pane = "general" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "phone" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
@@ -391,6 +392,7 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "snapshots", label: "Snapshots", icon: "camera" },
   { id: "providers", label: "Providers", icon: "sparkle" },
   { id: "environments", label: "Environments", icon: "laptop" },
+  { id: "phone", label: "Phone", icon: "phone" },
   { id: "wiki", label: "Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
@@ -442,6 +444,9 @@ export function SettingsView() {
           </Match>
           <Match when={pane() === "environments"}>
             <EnvironmentsPane />
+          </Match>
+          <Match when={pane() === "phone"}>
+            <PhonePane />
           </Match>
           <Match when={pane() === "wiki"}>
             <Wiki />

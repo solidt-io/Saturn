@@ -109,7 +109,7 @@ The phone connects directly to saturnd. Bind the daemon to the server's Tailscal
 host = "100.x.y.z"
 ```
 
-Then run `saturn pair` on that machine. It prints a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Both contain the daemon token, so keep them private. Use `--url ws://100.x.y.z:7317` to override the address from config.toml. The app saves the token in the phone's secure storage. Use **Machines** to list or forget paired machines.
+Then open **Settings › Phone** in the desktop app, or run `saturn pair` on that machine. Both show a QR code that the app scans, and the same `saturn://pair` link to open on the phone. Both contain the daemon token, so keep them private. Use `--url ws://100.x.y.z:7317` to override the address from config.toml. The app saves the token in the phone's secure storage. Use **Machines** to list or forget paired machines.
 
 ```sh
 nix develop .#mobile             # the Android SDK, NDK and JDK the build needs

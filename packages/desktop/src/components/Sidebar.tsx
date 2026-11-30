@@ -9,6 +9,7 @@ import {
   machineOf,
   newShell,
   openSession,
+  removeProject,
   renameSession,
   restartSession,
   servicesOf,
@@ -233,7 +234,21 @@ export function Sidebar() {
         <For each={st.projects}>
           {(p) => (
             <div class="project">
-              <div class="project-head">
+              <div
+                class="project-head"
+                onContextMenu={(e) =>
+                  showMenu(
+                    e,
+                    [
+                      { label: "New shell", run: () => void newShell(p.id) },
+                      { label: "New agent session", run: () => compose(p.id) },
+                      "sep",
+                      { label: "Remove project…", danger: true, run: () => void removeProject(p.id) },
+                    ],
+                    p.name,
+                  )
+                }
+              >
                 <button
                   class="chev"
                   onClick={() => fold(p.id)}

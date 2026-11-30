@@ -576,6 +576,16 @@ export interface KeyConfig {
   error: string | null;
 }
 
+/** A `saturn://pair` link carries the token, so it is shown only when asked for. */
+export interface PairLink {
+  url: string;
+  link: string;
+  /** The link as a QR code, black on white so phones read it in either theme. */
+  svg: string;
+  /** The url only works on the machine itself, so a phone cannot connect. */
+  localOnly: boolean;
+}
+
 export interface Hello {
   protocol: number;
   version: string;
@@ -707,6 +717,8 @@ export interface Methods {
   "push.unregister": { params: { endpoint: string }; result: null };
   /** Sends a test notification to one registered phone and fails with the push server's answer. */
   "push.test": { params: { endpoint: string }; result: null };
+  /** What the phone app scans to connect to this machine. */
+  "pair.link": { params: Record<string, never>; result: PairLink };
   "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };

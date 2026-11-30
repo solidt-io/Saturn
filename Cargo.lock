@@ -2826,6 +2826,7 @@ dependencies = [
  "p256",
  "portable-pty",
  "prost",
+ "qrcode",
  "rand 0.9.5",
  "regex",
  "reqwest",

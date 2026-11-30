@@ -287,6 +287,11 @@ describe("Saturn desktop", () => {
     await page.locator(".provider-name", { hasText: "fake" }).waitFor();
     await nav.getByRole("button", { name: "Environments" }).click();
     await page.locator(".machine-title", { hasText: "e2e" }).waitFor();
+    await nav.getByRole("button", { name: "Phone" }).click();
+    await page.getByRole("button", { name: "Show", exact: true }).click();
+    await page.getByRole("img", { name: "Pairing QR code" }).waitFor();
+    await page.locator(".notice.bad", { hasText: "only works on this machine" }).waitFor();
+    await page.getByRole("button", { name: "Hide", exact: true }).click();
     await nav.getByRole("button", { name: "Keyboard" }).click();
     await page.getByRole("heading", { name: "Shortcuts", exact: true }).waitFor();
     await nav.getByRole("button", { name: "General" }).click();
@@ -615,6 +620,8 @@ describe("Saturn desktop", () => {
     await form.getByLabel("Address").fill(odinUrl);
     await form.getByLabel("Token").fill(odinToken);
     await form.getByRole("button", { name: "Add machine" }).click();
+    await page.getByText(/^Added loki, but loki cannot see this machine: saturnd here only listens on/).waitFor();
+    expect(await odinClient.call("machines.list", {})).toEqual([]);
     const row = page.locator(".machine-row", { hasText: "loki" });
     await row.getByText("Connected").waitFor();
     await row.getByText(/Saturn \d/).waitFor();
