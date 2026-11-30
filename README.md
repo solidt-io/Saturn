@@ -64,6 +64,7 @@ Description=Saturn daemon
 
 [Service]
 ExecStart=%h/.local/share/saturn/app/bin/saturnd
+KillMode=mixed
 Restart=on-failure
 
 [Install]
@@ -200,7 +201,7 @@ models = ["sonnet"]
 disabled_agents = ["gemini"]
 ```
 
-The built-in agents follow the providers T3 Code supports: claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. **New session** (Ctrl+Shift+N) opens in the main pane as one prompt card, laid out like T3 Code's: the agent and model picker, Chat or Terminal, access and images sit in its toolbar, and the project and branch sit under it. The current branch works in the checkout, another branch in a worktree, and a new name creates the branch in a new worktree. Enter starts the session and Shift+Enter adds a line. The picker lists the agents saturnd finds on its PATH first and marks the rest as not installed, and a terminal session shows its exact command before it runs.
+The built-in agents are claude, codex, pi, antigravity (`agy`), vibe (Mistral Vibe), cursor (`cursor-agent`), gemini and opencode. Vibe gets its model through `VIBE_ACTIVE_MODEL`, since its `--model` flag only applies to headless runs. **New session** (Ctrl+Shift+N) opens in the main pane as one prompt card: the agent and model picker, Chat or Terminal, access and images sit in its toolbar, and the project and branch sit under it. The current branch works in the checkout, another branch in a worktree, and a new name creates the branch in a new worktree. Enter starts the session and Shift+Enter adds a line. The picker lists the agents saturnd finds on its PATH first and marks the rest as not installed, and a terminal session shows its exact command before it runs.
 
 ### Chat or terminal
 
@@ -232,9 +233,9 @@ chat = "codex"            # or "claude"
 chat = false
 ```
 
-Antigravity, pi chats over its RPC mode (`pi --mode rpc`), one process per chat, and the conversation is reloaded from pi's own session. The model picker lists every model `pi --list-models` knows, local ones included, as `provider/model`, and reasoning sets pi's thinking level. Saturn's MCP server reaches pi through a small extension Saturn writes to its state dir, so pi can delegate like the others. pi has no sandbox or permission prompts of its own, so access does not change what it may do; `confirm` and `select` dialogs from pi extensions such as a permission gate show up in the chat as approvals, where allowing a `select` picks its first option.
+pi chats over its RPC mode (`pi --mode rpc`), one process per chat, and the conversation is reloaded from pi's own session. The model picker lists every model `pi --list-models` knows, local ones included, as `provider/model`, and reasoning sets pi's thinking level. Saturn's MCP server reaches pi through a small extension Saturn writes to its state dir, so pi can delegate like the others. pi has no sandbox or permission prompts of its own, so access does not change what it may do; dialogs from pi extensions such as a permission gate (`select`, `confirm`, `input`) show up in the chat as questions.
 
-Gemini CLI, opencode and Vibe chat over the [Agent Client Protocol](https://agentclientprotocol.com) (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `vibe-acp`). Saturn signs in with the agent's first login method, so log in once in its own CLI first. The conversation is reloaded with `session/load`, the model is set through the session's model option, and with Full access Saturn answers the agent's permission requests itself. The Terminal toggle needs a command that opens a conversation by id, which Saturn knows for Antigravity (`agy --conversation {ref}`) and opencode (`opencode --session {ref}`). Any other ACP agent can be added the same way:
+Gemini CLI, opencode and Vibe chat over the [Agent Client Protocol](https://agentclientprotocol.com) (`gemini --experimental-acp`, `opencode acp`, `vibe-acp`). Antigravity only runs as `agy` in a terminal, since Google does not allow other clients on its login. Saturn signs in with the agent's first login method, so log in once in its own CLI first. The conversation is reloaded with `session/load`, the model is set through the session's model option, and with Full access Saturn answers the agent's permission requests itself. The Terminal toggle needs a command that opens a conversation by id, which Saturn knows for opencode (`opencode --session {ref}`). Any other ACP agent can be added the same way:
 
 ```toml
 [agents.myagent]
@@ -415,7 +416,7 @@ The Usage page and `saturn status` show plan limits for every provider you are l
 | --- | --- | --- |
 | Claude | `~/.claude/.credentials.json` | 5 hours, week, and the per-model weekly limits |
 | Codex | `~/.codex/auth.json` | 5 hours, week |
-| Antigravity | the `agy` keyring entry, or T3 Code's Antigravity login | per model group |
+| Antigravity | `agy -p /usage`, so agy must be signed in | per model group |
 | Mistral Vibe | `MISTRAL_API_KEY`, `~/.vibe/.env` or the `ai.mistral.vibe` keyring entry | month |
 | Grok | `GROK_AUTH` or `~/.grok/auth.json` | credits |
 | Cursor | `CURSOR_AUTH_TOKEN` or `CURSOR_API_KEY` | month |

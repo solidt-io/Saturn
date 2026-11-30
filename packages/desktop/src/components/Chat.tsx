@@ -1,6 +1,7 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onMount } from "solid-js";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
-import type { ApprovalDecision, ChatApproval, ChatItem, Effort, ImageUpload } from "@saturn/protocol";
+import { createStore } from "solid-js/store";
+import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, ImageUpload } from "@saturn/protocol";
 import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -56,7 +57,150 @@ function Reasoning(p: { text: string; live: boolean }) {
   );
 }
 
+type Draft = { picked: Record<string, string[]>; typed: Record<string, string>; shown: Record<string, boolean>; sent: boolean };
+
+// A status update brings new approval objects and remounts the card; what was typed must outlive that.
+const drafts = new Map<string, ReturnType<typeof createStore<Draft>>>();
+
+function draftOf(key: string) {
+  let d = drafts.get(key);
+  if (!d) drafts.set(key, (d = createStore<Draft>({ picked: {}, typed: {}, shown: {}, sent: false })));
+  return d;
+}
+
+function Questions(p: { id: string; a: ChatApproval }) {
+  const qs = (): ChatQuestion[] => p.a.questions ?? [];
+  const key = `${p.id}\n${p.a.id}`;
+  const [d, setD] = draftOf(key);
+  const picked = d.picked;
+  const typed = d.typed;
+  const shown = d.shown;
+  const setPicked = (q: string, v: string[]) => setD("picked", q, v);
+  const setTyped = (q: string, v: string) => setD("typed", q, v);
+  const setShown = (q: string, v: boolean) => setD("shown", q, v);
+  const sent = () => d.sent;
+  const setSent = (v: boolean) => setD("sent", v);
+  onCleanup(() => {
+    if (!st.chats[p.id]?.approvals.some((a) => a.id === p.a.id)) drafts.delete(key);
+  });
+  const masked = (q: ChatQuestion): boolean => q.secret && !shown[q.id];
+  const text = (q: ChatQuestion): string => (q.secret ? (typed[q.id] ?? "") : (typed[q.id] ?? "").trim());
+  // Typing an answer of your own replaces the pick of a single-choice question.
+  const answer = (q: ChatQuestion): string[] => {
+    const t = text(q) ? [text(q)] : [];
+    return q.multi ? [...(picked[q.id] ?? []), ...t] : t.length ? t : (picked[q.id] ?? []);
+  };
+  const done = () => qs().every((q) => answer(q).length > 0);
+  const send = (answers: ChatAnswers, secret: string[]) => {
+    setSent(true);
+    void attempt(call("chat.answer", { id: p.id, approval: p.a.id, answers, secret })).then((ok) => ok === undefined && setSent(false));
+  };
+  const submit = () => {
+    if (!done() || sent()) return;
+    send(
+      Object.fromEntries(qs().map((q) => [q.id, answer(q)])),
+      qs().filter((q) => q.secret && text(q)).map((q) => q.id),
+    );
+  };
+  const pick = (q: ChatQuestion, label: string) => {
+    if (sent()) return;
+    if (!q.multi) {
+      setTyped(q.id, "");
+      setPicked(q.id, [label]);
+      // One plain choice needs no extra click to send.
+      if (qs().length === 1) send({ [q.id]: [label] }, []);
+      return;
+    }
+    const cur = picked[q.id] ?? [];
+    setPicked(q.id, cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label]);
+  };
+  return (
+    <div class="chat-approval chat-ask" role="dialog" aria-label={p.a.title}>
+      <For each={qs()}>
+        {(q, i) => (
+          <fieldset class="chat-q" disabled={sent()}>
+            <legend class="chat-q-head">
+              <Show when={q.header}>
+                <span class="chat-q-chip">{q.header}</span>
+              </Show>
+              <Show when={q.multi}>
+                <span class="small muted">Pick any</span>
+              </Show>
+            </legend>
+            <div class="chat-q-text">
+              <Markdown text={q.question} />
+            </div>
+            <Show when={q.options.length}>
+              <div class="chat-q-opts" role={q.multi ? "group" : "radiogroup"}>
+                <For each={q.options}>
+                  {(o) => {
+                    const on = () => (picked[q.id] ?? []).includes(o.label) && (q.multi || !text(q));
+                    return (
+                      <button
+                        class="chat-q-opt"
+                        classList={{ on: on() }}
+                        role={q.multi ? "checkbox" : "radio"}
+                        aria-checked={on()}
+                        onClick={() => pick(q, o.label)}
+                      >
+                        <span class="chat-q-key" aria-hidden="true">
+                          {q.multi ? (on() ? "☑" : "☐") : on() ? "◉" : "○"}
+                        </span>
+                        <span class="chat-q-label">{o.label}</span>
+                        <Show when={o.description}>
+                          <span class="chat-q-desc">{o.description}</span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </Show>
+            <Show when={q.other || !q.options.length}>
+              <div class="chat-q-other" classList={{ secret: q.secret }}>
+                <Show when={q.secret}>
+                  <Icon name="lock" size={14} class="chat-q-lock" title="Secret: masked here and hidden in the chat" />
+                </Show>
+                <input
+                  type={masked(q) ? "password" : "text"}
+                  autocomplete={q.secret ? "new-password" : "off"}
+                  spellcheck={false}
+                  placeholder={q.secret ? "Secret" : q.options.length ? "Something else…" : "Your answer"}
+                  aria-label={q.secret ? `${q.header || q.question} (secret)` : `Answer to ${q.header || q.question}`}
+                  value={typed[q.id] ?? ""}
+                  ref={(el) => i() === 0 && !q.options.length && queueMicrotask(() => el.focus())}
+                  onInput={(e) => setTyped(q.id, e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.isComposing) {
+                      e.preventDefault();
+                      submit();
+                    }
+                  }}
+                />
+                <Show when={q.secret}>
+                  <button class="icon-btn" onClick={() => setShown(q.id, !shown[q.id])} aria-pressed={!!shown[q.id]} title={shown[q.id] ? "Hide" : "Show"}>
+                    <Icon name={shown[q.id] ? "eyeoff" : "eye"} size={14} />
+                  </button>
+                </Show>
+              </div>
+            </Show>
+          </fieldset>
+        )}
+      </For>
+      <div class="row-actions">
+        <button class="btn primary" disabled={!done() || sent()} onClick={submit}>
+          Answer
+        </button>
+        <button class="btn" disabled={sent()} onClick={() => void attempt(call("chat.approve", { id: p.id, approval: p.a.id, decision: "deny" }))} title="Let the agent go on without answers">
+          Skip
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Approval(p: { id: string; a: ChatApproval }) {
+  if (p.a.questions?.length) return <Questions id={p.id} a={p.a} />;
   const [open, setOpen] = createSignal(false);
   const decide = (decision: ApprovalDecision) => void attempt(call("chat.approve", { id: p.id, approval: p.a.id, decision }));
   return (

@@ -305,12 +305,44 @@ impl ChatItem {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct ChatApproval {
     pub id: String,
     pub title: String,
     pub detail: String,
+    /// Set when the agent asks the user something instead of asking leave to act; answered with chat.answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<ChatQuestion>,
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatQuestion {
+    pub id: String,
+    pub header: String,
+    pub question: String,
+    #[serde(default)]
+    pub options: Vec<ChatOption>,
+    /// Several options may be picked.
+    #[serde(default)]
+    pub multi: bool,
+    /// A free-text answer is allowed besides the options; always so when there are none.
+    #[serde(default)]
+    pub other: bool,
+    /// The answer is a password, token or key: masked while typed and kept out of the chat.
+    #[serde(default)]
+    pub secret: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct ChatOption {
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Answers by question id; a question nobody answered is left out.
+pub type ChatAnswers = std::collections::BTreeMap<String, Vec<String>>;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

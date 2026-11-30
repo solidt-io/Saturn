@@ -148,17 +148,25 @@ impl Core {
         std::mem::forget(hooks);
 
         for s in core.store.all_sessions() {
-            let status = if s.view == SessionView::Chat {
-                SessionStatus::Idle
-            } else {
-                SessionStatus::Exited
-            };
-            if s.status != status && s.status != SessionStatus::Exited {
+            if s.status == SessionStatus::Exited {
+                continue;
+            }
+            if s.view == SessionView::Chat {
+                if s.status != SessionStatus::Idle {
+                    core.store.save_session(&Session {
+                        status: SessionStatus::Idle,
+                        exit_code: None,
+                        ..s
+                    });
+                }
+            } else if s.archived {
                 core.store.save_session(&Session {
-                    status,
+                    status: SessionStatus::Exited,
                     exit_code: None,
                     ..s
                 });
+            } else {
+                core.revive(s);
             }
         }
         saturn_tools::snapshots::sweep(&core.paths.state, |id| {
@@ -998,6 +1006,54 @@ impl Core {
         }
     }
 
+    fn resume_command(&self, s: &Session) -> R<Vec<String>> {
+        let resume = self
+            .config()
+            .agents
+            .into_iter()
+            .find(|a| Some(&a.name) == s.agent.as_ref())
+            .and_then(|a| a.resume);
+        let argv = saturn_chat::hub::resume_argv(s, &self.chat_binary(s), resume.as_deref())?;
+        Ok(self.wrap(SessionKind::Agent, Some(&argv), &[]))
+    }
+
+    /// A restart of saturnd takes its terminals with it. Agents come back on the conversation they were in and shells
+    /// as fresh shells; editors and commands stay exited, since running those again could repeat what they did.
+    fn revive(&self, s: Session) {
+        let command = if s.driver.is_some() && s.ref_.is_some() {
+            self.resume_command(&s).ok()
+        } else if s.kind == SessionKind::Shell {
+            Some(self.wrap(SessionKind::Shell, None, &[]))
+        } else {
+            None
+        };
+        let next = match command {
+            Some(command) if exists(&s.cwd) => Session {
+                command,
+                status: SessionStatus::Running,
+                exit_code: None,
+                ..s
+            },
+            _ => Session {
+                status: SessionStatus::Exited,
+                exit_code: None,
+                ..s
+            },
+        };
+        let next = if next.status == SessionStatus::Running
+            && let Err(e) = self.spawn(&next, &BTreeMap::new())
+        {
+            eprintln!("saturnd: could not bring back {}: {e}", next.id);
+            Session {
+                status: SessionStatus::Exited,
+                ..next
+            }
+        } else {
+            next
+        };
+        self.store.save_session(&next);
+    }
+
     /// Both views resume the same agent session, and the agents refuse two writers, so one must be gone before the other starts.
     async fn pty_gone(&self, sid: &str) -> R<()> {
         for _ in 0..50 {
@@ -1057,14 +1113,7 @@ impl Core {
         if !exists(&s.cwd) {
             anyhow::bail!("{} no longer exists", s.cwd);
         }
-        let resume = self
-            .config()
-            .agents
-            .into_iter()
-            .find(|a| Some(&a.name) == s.agent.as_ref())
-            .and_then(|a| a.resume);
-        let argv = saturn_chat::hub::resume_argv(&s, &self.chat_binary(&s), resume.as_deref())?;
-        let command = self.wrap(SessionKind::Agent, Some(&argv), &[]);
+        let command = self.resume_command(&s)?;
         let next = self
             .patch(sid, |x| {
                 x.view = SessionView::Terminal;

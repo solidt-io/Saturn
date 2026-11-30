@@ -8,15 +8,16 @@ use std::time::Duration;
 
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
-    ApprovalDecision, ChatApproval, ChatItem, Effort, TokenUse, Tone, ToolStatus,
+    ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatOption, ChatQuestion, Effort,
+    TokenUse, Tone, ToolStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, exit_message, json_process, latch, model_label, now_ms, obj,
-    stringify, truncate, truthy, user_item,
+    ProcEvent, Prompt, Ready, asks_secret, exit_message, json_process, latch, model_label, now_ms,
+    obj, stringify, truncate, truthy, user_item,
 };
 use crate::log::{ItemBuffer, Items};
 
@@ -364,6 +365,7 @@ pub fn pi_history(file: &Path, cwd: &str, images: Option<&ImageStore>) -> Vec<Ch
 enum Ask {
     Confirm,
     Select(Vec<String>),
+    Text,
 }
 
 type Reply = oneshot::Sender<Result<Value, String>>;
@@ -749,45 +751,44 @@ impl Shared {
         }
     }
 
-    /// Extensions such as permission gates ask through dialogs; confirm and select become approvals in the chat.
-    /// Allowing a select picks its first option, which is how gates offer "allow"; text input cannot be answered from an approval.
+    /// Extensions such as permission gates ask through dialogs; they become approvals in the chat.
     fn on_ui(self: &Arc<Self>, m: &Json) {
         let id = m.str("id").to_string();
         let full = m.str("title");
         let (title, rest) = full.split_once('\n').unwrap_or((full, ""));
-        let mut detail: Vec<String> = [rest, m.str("message")]
+        let detail = [rest, m.str("message")]
             .into_iter()
             .filter(|s| !s.is_empty())
-            .map(String::from)
-            .collect();
-        let ask = match m.str("method") {
-            "confirm" => Ask::Confirm,
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let question = |options: Vec<ChatOption>| ChatQuestion {
+            id: "value".into(),
+            header: String::new(),
+            question: title.into(),
+            other: options.is_empty(),
+            secret: options.is_empty() && asks_secret(full),
+            options,
+            multi: false,
+        };
+        let (ask, questions) = match m.str("method") {
+            "confirm" => (Ask::Confirm, Vec::new()),
             "select" => {
                 let opts: Vec<String> = m
                     .arr("options")
                     .iter()
                     .filter_map(|o| o.as_str().map(String::from))
                     .collect();
-                if let Some(first) = opts.first() {
-                    detail.push(format!("Allow picks: {first}"));
-                }
-                Ask::Select(opts)
-            }
-            "input" | "editor" => {
-                self.proc.write(
-                    &json!({ "type": "extension_ui_response", "id": id, "cancelled": true }),
+                let q = question(
+                    opts.iter()
+                        .map(|o| ChatOption {
+                            label: o.clone(),
+                            description: String::new(),
+                        })
+                        .collect(),
                 );
-                self.log_do(|log| {
-                    log.notice(
-                        &format!(
-                            "{} asked for text, which Saturn cannot answer yet",
-                            self.name
-                        ),
-                        Tone::Error,
-                    )
-                });
-                return;
+                (Ask::Select(opts), vec![q])
             }
+            "input" | "editor" => (Ask::Text, vec![question(Vec::new())]),
             "notify" => {
                 let tone = if m.str("notifyType") == "error" {
                     Tone::Error
@@ -799,13 +800,13 @@ impl Shared {
             }
             _ => return,
         };
-        let detail = detail.join("\n\n");
         self.state().asks.insert(id.clone(), ask);
         self.log_do(|log| {
             log.ask(ChatApproval {
                 id: id.clone(),
                 title: title.into(),
                 detail,
+                questions,
             })
         });
         // Pi answers a dialog with a timeout itself when it runs out.
@@ -920,6 +921,18 @@ impl Driver for PiDriver {
             Some(Ask::Confirm) => json!({ "confirmed": allow }),
             Some(Ask::Select(o)) if allow && !o.is_empty() => json!({ "value": o[0] }),
             Some(_) => json!({ "cancelled": true }),
+        };
+        s.reply(id, body);
+    }
+
+    fn answer(&self, id: &str, answers: ChatAnswers) {
+        let s = &self.shared;
+        let value = answers.get("value").and_then(|v| v.first()).cloned();
+        let body = match (s.state().asks.get(id), value) {
+            (None, _) => return,
+            (Some(Ask::Confirm), _) => return self.approve(id, ApprovalDecision::Allow),
+            (_, Some(v)) => json!({ "value": v }),
+            (_, None) => json!({ "cancelled": true }),
         };
         s.reply(id, body);
     }

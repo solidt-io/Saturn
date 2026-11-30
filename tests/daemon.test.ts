@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
 import { delegatedTask } from "@saturn/protocol";
-import type { ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
+import type { ChatApproval, ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
 import { readToken, saturn, spawnDaemon } from "./saturnd.ts";
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
@@ -194,6 +194,39 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("asks the user the agent's questions and keeps secret answers out of the chat", async () => {
+    let sid: string | undefined;
+    const idle = () => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const first = idle();
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    sid = s.id;
+    await first;
+    const asked = new Promise<ChatApproval>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0])));
+    const done = idle();
+    await client.call("chat.send", { id: s.id, text: "ask me a question" });
+    const a = await asked;
+    expect(a.title).toBe("Which color?");
+    expect(a.questions).toEqual([
+      { id: "0", header: "Color", question: "Which color?", options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }], multi: false, other: true, secret: false },
+      { id: "1", header: "Token", question: "Your GitHub token?", options: [], multi: false, other: true, secret: true },
+    ]);
+    await client.call("chat.answer", { id: s.id, approval: a.id, answers: { "0": ["Blue"], "1": ["ghp_s3cret"] }, secret: ["1"] });
+    await done;
+    const chat = await client.call("chat.get", { id: s.id });
+    expect(chat.approvals).toEqual([]);
+    const shown = JSON.stringify(chat.items);
+    expect(shown).not.toContain("ghp_s3cret");
+    expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: 'answered "Which color?"="Blue", "Your GitHub token?"="••••••"' });
+    expect(chat.items.find((i) => i.kind === "tool")).toMatchObject({ name: "AskUserQuestion", output: expect.stringContaining('"Your GitHub token?"="••••••"') });
+
+    const again = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
+    const skipped = idle();
+    await client.call("chat.send", { id: s.id, text: "another question" });
+    await client.call("chat.approve", { id: s.id, approval: await again, decision: "deny" });
+    await skipped;
+    expect((await client.call("chat.get", { id: s.id })).items.at(-1)).toMatchObject({ kind: "assistant", text: "skipped" });
   });
 
   it("pushes encrypted notifications when a chat waits on you and when it is done", async () => {
@@ -701,5 +734,31 @@ describe("saturnd", () => {
     expect((await client.call("pty.attach", { id: echo.id, cols: 80, rows: 10 })).scrollback).toContain("port=18180");
     for (const s of [main, wt, echo]) await client.call("sessions.kill", { id: s.id });
     for (const dir of [main.cwd, wt.cwd]) rmSync(join(dir, "compose.yaml"));
+  });
+
+  it("brings terminals back after saturnd restarts: agents on their conversation, shells fresh", async () => {
+    const agent = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hi", view: "terminal" });
+    const shell = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
+    const ref = agent.ref!;
+    expect(ref).toMatch(/^[0-9a-f-]{36}$/);
+    await new Promise((r) => setTimeout(r, 400));
+
+    client.close();
+    await daemon.close();
+    daemon = await spawnDaemon();
+    client = new SaturnClient(`ws://127.0.0.1:${daemon.port}`, readToken(home), false);
+    await client.connect();
+
+    const list = await client.call("sessions.list", {});
+    expect(list.find((x) => x.id === agent.id)).toMatchObject({ status: "running", ref });
+    expect(list.find((x) => x.id === shell.id)!.status).toBe("running");
+    let back = "";
+    for (let i = 0; i < 40 && !back.includes("resumed=true"); i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      back = (await client.call("pty.attach", { id: agent.id, cols: 200, rows: 24 })).scrollback;
+    }
+    expect(back).toContain("restarted");
+    expect(back).toContain(`fake cli on ${ref} resumed=true`);
+    for (const s of [agent, shell]) await client.call("sessions.kill", { id: s.id });
   });
 });

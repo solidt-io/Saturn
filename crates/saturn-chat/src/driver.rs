@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use saturn_base::env::inherited_env;
 use saturn_base::images::{ImageStore, StoredImage};
-use saturn_base::protocol::{Access, ApprovalDecision, ChatDriver, ChatItem, Effort, TokenUse};
+use saturn_base::protocol::{
+    Access, ApprovalDecision, ChatAnswers, ChatDriver, ChatItem, ChatOption, Effort, TokenUse,
+};
 use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -222,6 +224,10 @@ pub trait Driver: Send + Sync {
     fn send(&self, p: Prompt) -> anyhow::Result<()>;
     fn interrupt(&self);
     fn approve(&self, id: &str, decision: ApprovalDecision);
+    /// Answers the questions of an approval; a driver that never asks any just declines.
+    fn answer(&self, id: &str, _answers: ChatAnswers) {
+        self.approve(id, ApprovalDecision::Deny);
+    }
     fn stop(&self);
     fn alive(&self) -> bool;
 }
@@ -335,6 +341,28 @@ pub fn js_string(v: &Value) -> String {
             .join(","),
         other => other.to_string(),
     }
+}
+
+/// Whether a question wants a password, token or key; agents seldom say so themselves.
+pub fn asks_secret(text: &str) -> bool {
+    static RE: LazyLock<regex::Regex> = LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\b(passwords?|passphrase|passcode|passwd|adgangskode\w*|kodeord\w*|api[ _-]?(key|nøgle)|access[ _-]?token|token|secrets?|private[ _-]?key|credentials?)\b").unwrap()
+    });
+    RE.is_match(text)
+}
+
+/// The { label, description } options of a question, as both Claude and Codex send them.
+pub fn chat_options(v: &[Value]) -> Vec<ChatOption> {
+    v.iter()
+        .map(|o| {
+            let o = obj(o);
+            ChatOption {
+                label: o.str("label").into(),
+                description: o.str("description").into(),
+            }
+        })
+        .filter(|o| !o.label.is_empty())
+        .collect()
 }
 
 /// JSON.stringify(v, null, 2), and strings as they are.
@@ -579,6 +607,15 @@ pub fn exit_message(name: &str, stopping: bool, code: Option<i32>, stderr: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn questions_for_keys_and_passwords_are_secret() {
+        assert!(asks_secret("What is your GitHub token?"));
+        assert!(asks_secret("Paste the API key for Stripe"));
+        assert!(asks_secret("Hvad er adgangskoden?"));
+        assert!(!asks_secret("Which color do you like?"));
+        assert!(!asks_secret("How many tokens should the budget allow?"));
+    }
 
     #[test]
     fn token_use_is_read_from_claude_and_codex() {

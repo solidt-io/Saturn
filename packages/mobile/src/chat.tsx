@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
-import type { ApprovalDecision, ChatApproval, ChatItem } from "@saturn/protocol";
+import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion } from "@saturn/protocol";
 import { Markdown } from "./Markdown.tsx";
 import { call, useStore } from "./store.ts";
 import { toneColor, toneLabel, toneOf } from "./status.ts";
@@ -112,7 +112,118 @@ export function Notice({ text, tone }: { text: string; tone: "info" | "error" })
   return <Text style={{ color: tone === "error" ? c.red : c.sec, fontSize: 14, paddingHorizontal: 16 }}>{text}</Text>;
 }
 
-export function Approval({ machine, id, a }: { machine: string; id: string; a: ChatApproval }) {
+export function Approval(p: { machine: string; id: string; a: ChatApproval }) {
+  return p.a.questions?.length ? <Questions {...p} /> : <Permission {...p} />;
+}
+
+function Questions({ machine, id, a }: { machine: string; id: string; a: ChatApproval }) {
+  const c = useColors();
+  const qs: ChatQuestion[] = a.questions ?? [];
+  const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [typed, setTyped] = useState<Record<string, string>>({});
+  const [shown, setShown] = useState<Record<string, boolean>>({});
+  const [sent, setSent] = useState(false);
+  const text = (q: ChatQuestion): string => (q.secret ? (typed[q.id] ?? "") : (typed[q.id] ?? "").trim());
+  // Typing an answer of your own replaces the pick of a single-choice question.
+  const answer = (q: ChatQuestion): string[] => {
+    const t = text(q) ? [text(q)] : [];
+    return q.multi ? [...(picked[q.id] ?? []), ...t] : t.length ? t : (picked[q.id] ?? []);
+  };
+  const done = qs.every((q) => answer(q).length > 0);
+  const send = (answers: ChatAnswers, secret: string[]) => {
+    setSent(true);
+    call(machine, "chat.answer", { id, approval: a.id, answers, secret }).catch(() => setSent(false));
+  };
+  const submit = () => {
+    if (!done || sent) return;
+    send(
+      Object.fromEntries(qs.map((q) => [q.id, answer(q)])),
+      qs.filter((q) => q.secret && text(q)).map((q) => q.id),
+    );
+  };
+  const pick = (q: ChatQuestion, label: string) => {
+    if (sent) return;
+    if (!q.multi) {
+      setTyped({ ...typed, [q.id]: "" });
+      setPicked({ ...picked, [q.id]: [label] });
+      if (qs.length === 1) send({ [q.id]: [label] }, []);
+      return;
+    }
+    const cur = picked[q.id] ?? [];
+    setPicked({ ...picked, [q.id]: cur.includes(label) ? cur.filter((l) => l !== label) : [...cur, label] });
+  };
+  const skip = () => {
+    setSent(true);
+    call(machine, "chat.approve", { id, approval: a.id, decision: "deny" }).catch(() => setSent(false));
+  };
+  return (
+    <View style={[s.approval, { backgroundColor: c.card, borderColor: c.acc, gap: 16 }]} accessibilityRole="alert">
+      {qs.map((q) => (
+        <View key={q.id} style={{ gap: 8 }}>
+          {!!q.header && <Text style={{ color: c.acc, fontSize: 12, fontWeight: "700", textTransform: "uppercase", letterSpacing: 0.5 }}>{q.header}</Text>}
+          <Text style={{ color: c.text, fontSize: 16, fontWeight: "600" }}>{q.question}</Text>
+          {q.options.map((o) => {
+            const on = (picked[q.id] ?? []).includes(o.label) && (q.multi || !text(q));
+            return (
+              <Pressable
+                key={o.label}
+                disabled={sent}
+                onPress={() => pick(q, o.label)}
+                accessibilityRole={q.multi ? "checkbox" : "radio"}
+                accessibilityState={{ checked: on, disabled: sent }}
+                style={({ pressed }) => [s.option, { borderColor: on ? c.acc : c.sep, backgroundColor: on ? c.fill : pressed ? c.card2 : "transparent", opacity: sent ? 0.6 : 1 }]}
+              >
+                <Text style={{ color: c.text, fontSize: 15, fontWeight: "500" }}>{o.label}</Text>
+                {!!o.description && <Text style={{ color: c.sec, fontSize: 13 }}>{o.description}</Text>}
+              </Pressable>
+            );
+          })}
+          {(q.other || !q.options.length) && (
+            <View style={[s.other, { borderColor: c.sep, backgroundColor: c.bg }]}>
+              {q.secret && <Text style={{ color: c.sec, fontSize: 13 }}>🔒</Text>}
+              <TextInput
+                value={typed[q.id] ?? ""}
+                onChangeText={(v) => setTyped({ ...typed, [q.id]: v })}
+                editable={!sent}
+                secureTextEntry={q.secret && !shown[q.id]}
+                autoCapitalize="none"
+                autoCorrect={!q.secret}
+                autoComplete={q.secret ? "off" : undefined}
+                textContentType={q.secret ? "password" : undefined}
+                placeholder={q.secret ? "Secret" : q.options.length ? "Something else…" : "Your answer"}
+                placeholderTextColor={c.ter}
+                onSubmitEditing={submit}
+                returnKeyType="send"
+                style={{ flex: 1, color: c.text, fontSize: 15, fontFamily: q.secret ? mono : undefined, paddingVertical: 8 }}
+                accessibilityLabel={q.secret ? `${q.header || q.question} (secret)` : `Answer to ${q.header || q.question}`}
+              />
+              {q.secret && (
+                <Pressable onPress={() => setShown({ ...shown, [q.id]: !shown[q.id] })} hitSlop={8} accessibilityRole="button" accessibilityLabel={shown[q.id] ? "Hide" : "Show"}>
+                  <Text style={{ color: c.acc, fontSize: 14 }}>{shown[q.id] ? "Hide" : "Show"}</Text>
+                </Pressable>
+              )}
+            </View>
+          )}
+        </View>
+      ))}
+      <View style={{ flexDirection: "row", gap: 8 }}>
+        <Pressable
+          disabled={!done || sent}
+          onPress={submit}
+          accessibilityRole="button"
+          style={({ pressed }) => [s.approve, { backgroundColor: c.acc, opacity: !done || sent ? 0.5 : pressed ? 0.75 : 1 }]}
+        >
+          <Text style={{ color: c.onAcc, fontSize: 15, fontWeight: "600" }}>Answer</Text>
+        </Pressable>
+        <Pressable disabled={sent} onPress={skip} accessibilityRole="button" style={({ pressed }) => [s.approve, { backgroundColor: c.fill, opacity: sent ? 0.5 : pressed ? 0.75 : 1 }]}>
+          <Text style={{ color: c.text, fontSize: 15, fontWeight: "600" }}>Skip</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function Permission({ machine, id, a }: { machine: string; id: string; a: ChatApproval }) {
   const c = useColors();
   const [open, setOpen] = useState(false);
   const [sent, setSent] = useState(false);
@@ -187,5 +298,7 @@ const s = StyleSheet.create({
   pre: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, flexGrow: 0 },
   approval: { marginHorizontal: 12, borderRadius: 14, borderWidth: 1, padding: 14, gap: 10 },
   approve: { flex: 1, borderRadius: 10, paddingVertical: 10, alignItems: "center" },
+  option: { borderRadius: 10, borderWidth: 1, paddingHorizontal: 12, paddingVertical: 9, gap: 2 },
+  other: { flexDirection: "row", alignItems: "center", gap: 8, borderRadius: 10, borderWidth: 1, paddingHorizontal: 10 },
   task: { marginHorizontal: 12, borderRadius: 12, borderWidth: StyleSheet.hairlineWidth, padding: 12, flexDirection: "row", alignItems: "center", gap: 10 },
 });
