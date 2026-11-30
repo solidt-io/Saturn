@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SaturnClient } from "@saturn/protocol/client";
 import { delegatedTask } from "@saturn/protocol";
-import type { ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
+import type { ChatApproval, ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
 import { readToken, saturn, spawnDaemon } from "./saturnd.ts";
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
@@ -194,6 +194,39 @@ describe("saturnd", () => {
     await client.call("sessions.view", { id: s.id, view: "chat" });
     chat = await client.call("chat.get", { id: s.id });
     expect(chat.items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["hello", "echo: hello", "use a tool", "ran it"]);
+  });
+
+  it("asks the user the agent's questions and keeps secret answers out of the chat", async () => {
+    let sid: string | undefined;
+    const idle = () => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    const first = idle();
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
+    sid = s.id;
+    await first;
+    const asked = new Promise<ChatApproval>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0])));
+    const done = idle();
+    await client.call("chat.send", { id: s.id, text: "ask me a question" });
+    const a = await asked;
+    expect(a.title).toBe("Which color?");
+    expect(a.questions).toEqual([
+      { id: "0", header: "Color", question: "Which color?", options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }], multi: false, other: true, secret: false },
+      { id: "1", header: "Token", question: "Your GitHub token?", options: [], multi: false, other: true, secret: true },
+    ]);
+    await client.call("chat.answer", { id: s.id, approval: a.id, answers: { "0": ["Blue"], "1": ["ghp_s3cret"] }, secret: ["1"] });
+    await done;
+    const chat = await client.call("chat.get", { id: s.id });
+    expect(chat.approvals).toEqual([]);
+    const shown = JSON.stringify(chat.items);
+    expect(shown).not.toContain("ghp_s3cret");
+    expect(chat.items.at(-1)).toMatchObject({ kind: "assistant", text: 'answered "Which color?"="Blue", "Your GitHub token?"="••••••"' });
+    expect(chat.items.find((i) => i.kind === "tool")).toMatchObject({ name: "AskUserQuestion", output: expect.stringContaining('"Your GitHub token?"="••••••"') });
+
+    const again = new Promise<string>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && e.approvals[0] && resolve(e.approvals[0].id)));
+    const skipped = idle();
+    await client.call("chat.send", { id: s.id, text: "another question" });
+    await client.call("chat.approve", { id: s.id, approval: await again, decision: "deny" });
+    await skipped;
+    expect((await client.call("chat.get", { id: s.id })).items.at(-1)).toMatchObject({ kind: "assistant", text: "skipped" });
   });
 
   it("pushes encrypted notifications when a chat waits on you and when it is done", async () => {

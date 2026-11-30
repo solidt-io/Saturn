@@ -6,7 +6,8 @@ use std::sync::{Arc, LazyLock, Mutex};
 use regex::Regex;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
-    Access, ApprovalDecision, ChatApproval, ChatDriver, ChatItem, Tone, ToolStatus,
+    Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatDriver, ChatItem, ChatQuestion, Tone,
+    ToolStatus,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -14,8 +15,8 @@ use tokio::sync::mpsc;
 use crate::detect::claude_home;
 use crate::driver::{
     Done, Driver, DriverHooks, DriverOpts, Json, JsonExt, JsonProcess, LatchSet, McpServer,
-    ProcEvent, Prompt, Ready, claude_usage, exit_message, js_string, json_process, latch,
-    model_label, now_ms, obj, str_, truncate, truthy, user_item, write,
+    ProcEvent, Prompt, Ready, asks_secret, chat_options, claude_usage, exit_message, js_string,
+    json_process, latch, model_label, now_ms, obj, str_, truncate, truthy, user_item, write,
 };
 use crate::log::{ItemBuffer, Items};
 
@@ -367,6 +368,52 @@ pub fn claude_history(file: &Path, cwd: &str, images: Option<&ImageStore>) -> Ve
         .collect()
 }
 
+const ASK: &str = "AskUserQuestion";
+
+/// AskUserQuestion's input as questions; the id is the index, since Claude wants the answers keyed by the question's text.
+fn claude_questions(id: String, input: &Json) -> ChatApproval {
+    let questions: Vec<ChatQuestion> = input
+        .arr("questions")
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let q = obj(q);
+            ChatQuestion {
+                id: i.to_string(),
+                header: q.str("header").into(),
+                question: q.str("question").into(),
+                options: chat_options(q.arr("options")),
+                multi: truthy(q.val("multiSelect")),
+                other: true,
+                secret: asks_secret(&format!("{} {}", q.str("header"), q.str("question"))),
+            }
+        })
+        .collect();
+    let title = questions
+        .first()
+        .map(|q| q.question.clone())
+        .unwrap_or_default();
+    ChatApproval {
+        id,
+        title,
+        detail: String::new(),
+        questions,
+    }
+}
+
+/// The input Claude gets back for AskUserQuestion: what it asked, plus the answers by question text.
+fn claude_answers(input: &Json, answers: &ChatAnswers) -> Value {
+    let mut by_text = Json::new();
+    for (i, q) in input.arr("questions").iter().enumerate() {
+        if let Some(a) = answers.get(&i.to_string()).filter(|a| !a.is_empty()) {
+            by_text.insert(obj(q).str("question").into(), json!(a.join(", ")));
+        }
+    }
+    let mut out = input.clone();
+    out.insert("answers".into(), Value::Object(by_text));
+    Value::Object(out)
+}
+
 pub fn claude_mcp_args(mcp: Option<&McpServer>) -> Vec<String> {
     let Some(mcp) = mcp else { return Vec::new() };
     let config = json!({ "mcpServers": { &mcp.name: { "type": "stdio", "command": mcp.command, "args": mcp.args, "env": mcp.env } } });
@@ -583,7 +630,10 @@ impl Shared {
             "control_request" => {
                 let req = m.obj("request");
                 let id = m.str("request_id").to_string();
-                if req.str("subtype") == "can_use_tool" {
+                if req.str("subtype") == "can_use_tool" && req.str("tool_name") == ASK {
+                    st.requests.insert(id.clone(), req.clone());
+                    log.ask(claude_questions(id, req.obj("input")));
+                } else if req.str("subtype") == "can_use_tool" {
                     st.requests.insert(id.clone(), req.clone());
                     let name = if req.str("display_name").is_empty() {
                         req.str("tool_name")
@@ -599,7 +649,12 @@ impl Shared {
                         "" => tool_detail(req.str("tool_name"), input),
                         d => d.into(),
                     };
-                    log.ask(ChatApproval { id, title, detail });
+                    log.ask(ChatApproval {
+                        id,
+                        title,
+                        detail,
+                        ..Default::default()
+                    });
                 } else {
                     write(
                         &self.proc,
@@ -683,6 +738,9 @@ impl Driver for ClaudeDriver {
             return;
         };
         let response = match decision {
+            ApprovalDecision::Deny if req.str("tool_name") == ASK => {
+                json!({ "behavior": "deny", "message": "The user skipped these questions. Go on with your best judgment, or ask in plain text if you cannot." })
+            }
             ApprovalDecision::Deny => {
                 json!({ "behavior": "deny", "message": "The user declined this. Ask how to proceed instead of retrying." })
             }
@@ -703,6 +761,34 @@ impl Driver for ClaudeDriver {
         }
     }
 
+    fn answer(&self, id: &str, answers: ChatAnswers) {
+        let s = &self.shared;
+        let asked = s
+            .state
+            .lock()
+            .ok()
+            .and_then(|st| st.requests.get(id).map(|r| r.str("tool_name") == ASK));
+        if asked != Some(true) {
+            return self.approve(id, ApprovalDecision::Deny);
+        }
+        let Some(req) = s
+            .state
+            .lock()
+            .ok()
+            .and_then(|mut st| st.requests.remove(id))
+        else {
+            return;
+        };
+        let input = claude_answers(req.obj("input"), &answers);
+        write(
+            &s.proc,
+            &json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": { "behavior": "allow", "updatedInput": input } } }),
+        );
+        if let Ok(mut log) = s.hooks.log.lock() {
+            log.answered(id);
+        }
+    }
+
     fn stop(&self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.shared.proc.end();
@@ -717,6 +803,26 @@ impl Driver for ClaudeDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ask_user_question_is_asked_and_answered_by_question_text() {
+        let input = m(json!({ "questions": [
+            { "question": "Which color?", "header": "Color", "multiSelect": true, "options": [{ "label": "Red", "description": "warm" }, { "label": "Blue", "description": "" }] },
+            { "question": "Your GitHub token?", "header": "Token", "options": [] },
+        ] }));
+        let a = claude_questions("r1".into(), &input);
+        assert_eq!(a.title, "Which color?");
+        assert_eq!(a.questions[0].options.len(), 2);
+        assert!(a.questions[0].multi && !a.questions[0].secret);
+        assert!(a.questions[1].secret);
+        let answers = ChatAnswers::from([
+            ("0".to_string(), vec!["Red".to_string(), "Blue".to_string()]),
+            ("1".to_string(), vec![]),
+        ]);
+        let out = claude_answers(&input, &answers);
+        assert_eq!(out["answers"], json!({ "Which color?": "Red, Blue" }));
+        assert_eq!(out["questions"], input["questions"]);
+    }
 
     fn m(v: Value) -> Json {
         v.as_object().cloned().unwrap_or_default()

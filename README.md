@@ -232,7 +232,7 @@ chat = "codex"            # or "claude"
 chat = false
 ```
 
-Antigravity, Gemini CLI, opencode and Vibe chat over the [Agent Client Protocol](https://agentclientprotocol.com) (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `vibe-acp`). Saturn signs in with the agent's first login method, so log in once in its own CLI first. The conversation is reloaded with `session/load`, the model is set through the session's model option, and with Full access Saturn answers the agent's permission requests itself. The Terminal toggle needs a command that opens a conversation by id, which Saturn knows for Antigravity (`agy --conversation {ref}`) and opencode (`opencode --session {ref}`). Any other ACP agent can be added the same way:
+Antigravity, Gemini CLI, opencode and Vibe chat over the [Agent Client Protocol](https://agentclientprotocol.com) (`agy acp`, `gemini --experimental-acp`, `opencode acp`, `vibe-acp`). Saturn signs in with the agent's first login method, so log in once in its own CLI first. The conversation is reloaded with `session/load`, the model is set through the session's model option, and with Full access Saturn answers the agent's permission requests itself. Questions the agent asks through a form (`elicitation/create`, which opencode's question tool uses) show up in the chat like Claude's and Codex's, also with Full access. The Terminal toggle needs a command that opens a conversation by id, which Saturn knows for Antigravity (`agy --conversation {ref}`) and opencode (`opencode --session {ref}`). Any other ACP agent can be added the same way:
 
 ```toml
 [agents.myagent]

@@ -220,6 +220,15 @@ struct ChatSwitch {
 }
 
 #[derive(Deserialize)]
+struct Answer {
+    id: String,
+    approval: String,
+    answers: ChatAnswers,
+    #[serde(default)]
+    secret: Vec<String>,
+}
+
+#[derive(Deserialize)]
 struct Approve {
     id: String,
     approval: String,
@@ -805,6 +814,11 @@ impl Core {
             "chat.approve" => {
                 let a: Approve = p(params)?;
                 c.chat.approve(&a.id, &a.approval, a.decision);
+                Ok(Value::Null)
+            }
+            "chat.answer" => {
+                let a: Answer = p(params)?;
+                c.chat.answer(&a.id, &a.approval, a.answers, &a.secret);
                 Ok(Value::Null)
             }
             "chat.interrupt" => {

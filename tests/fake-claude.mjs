@@ -53,10 +53,25 @@ if (!args.includes("--input-format")) {
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
-      else if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
+      else if (text.includes("question")) {
+        const input = {
+          questions: [
+            { question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] },
+            { question: "Your GitHub token?", header: "Token", multiSelect: false, options: [] },
+          ],
+        };
+        out({ type: "assistant", message: { id: "ask", role: "assistant", content: [{ type: "tool_use", id: "tu-ask", name: "AskUserQuestion", input }] } });
+        out({ type: "control_request", request_id: "q1", request: { subtype: "can_use_tool", tool_name: "AskUserQuestion", input, requires_user_interaction: true } });
+      } else if (text.includes("tool")) out({ type: "control_request", request_id: "r1", request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "touch x" } } });
       else reply(`echo: ${text}`);
     } else if (m.type === "control_request" && m.request.subtype === "get_settings") {
       out({ type: "control_response", response: { subtype: "success", request_id: m.request_id, response: { applied: { model: "claude-opus-5-5", effort: flag("--effort") ?? "medium" } } } });
+    } else if (m.type === "control_response" && m.response.request_id === "q1") {
+      const r = m.response.response;
+      if (r.behavior !== "allow") return reply("skipped");
+      const said = Object.entries(r.updatedInput.answers).map(([q, a]) => `"${q}"="${a}"`).join(", ");
+      out({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "tu-ask", content: `Your questions have been answered: ${said}.` }] } });
+      reply(`answered ${said}`);
     } else if (m.type === "control_response") {
       reply(m.response.response.behavior === "allow" ? "ran it" : "declined");
     }

@@ -28,6 +28,7 @@ if (!args.includes("--acp")) {
   let authed = false;
   let next = 1000;
   const waiting = new Map();
+  let forms = false;
   const prompts = new Map();
   const models = { configOptions: [{ id: "model", name: "Model", category: "model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "M1" }, { value: "m2", name: "M2" }] }] };
 
@@ -35,6 +36,7 @@ if (!args.includes("--acp")) {
     const p = m.params ?? {};
     switch (m.method) {
       case "initialize":
+        forms = !!p.clientCapabilities?.elicitation?.form;
         return out({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: args.includes("--images") } }, authMethods: [{ id: "cached", name: "Cached login" }] } });
       case "authenticate":
         authed = p.methodId === "cached";
@@ -96,6 +98,15 @@ if (!args.includes("--acp")) {
           const ok = r.outcome.outcome === "selected" && r.outcome.optionId !== "no";
           update(s, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "done" : "denied" } }] });
           say(s, ok ? `ran it (${r.outcome.optionId})` : "declined");
+        } else if (text.includes("question")) {
+          if (!forms) say(s, "cannot ask");
+          else {
+            const rpc = next++;
+            const answer = new Promise((r) => waiting.set(rpc, r));
+            const requestedSchema = { type: "object", properties: { pick: { type: "string", title: "Pick", oneOf: [{ const: "a", title: "Option A" }, { const: "b", title: "Option B" }] }, pick_custom: { type: "string" } }, required: ["pick"] };
+            out({ id: rpc, method: "elicitation/create", params: { sessionId: s.id, mode: "form", message: "Which one?", requestedSchema } });
+            say(s, `answer: ${JSON.stringify(await answer)}`);
+          }
         } else if (text.includes("mcp")) say(s, `mcp: ${s.mcp.join(",")}`);
         else say(s, `echo: ${text} (${s.model})`);
         delete s.live;

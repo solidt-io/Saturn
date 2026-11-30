@@ -349,6 +349,7 @@ mod tests {
             id: id.into(),
             title: "Bash".into(),
             detail: "cargo test".into(),
+            ..Default::default()
         }
     }
 

@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use saturn_base::argv::{fill_template, vars};
 use saturn_base::images::ImageStore;
-use saturn_base::protocol::{ApprovalDecision, ChatDriver, ChatState, ChatStatus, Session, Tone};
+use saturn_base::protocol::{
+    ApprovalDecision, ChatAnswers, ChatDriver, ChatState, ChatStatus, Session, Tone,
+};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -288,6 +290,28 @@ impl ChatHub {
         };
         if let Some(d) = d {
             d.approve(approval, decision);
+        }
+    }
+
+    /// Answers an agent's questions; the answers to `secret` ones are masked wherever this chat shows them.
+    pub fn answer(&self, sid: &str, approval: &str, answers: ChatAnswers, secret: &[String]) {
+        let (d, log) = {
+            let mut st = self.lock();
+            st.used.insert(sid.to_string(), Instant::now());
+            (
+                st.drivers.get(sid).map(|r| r.driver.clone()),
+                st.logs.get(sid).cloned(),
+            )
+        };
+        if let Some(log) = log
+            && let Ok(mut log) = log.lock()
+        {
+            for v in secret.iter().filter_map(|q| answers.get(q)).flatten() {
+                log.hide(v);
+            }
+        }
+        if let Some(d) = d {
+            d.answer(approval, answers);
         }
     }
 
