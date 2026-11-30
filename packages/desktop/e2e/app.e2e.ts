@@ -499,8 +499,10 @@ describe("Saturn desktop", () => {
     await page.keyboard.press("Escape");
     await eventually("back after the menu", async () => (await ops()).at(-1)?.op === "show");
 
+    // The hint that appears resizes the pane, so a bounds op can follow the pick.
+    const before = (await ops()).length;
     await pane.getByRole("button", { name: "Pick an element" }).click();
-    expect((await ops()).at(-1)).toEqual({ op: "pick", on: true });
+    await eventually("picking on", async () => (await ops()).slice(before).some((o) => o.op === "pick" && o.on === true));
     await pane.getByText(/^Click an element/).waitFor();
     await page.evaluate(() => (window as unknown as { __captured(f: string): void }).__captured("pick-1.png"));
     const pick = {
