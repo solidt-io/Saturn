@@ -6,15 +6,10 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
-use base64::Engine;
-use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use regex::Regex;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
 use saturn_base::protocol::{Gpu, MachineStats, PlanUsage, Sample, UsageWindow};
 use serde_json::{Value, json};
-
-const HOUR: i64 = 3_600_000;
-const WEEK: i64 = 7 * 24 * HOUR;
 
 type Windows = Pin<Box<dyn Future<Output = Result<Vec<UsageWindow>>> + Send>>;
 
@@ -251,10 +246,10 @@ pub fn codex_windows(v: &Value) -> Vec<UsageWindow> {
     out
 }
 
-fn agy_span(window: &str) -> Option<(&'static str, i64)> {
+fn agy_span(window: &str) -> Option<&'static str> {
     match window {
-        "5h" => Some(("5h", 5 * HOUR)),
-        "weekly" => Some(("week", WEEK)),
+        "5h" => Some("5h"),
+        "weekly" => Some("week"),
         _ => None,
     }
 }
@@ -275,111 +270,44 @@ fn agy_family(id: &str, group: Option<String>) -> String {
     group.unwrap_or_else(|| id.to_string())
 }
 
-pub fn antigravity_windows(v: &Value, requested_at: i64) -> Vec<UsageWindow> {
-    let groups = arr(&v["groups"]);
-    let flat = [json!({ "buckets": v["buckets"] })];
-    let list: &[Value] = if groups.iter().any(|g| !arr(&g["buckets"]).is_empty()) {
-        groups
-    } else {
-        &flat
-    };
+/// Reads `command.data` from `agy -p /usage --output-format json`.
+pub fn antigravity_windows(v: &Value) -> Vec<UsageWindow> {
     let mut out = Vec::new();
-    for g in list {
+    for g in arr(&v["groups"]) {
         for b in arr(&g["buckets"]) {
-            let (Some(id), Some(left)) = (str_of(&b["bucketId"]), num(&b["remainingFraction"]))
-            else {
+            let (Some(id), Some(left)) = (str_of(&b["id"]), num(&b["remaining_fraction"])) else {
                 continue;
             };
             if b["disabled"] == Value::Bool(true) {
                 continue;
             }
-            let span = agy_span(&str_of(&b["window"]).unwrap_or_default());
-            let mut reset = time(&b["resetTime"]);
-            // An untouched rolling window reports "now + span" as its reset; that is not a real deadline.
-            if let (Some((_, len)), Some(r)) = (span, reset)
-                && left == 1.0
-                && b.get("description").is_none()
-                && (r - requested_at - len).abs() <= 60_000
-            {
-                reset = None;
-            }
-            let kind = match span {
-                Some((k, _)) => k.to_string(),
-                None => str_of(&b["displayName"]).unwrap_or_else(|| "quota".into()),
-            };
-            let used = (1.0 - left.clamp(0.0, 1.0)) * 100.0;
+            let kind = agy_span(&str_of(&b["window"]).unwrap_or_default())
+                .map(str::to_string)
+                .or_else(|| str_of(&b["name"]))
+                .unwrap_or_else(|| "quota".into());
             push(
                 &mut out,
-                format!("{kind} {}", agy_family(&id, str_of(&g["displayName"]))),
-                Some(used),
-                reset,
+                format!("{kind} {}", agy_family(&id, str_of(&g["name"]))),
+                Some((1.0 - left.clamp(0.0, 1.0)) * 100.0),
+                time(&b["reset_time"]),
             );
         }
     }
     out
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct AgyToken {
-    pub access: String,
-    pub expiry: Option<i64>,
-}
-
-pub fn agy_token(raw: &str) -> Option<AgyToken> {
-    let v: Value = serde_json::from_str(raw).ok()?;
-    let t = &v["token"];
-    let access = str_of(&t["access_token"])?;
-    Some(AgyToken {
-        access,
-        expiry: time(&t["expiry"]),
-    })
-}
-
-fn lenient_base64(s: &str) -> Vec<u8> {
-    let clean: String = s
-        .chars()
-        .filter_map(|c| match c {
-            '-' => Some('+'),
-            '_' => Some('/'),
-            c if c.is_ascii_alphanumeric() || c == '+' || c == '/' => Some(c),
-            _ => None,
-        })
-        .collect();
-    // Buffer.from drops a trailing partial byte instead of failing.
-    let usable = if clean.len() % 4 == 1 {
-        &clean[..clean.len() - 1]
-    } else {
-        &clean[..]
-    };
-    let engine = GeneralPurpose::new(
-        &base64::alphabet::STANDARD,
-        GeneralPurposeConfig::new()
-            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
-            .with_decode_allow_trailing_bits(true),
-    );
-    engine.decode(usable).unwrap_or_default()
-}
-
-fn lenient_hex(s: &str) -> Vec<u8> {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len() / 2);
-    for [a, b] in b.as_chunks::<2>().0 {
-        let (Some(hi), Some(lo)) = ((*a as char).to_digit(16), (*b as char).to_digit(16)) else {
-            break;
-        };
-        out.push((hi * 16 + lo) as u8);
+/// The first JSON line agy prints in print mode; without a login it prints an error and then waits for one.
+pub fn agy_usage(line: &str) -> Result<Vec<UsageWindow>> {
+    let v = parse(line)?;
+    if v["status"].as_str() != Some("SUCCESS") {
+        let err = str_of(&v["error"]).unwrap_or_else(|| "agy /usage failed".into());
+        return Err(if err.contains("authentication") {
+            anyhow!("not signed in: start agy once to sign in")
+        } else {
+            anyhow!(err)
+        });
     }
-    out
-}
-
-pub fn decode_go_keyring(s: &str) -> String {
-    if let Some(rest) = s.strip_prefix("go-keyring-base64:") {
-        return String::from_utf8_lossy(&lenient_base64(rest)).into_owned();
-    }
-    if let Some(rest) = s.strip_prefix("go-keyring-encoded:") {
-        return String::from_utf8_lossy(&lenient_hex(rest)).into_owned();
-    }
-    s.to_string()
+    Ok(antigravity_windows(&v["command"]["data"]))
 }
 
 const GROK_KEYS: [&str; 2] = [
@@ -567,141 +495,36 @@ async fn codex() -> Result<Option<Probe>> {
     }))
 }
 
-struct AgyLogin {
-    source: String,
-    raw: String,
-    project: Option<String>,
-}
-
-// T3 Code runs agy with file storage in a private profile per provider instance; use the newest one.
-fn t3_agy_login() -> Option<AgyLogin> {
-    let root = Path::new(&home("T3CODE_HOME", ".t3"))
-        .join("userdata")
-        .join("providers")
-        .join("antigravity");
-    let dirs = std::fs::read_dir(&root).ok()?;
-    let mut best: Option<(AgyLogin, SystemTime)> = None;
-    for d in dirs.flatten() {
-        let name = d.file_name().to_string_lossy().into_owned();
-        let dir = root.join(&name).join("antigravity-acp");
-        let file = dir.join("antigravity-oauth-token");
-        let Ok(raw) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        let Ok(at) = std::fs::metadata(&file).and_then(|m| m.modified()) else {
-            continue;
-        };
-        if best.as_ref().is_some_and(|(_, b)| *b >= at) {
-            continue;
-        }
-        let project = std::fs::read_to_string(dir.join("acp_token.json"))
-            .ok()
-            .and_then(|acp| serde_json::from_str::<Value>(&acp).ok())
-            .and_then(|v| str_of(&v["project_id"]));
-        let short: String = name.chars().take(8).collect();
-        let shown = root
-            .join(format!("{short}…"))
-            .join("antigravity-acp")
-            .join("antigravity-oauth-token");
-        best = Some((
-            AgyLogin {
-                source: tilde(&shown.to_string_lossy()),
-                raw,
-                project,
-            },
-            at,
-        ));
-    }
-    best.map(|(l, _)| l)
-}
-
-fn node_arch() -> &'static str {
-    match std::env::consts::ARCH {
-        "x86_64" => "x64",
-        "aarch64" => "arm64",
-        "x86" => "ia32",
-        "powerpc64" => "ppc64",
-        "s390x" => "s390x",
-        "riscv64" => "riscv64",
-        "loongarch64" => "loong64",
-        other => other,
-    }
-}
-
-// Google's quota service identifies clients by user agent, so send the one agy itself uses.
-static AGY_UA: LazyLock<String> = LazyLock::new(|| {
-    let os = if std::env::consts::OS == "macos" {
-        "darwin"
-    } else {
-        "linux"
-    };
-    format!(
-        "antigravity/hub/2.24.0 (aidev_client; os_type={os}; arch={}; cl=963137146)",
-        node_arch()
-    )
-});
-const AGY_ENDPOINTS: [&str; 2] = [
-    "https://daily-cloudcode-pa.googleapis.com",
-    "https://cloudcode-pa.googleapis.com",
-];
-
+// Google allows only its own client on an Antigravity login, so ask agy itself; /usage spends no tokens.
 async fn antigravity() -> Result<Option<Probe>> {
-    let stored = secret(&["service", "gemini", "username", "antigravity"]).await;
-    let login = match stored {
-        Some(s) => AgyLogin {
-            source: "keyring gemini/antigravity".into(),
-            raw: decode_go_keyring(&s),
-            project: None,
-        },
-        None => match t3_agy_login() {
-            Some(l) => l,
-            None => return Ok(None),
-        },
-    };
+    if !saturn_base::agents::on_path("agy", None) {
+        return Ok(None);
+    }
     let windows = Box::pin(async move {
-        let token = agy_token(&login.raw).ok_or_else(|| {
-            anyhow!("Antigravity sign-in is unreadable: start agy once to sign in again")
-        })?;
-        if token.expiry.is_some_and(|e| e < now() + 60_000) {
-            return Err(anyhow!(expired("agy")));
-        }
-        let auth = bearer(&token.access);
-        let headers = [
-            ("Authorization", auth.as_str()),
-            ("User-Agent", AGY_UA.as_str()),
-        ];
-        let body = match &login.project {
-            Some(p) => json!({ "project": p }),
-            None => json!({}),
-        };
-        let results = futures_util::future::join_all(AGY_ENDPOINTS.iter().map(|ep| {
-            let (headers, body) = (&headers, &body);
-            async move {
-                let at = now();
-                let res = send(
-                    &format!("{ep}/v1internal:retrieveUserQuotaSummary"),
-                    headers,
-                    Some(body),
-                )
-                .await?;
-                Ok::<_, anyhow::Error>(antigravity_windows(&json_of(&res, &expired("agy"))?, at))
-            }
-        }))
-        .await;
-        let mut fail = None;
-        for r in results {
-            match r {
-                Ok(w) if !w.is_empty() => return Ok(w),
-                Ok(_) => {}
-                Err(e) => {
-                    fail.get_or_insert(e);
-                }
-            }
-        }
-        Err(fail.unwrap_or_else(|| anyhow!("Antigravity returned no quota information")))
+        use tokio::io::AsyncBufReadExt;
+        let mut child = tokio::process::Command::new("agy")
+            .args(["-p", "/usage", "--output-format", "json"])
+            .current_dir(std::env::temp_dir())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .env("BROWSER", "true")
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("agy gave no output"))?;
+        let mut lines = tokio::io::BufReader::new(stdout).lines();
+        let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
+            .await
+            .map_err(|_| anyhow!("agy /usage timed out"))??
+            .ok_or_else(|| anyhow!("agy /usage printed nothing"))?;
+        let _ = child.kill().await;
+        agy_usage(&line)
     });
     Ok(Some(Probe {
-        source: login.source,
+        source: "agy /usage".into(),
         windows,
     }))
 }
@@ -865,7 +688,7 @@ async fn vibe_key() -> Option<(String, String)> {
     if let Some(k) = env_value(&read_text(&file).unwrap_or_default(), "MISTRAL_API_KEY") {
         return Some((k, tilde(&file)));
     }
-    // vibe --setup (and T3 Code's bundled vibe-acp) store the key with Python keyring.
+    // vibe --setup stores the key with Python keyring.
     let stored = secret(&["service", "ai.mistral.vibe", "username", "MISTRAL_API_KEY"]).await?;
     Some((stored, "keyring ai.mistral.vibe".into()))
 }

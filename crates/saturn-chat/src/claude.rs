@@ -127,6 +127,13 @@ fn hidden_user_text(text: &str) -> bool {
     TAG.is_match(text) || text.starts_with("Caveat: ")
 }
 
+/// Claude Code records a stop as a user message, though the user did not write it.
+fn interrupted(text: &str) -> bool {
+    static STOP: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^\s*\[Request interrupted by user[^\]]*\]\s*$").unwrap());
+    STOP.is_match(text)
+}
+
 /// Turns Claude Code messages (live stream-json, or lines of a transcript file) into chat items.
 pub struct ClaudeReader {
     cwd: String,
@@ -179,6 +186,25 @@ impl ClaudeReader {
         let msg = m.obj("message");
         let content = msg.val("content");
         if m.str("type") == "user" {
+            let stop = match content {
+                Value::String(t) => interrupted(t),
+                Value::Array(a) => {
+                    !a.is_empty()
+                        && a.iter().all(|c| {
+                            obj(c).str("type") == "text" && interrupted(obj(c).str("text"))
+                        })
+                }
+                _ => false,
+            };
+            if stop {
+                let id = self.fallback_id(m);
+                items.upsert(ChatItem::Notice {
+                    id,
+                    text: "Stopped".into(),
+                    tone: Tone::Info,
+                });
+                return;
+            }
             if let Value::String(text) = content {
                 if !hidden_user_text(text) {
                     let id = self.fallback_id(m);
@@ -452,6 +478,7 @@ struct Shared {
     images: ImageStore,
     state: Mutex<State>,
     stopping: AtomicBool,
+    interrupted: AtomicBool,
     running: AtomicBool,
     seq: AtomicU64,
 }
@@ -537,6 +564,7 @@ impl ClaudeDriver {
                 requests: HashMap::new(),
             }),
             stopping: AtomicBool::new(false),
+            interrupted: AtomicBool::new(false),
             running: AtomicBool::new(true),
             seq: AtomicU64::new(0),
         });
@@ -588,7 +616,8 @@ impl Shared {
             "user" | "assistant" => st.reader.message(&mut *log, m),
             "result" => {
                 let sub = m.val("subtype");
-                if m.val("is_error") == &Value::Bool(true)
+                let asked = self.interrupted.swap(false, Ordering::SeqCst);
+                if !asked && m.val("is_error") == &Value::Bool(true)
                     || (m.has("subtype") && sub.as_str() != Some("success"))
                 {
                     let errors = m
@@ -720,6 +749,7 @@ impl Driver for ClaudeDriver {
     }
 
     fn interrupt(&self) {
+        self.shared.interrupted.store(true, Ordering::SeqCst);
         let n = self.shared.seq.fetch_add(1, Ordering::SeqCst);
         write(
             &self.shared.proc,
@@ -830,6 +860,29 @@ mod tests {
 
     fn ev(event: Value) -> Json {
         m(json!({ "type": "stream_event", "event": event, "parent_tool_use_id": null }))
+    }
+
+    #[test]
+    fn shows_a_stop_as_a_notice_not_as_something_the_user_wrote() {
+        let mut buf = ItemBuffer::new();
+        let mut r = ClaudeReader::new("/repo", None);
+        r.message(&mut buf, &m(json!({ "type": "user", "uuid": "a", "message": { "content": [{ "type": "text", "text": "[Request interrupted by user for tool use]" }] } })));
+        r.message(&mut buf, &m(json!({ "type": "user", "uuid": "b", "message": { "content": "[Request interrupted by user]" } })));
+        assert_eq!(
+            buf.items(),
+            [
+                ChatItem::Notice {
+                    id: "a".into(),
+                    text: "Stopped".into(),
+                    tone: Tone::Info
+                },
+                ChatItem::Notice {
+                    id: "b".into(),
+                    text: "Stopped".into(),
+                    tone: Tone::Info
+                },
+            ]
+        );
     }
 
     #[test]
