@@ -1,6 +1,6 @@
 import type { Project } from "@saturn/protocol";
 
-/** One project as the sidebar shows it: the same repos kept on one or more machines. This machine's comes first. */
+/** One project as the sidebar shows it: every project with the same repos, on any machine. This machine's come first. */
 export interface Group {
   key: string;
   name: string;
@@ -25,19 +25,19 @@ function keyOf(p: Project): string | null {
   return keys.length && keys.every(Boolean) ? keys.sort().join("\n") : null;
 }
 
-/** Projects whose repos have the same origins and live on different machines become one group. */
+/** Projects whose repos have the same origins become one group, on one machine or several. */
 export function groupProjects(list: Project[], machineOf: (id: string) => string | null): Group[] {
   const out: Group[] = [];
   const byKey = new Map<string, Group>();
   for (const p of list) {
     const k = keyOf(p);
     const g = k ? byKey.get(k) : undefined;
-    if (g && !g.projects.some((x) => machineOf(x.id) === machineOf(p.id))) {
+    if (g) {
       g.projects.push(p);
       continue;
     }
     const fresh: Group = { key: p.id, name: p.name, projects: [p] };
-    if (k && !g) byKey.set(k, fresh);
+    if (k) byKey.set(k, fresh);
     out.push(fresh);
   }
   for (const g of out) {
