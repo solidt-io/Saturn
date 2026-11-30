@@ -9,7 +9,7 @@ import { ACCESS } from "./Composer.tsx";
 import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
-import { prefs } from "../prefs.ts";
+import { prefs, setPref } from "../prefs.ts";
 import { handoff, setHandoff } from "../snapshots.ts";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
@@ -395,27 +395,37 @@ function AgentsBar(p: { ids: string[] }) {
   const states = () => p.ids.map((id) => taskState(id));
   const count = (s: TaskState) => states().filter((x) => x === s).length;
   const finished = () => count("done") + count("failed");
+  const hidden = () => prefs().agent_cards === "hidden";
   const dot = () => (count("running") || count("waiting") ? "dot-busy" : count("") ? "" : count("failed") ? "dot-bad" : "dot-ok");
   createEffect(() => p.ids.forEach(ensureChat));
   return (
     <div class="agents" classList={{ open: open() }}>
-      <button class="agents-head" aria-expanded={open()} onClick={() => setOpen(!open())} title={open() ? "Hide the agents" : "Show the agents"}>
-        <span class={`dot ${dot()}`} aria-hidden="true" />
-        <span class="agents-count">
-          Agents {finished()}/{p.ids.length} finished
-        </span>
-        <span class="small muted">
-          {[
-            count("running") && `${count("running")} working`,
-            count("waiting") && `${count("waiting")} waiting for you`,
-            count("failed") && `${count("failed")} failed`,
-          ]
-            .filter(Boolean)
-            .join(" · ") || (count("") ? "loading…" : "all done")}
-        </span>
-        <span class="grow" />
-        <span class="muted">{open() ? "▾" : "▸"}</span>
-      </button>
+      <div class="agents-top">
+        <button class="agents-head" aria-expanded={open()} onClick={() => setOpen(!open())} title={open() ? "Hide the agents" : "Show the agents"}>
+          <span class={`dot ${dot()}`} aria-hidden="true" />
+          <span class="agents-count">
+            Agents {finished()}/{p.ids.length} finished
+          </span>
+          <span class="small muted">
+            {[
+              count("running") && `${count("running")} working`,
+              count("waiting") && `${count("waiting")} waiting for you`,
+              count("failed") && `${count("failed")} failed`,
+            ]
+              .filter(Boolean)
+              .join(" · ") || (count("") ? "loading…" : "all done")}
+          </span>
+          <span class="grow" />
+          <span class="muted">{open() ? "▾" : "▸"}</span>
+        </button>
+        <button
+          class="linkish agents-cards"
+          title={hidden() ? "Show each agent's card in the conversation" : "Keep agents out of the conversation; ones waiting for you still show"}
+          onClick={() => void setPref({ agent_cards: hidden() ? "shown" : "hidden" })}
+        >
+          {hidden() ? "Show cards" : "Hide cards"}
+        </button>
+      </div>
       <Show when={open()}>
         <div class="agents-list">
           <For each={p.ids}>{(id) => <AgentRow id={id} watching={watching() === id} watch={(on) => setWatching(on ? id : null)} />}</For>
@@ -548,10 +558,13 @@ export function Chat(p: { id: string; visible: boolean }) {
 
   const modEnter = () => prefs().send_key === "mod-enter";
   const sendHint = () => (modEnter() ? "Ctrl+Enter" : "Enter");
-  const shown = (it: ChatItem): boolean =>
-    it.kind === "tool"
+  const shown = (it: ChatItem): boolean => {
+    const task = tasks().get(it.id);
+    if (task) return prefs().agent_cards !== "hidden" || taskState(task) === "waiting";
+    return it.kind === "tool"
       ? prefs().tool_calls !== "hidden" || (it as Tool).status !== "done"
       : it.kind !== "reasoning" || prefs().reasoning !== "hidden" || (!!chat()?.busy && lastId() === it.id);
+  };
 
   const kids = createMemo(
     () =>

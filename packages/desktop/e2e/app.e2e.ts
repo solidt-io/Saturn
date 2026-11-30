@@ -388,6 +388,10 @@ describe("Saturn desktop", () => {
     const row = bar.locator(".agents-row", { hasText: "second job" });
     await row.getByRole("button", { name: "Watch" }).click();
     await row.locator(".agents-peek .chat-assistant", { hasText: "echo: second job" }).waitFor();
+    await bar.getByRole("button", { name: "Hide cards" }).click();
+    await eventually("cards hidden", async () => (await client.call("app.get", {})).agent_cards === "hidden");
+    await bar.getByRole("button", { name: "Show cards" }).click();
+    await eventually("cards shown", async () => (await client.call("app.get", {})).agent_cards === undefined);
     await row.getByRole("button", { name: "Open" }).click();
     await page.locator(".chat:not(.hidden) .chat-user", { hasText: "second job" }).waitFor();
     for (const k of kids) await client.call("sessions.archive", { id: k.id, archived: true });

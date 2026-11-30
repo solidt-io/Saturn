@@ -5,6 +5,7 @@ export type Appearance = "system" | "light" | "dark";
 export type SendKey = "enter" | "mod-enter";
 export type WhileBusy = "queue" | "steer";
 export type Fold = "collapsed" | "expanded" | "hidden";
+export type Cards = "shown" | "hidden";
 export type ChatWidth = "narrow" | "comfortable" | "wide";
 export type NewSession = "last" | "fixed";
 export type SnapAfter = "attach" | "keep";
@@ -21,6 +22,7 @@ export const DEFAULTS = {
   while_busy: "queue" as WhileBusy,
   tool_calls: "collapsed" as Fold,
   reasoning: "collapsed" as Fold,
+  agent_cards: "shown" as Cards,
   chat_width: "comfortable" as ChatWidth,
   new_session: "last" as NewSession,
   default_agent: "",
@@ -51,6 +53,7 @@ const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   while_busy: ["queue", "steer"],
   tool_calls: ["collapsed", "expanded", "hidden"],
   reasoning: ["collapsed", "expanded", "hidden"],
+  agent_cards: ["shown", "hidden"],
   chat_width: ["narrow", "comfortable", "wide"],
   new_session: ["last", "fixed"],
   default_view: ["chat", "terminal"],
