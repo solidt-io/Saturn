@@ -1,7 +1,7 @@
 import { For, Show, createSignal } from "solid-js";
 import type { SyncPart } from "@saturn/protocol";
 import type { Conn } from "../state.ts";
-import { attempt, callOn, setSt, st, toast } from "../state.ts";
+import { addBack, attempt, callOn, setSt, st, toast } from "../state.ts";
 import { ICONS, machineIcon, setMachineIcon } from "../machines.ts";
 import { prefs } from "../prefs.ts";
 import { PARTS, syncNow, syncStatus, syncing } from "../sync.ts";
@@ -152,14 +152,18 @@ function AddMachine() {
   const [name, setName] = createSignal("");
   const [url, setUrl] = createSignal("");
   const [token, setToken] = createSignal("");
+  const [mutual, setMutual] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
   const add = async (e: SubmitEvent) => {
     e.preventDefault();
     setBusy(true);
+    const n = name().trim().toLowerCase();
     const ok = await attempt(callOn(null, "machines.add", { name: name(), url: url(), token: token() }));
+    const back = ok && mutual() ? await addBack(url().trim(), token().trim()).then(() => null, (e: Error) => e.message) : null;
     setBusy(false);
     if (!ok) return;
-    toast(`Added ${name().trim().toLowerCase()}`);
+    if (back) toast(`Added ${n}, but ${n} cannot see this machine: ${back}`, "error");
+    else toast(mutual() ? `Added ${n}, and ${n} sees this machine too` : `Added ${n}`);
     setName("");
     setUrl("");
     setToken("");
@@ -174,6 +178,9 @@ function AddMachine() {
       </FormRow>
       <FormRow label="Token" hint="Run saturn token on that machine.">
         <input type="password" value={token()} onInput={(e) => setToken(e.currentTarget.value)} aria-label="Token" autocomplete="off" required />
+      </FormRow>
+      <FormRow label="Both ways" hint="Adds this machine on the other one too, with this machine's token.">
+        <Toggle label="Both ways" checked={mutual()} onChange={setMutual} />
       </FormRow>
       <div class="form-row form-actions">
         <span class="hint">The token is saved next to config.toml, readable only by you.</span>

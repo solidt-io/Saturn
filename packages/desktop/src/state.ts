@@ -457,6 +457,7 @@ export async function init(): Promise<void> {
   }
   const c = await host.connection();
   localUrl = c.url;
+  localToken = c.token;
   if (c.error) setSt("error", c.error);
   client = new SaturnClient(c.url, c.token, true);
   client.onState((s) => {
@@ -550,6 +551,23 @@ function wire(c: SaturnClient, machine: string | null): void {
 }
 
 let localUrl = "";
+let localToken: string | null = null;
+
+/** Puts this machine under [machines] on the one at url, so that one shows this one's projects and sessions too. */
+export async function addBack(url: string, token: string): Promise<void> {
+  const me = st.hello?.machine;
+  if (!me || !localToken) throw new Error("not connected to this machine's saturnd");
+  const self = await callOn(null, "pair.link", {});
+  if (self.localOnly) throw new Error(`saturnd here only listens on ${self.url}. Set host under [daemon] in config.toml.`);
+  const c = new SaturnClient(url, token, false);
+  try {
+    await c.connect();
+    await c.call("machines.add", { name: me, url: self.url, token: localToken });
+  } finally {
+    c.close();
+  }
+}
+
 const used = new Map<string, RemoteInfo>();
 const fromConfig = new Set<string>();
 

@@ -620,6 +620,8 @@ describe("Saturn desktop", () => {
     await form.getByLabel("Address").fill(odinUrl);
     await form.getByLabel("Token").fill(odinToken);
     await form.getByRole("button", { name: "Add machine" }).click();
+    await page.getByText(/^Added loki, but loki cannot see this machine: saturnd here only listens on/).waitFor();
+    expect(await odinClient.call("machines.list", {})).toEqual([]);
     const row = page.locator(".machine-row", { hasText: "loki" });
     await row.getByText("Connected").waitFor();
     await row.getByText(/Saturn \d/).waitFor();
