@@ -383,7 +383,7 @@ describe("Saturn desktop", () => {
     for (const prompt of ["first job", "second job"]) kids.push(await client.call("tasks.start", { parent: parent.id, agent: "fake", prompt, title: prompt }));
     const bar = page.locator(".chat:not(.hidden) .agents");
     const head = bar.getByRole("button", { name: /^Agents/ });
-    await head.filter({ hasText: "Agents 2/2" }).waitFor();
+    await head.filter({ hasText: "Agents 2/2 finished" }).waitFor();
     await head.click();
     const row = bar.locator(".agents-row", { hasText: "second job" });
     await row.getByRole("button", { name: "Watch" }).click();

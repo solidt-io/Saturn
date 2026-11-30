@@ -307,9 +307,20 @@ function TaskPeek(p: { id: string }) {
   const chat = () => st.chats[p.id];
   const items = () => (chat()?.items ?? []).filter((it) => it.kind !== "reasoning" || txt(it)).slice(-PEEK);
   const last = () => items().at(-1)?.id;
-  createEffect(on([items, () => chat()?.busy], () => queueMicrotask(() => (box.scrollTop = box.scrollHeight))));
+  let stick = true;
+  createEffect(() => {
+    const it = items().at(-1);
+    void [items().length, it && "text" in it ? it.text.length : it?.kind === "tool" ? it.output?.length : 0, chat()?.busy];
+    if (stick) requestAnimationFrame(() => box && (box.scrollTop = box.scrollHeight));
+  });
   return (
-    <div class="agents-peek" ref={box}>
+    <div
+      class="agents-peek"
+      id={`peek-${p.id}`}
+      ref={box}
+      aria-live="polite"
+      onScroll={() => (stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40)}
+    >
       <Show when={items().length} fallback={<div class="muted small">Nothing yet.</div>}>
         <For each={items()}>
           {(it) => (
@@ -345,24 +356,29 @@ function AgentRow(p: { id: string; watching: boolean; watch: (on: boolean) => vo
   return (
     <Show when={session()}>
       <div class={`agents-row task-${state()}`}>
-        <div class="chat-task-head">
+        <div class="agents-row-head">
           <span class={`dot ${taskDot[state()]}`} aria-hidden="true" />
-          <span class="chat-task-agent">{who()}</span>
           <span class="chat-task-title">{session()!.title}</span>
-          <span class="small muted">{taskLabel[state()]}</span>
           <span class="chat-task-actions">
-            <button class="linkish" aria-expanded={p.watching} onClick={() => p.watch(!p.watching)}>
+            <button
+              class="linkish"
+              aria-expanded={p.watching}
+              aria-controls={`peek-${p.id}`}
+              aria-label={`${p.watching ? "Hide" : "Watch"} ${session()!.title}`}
+              onClick={() => p.watch(!p.watching)}
+            >
               {p.watching ? "Hide" : "Watch"}
             </button>
             <Show when={state() === "running" || state() === "waiting"}>
-              <button class="linkish" onClick={() => void attempt(call("tasks.stop", { id: p.id }))}>
+              <button class="linkish" aria-label={`Stop ${session()!.title}`} onClick={() => void attempt(call("tasks.stop", { id: p.id }))}>
                 Stop
               </button>
             </Show>
-            <button class="linkish" onClick={() => openSession(p.id)}>
+            <button class="linkish" aria-label={`Open ${session()!.title} in a tab`} onClick={() => openSession(p.id)}>
               Open
             </button>
           </span>
+          <span class="agents-row-meta small muted">{[who(), taskLabel[state()]].filter(Boolean).join(" · ")}</span>
         </div>
         <Show when={p.watching}>
           <TaskPeek id={p.id} />
@@ -379,14 +395,14 @@ function AgentsBar(p: { ids: string[] }) {
   const states = () => p.ids.map((id) => taskState(id));
   const count = (s: TaskState) => states().filter((x) => x === s).length;
   const finished = () => count("done") + count("failed");
-  const dot = () => (count("running") || count("waiting") ? "dot-busy" : count("failed") ? "dot-bad" : "dot-ok");
+  const dot = () => (count("running") || count("waiting") ? "dot-busy" : count("") ? "" : count("failed") ? "dot-bad" : "dot-ok");
   createEffect(() => p.ids.forEach(ensureChat));
   return (
     <div class="agents" classList={{ open: open() }}>
       <button class="agents-head" aria-expanded={open()} onClick={() => setOpen(!open())} title={open() ? "Hide the agents" : "Show the agents"}>
         <span class={`dot ${dot()}`} aria-hidden="true" />
         <span class="agents-count">
-          Agents {finished()}/{p.ids.length}
+          Agents {finished()}/{p.ids.length} finished
         </span>
         <span class="small muted">
           {[
@@ -395,7 +411,7 @@ function AgentsBar(p: { ids: string[] }) {
             count("failed") && `${count("failed")} failed`,
           ]
             .filter(Boolean)
-            .join(" · ") || "all done"}
+            .join(" · ") || (count("") ? "loading…" : "all done")}
         </span>
         <span class="grow" />
         <span class="muted">{open() ? "▾" : "▸"}</span>
