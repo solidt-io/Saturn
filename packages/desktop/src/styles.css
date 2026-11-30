@@ -3182,6 +3182,57 @@ button.img-thumb:focus-visible {
   color: var(--red);
 }
 
+.agents {
+  max-width: calc(var(--chat-w) - 48px);
+  margin: 0 auto 6px;
+  border: 1px solid var(--sep);
+  border-radius: 12px;
+  background: var(--side);
+  overflow: hidden;
+}
+.agents-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  text-align: left;
+}
+.agents-count {
+  font-weight: 600;
+}
+.agents-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 45vh;
+  overflow: auto;
+  border-top: 1px solid var(--sep);
+}
+.agents-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.agents-row + .agents-row {
+  border-top: 1px solid var(--sep);
+}
+.agents-row.task-waiting {
+  background: var(--fill-2);
+}
+.agents-peek {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 22em;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--elev);
+  font-size: 13px;
+}
+
 .add-folders {
   display: flex;
   align-items: center;
