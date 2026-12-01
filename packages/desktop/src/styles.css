@@ -3563,6 +3563,9 @@ button.img-thumb:focus-visible {
   background: var(--acc-soft);
   color: var(--acc);
 }
+.ns-shared {
+  color: var(--orange);
+}
 .ns-branch-search {
   width: 100%;
   margin-bottom: 6px;

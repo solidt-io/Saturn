@@ -54,6 +54,17 @@ pub struct PluginsConfig {
     pub theme: Option<String>,
 }
 
+/// [worktrees] in config.toml: when saturnd removes the worktrees it made. Clean ones only; the branch stays unless
+/// it has nothing of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorktreesConfig {
+    pub cleanup: bool,
+    /// Days after the last activity in a worktree whose sessions are all archived; 0 waits for the branch to be merged.
+    pub idle_days: u32,
+}
+
+pub const DEFAULT_IDLE_DAYS: u32 = 7;
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub host: String,
@@ -67,6 +78,7 @@ pub struct Config {
     pub forge: ForgeConfig,
     pub machines: Vec<RemoteMachine>,
     pub plugins: PluginsConfig,
+    pub worktrees: WorktreesConfig,
 }
 
 fn def(
@@ -94,7 +106,12 @@ pub fn default_agents() -> Vec<AgentDef> {
         def(
             "claude",
             "claude --model {model} {prompt}",
-            &["opus", "sonnet", "fable", "haiku"],
+            &[
+                "claude-opus-5-5",
+                "claude-sonnet-5-5",
+                "claude-fable-5-2",
+                "claude-haiku-5-5",
+            ],
             Some(Claude),
             None,
             None,
@@ -304,6 +321,17 @@ pub fn parse_config(raw: &Table) -> Config {
                 .map(strings)
                 .unwrap_or_default(),
             theme: str_of(table(raw, "plugins"), "theme"),
+        },
+        worktrees: WorktreesConfig {
+            cleanup: table(raw, "worktrees")
+                .get("cleanup")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            idle_days: table(raw, "worktrees")
+                .get("idle_days")
+                .and_then(Value::as_integer)
+                .and_then(|d| u32::try_from(d).ok())
+                .unwrap_or(DEFAULT_IDLE_DAYS),
         },
     }
 }
@@ -542,6 +570,23 @@ mod tests {
         assert_eq!(c.agents.len(), 8);
         assert_eq!(c.forge.accounts.len(), 1);
         assert_eq!(c.editor, "nvim +{line} {file}");
+    }
+
+    #[test]
+    fn worktree_cleanup_is_on_unless_turned_off() {
+        let on = WorktreesConfig {
+            cleanup: true,
+            idle_days: DEFAULT_IDLE_DAYS,
+        };
+        assert_eq!(parse("").worktrees, on);
+        assert_eq!(
+            parse("[worktrees]\ncleanup = false\nidle_days = 0\n").worktrees,
+            WorktreesConfig {
+                cleanup: false,
+                idle_days: 0
+            }
+        );
+        assert_eq!(parse("[worktrees]\nidle_days = -3\n").worktrees, on);
     }
 
     #[test]

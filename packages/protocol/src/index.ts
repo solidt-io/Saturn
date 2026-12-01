@@ -319,6 +319,26 @@ export interface Usage {
   machine: MachineStats;
 }
 
+/** A worktree saturnd made, with what decides whether the cleanup may remove it. */
+export interface WorktreeInfo {
+  projectId: string;
+  repo: string;
+  path: string;
+  branch: string | null;
+  /** Sessions in it that are not archived; the cleanup leaves it while there are any. */
+  sessions: number;
+  dirty: boolean;
+  /** Every commit on the branch is already on the default branch. */
+  merged: boolean;
+  lastActivity: number;
+}
+
+export interface Worktrees {
+  cleanup: boolean;
+  idleDays: number;
+  list: WorktreeInfo[];
+}
+
 export interface WikiStatus {
   path: string | null;
   exists: boolean;
@@ -692,7 +712,11 @@ export interface Methods {
   "projects.clone": { params: { url: string; dir?: string }; result: Project };
   "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[]; hidden?: string[] }; result: Project };
   "projects.remove": { params: { id: string }; result: null };
-  "projects.branches": { params: { id: string; repo?: string }; result: { current: string | null; branches: string[] } };
+  "projects.branches": {
+    params: { id: string; repo?: string };
+    /** `default` is the branch new worktrees start from; a saturnd from before it sends none. */
+    result: { current: string | null; default?: string | null; branches: string[] };
+  };
   "sessions.list": { params: { archived?: boolean }; result: Session[] };
   "sessions.create": {
     params: {
@@ -764,6 +788,9 @@ export interface Methods {
       files?: FileUpload[];
       view?: SessionView;
       access?: Access;
+      /** A worktree of its own on a new branch named from the prompt, from `base` or the default branch. */
+      worktree?: boolean;
+      base?: string;
     };
     result: Session;
   };
@@ -774,6 +801,9 @@ export interface Methods {
   "usage.get": { params: { refresh?: boolean }; result: Usage };
   "usage.spend": { params: { since: number }; result: Spend[] };
   "usage.history": { params: { since: number; points?: number }; result: Sample[] };
+  "worktrees.list": { params: Record<string, never>; result: Worktrees };
+  "worktrees.set": { params: { cleanup?: boolean; idleDays?: number }; result: Worktrees };
+  "worktrees.clean": { params: Record<string, never>; result: { removed: string[] } };
   "wiki.status": { params: Record<string, never>; result: WikiStatus };
   "wiki.setup": {
     params: { path: string; remote?: string | null; syncAt?: string | null; maintainerRun?: string | null; maintainerAt?: string | null };

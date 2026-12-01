@@ -6,7 +6,7 @@ use saturn_base::argv::{display, fill_template, quote, vars};
 use saturn_base::config::{
     app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
 };
-use saturn_base::git::{branches, current_branch};
+use saturn_base::git::{branches, current_branch, default_branch};
 use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
@@ -166,6 +166,13 @@ struct Rename {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorktreesSet {
+    cleanup: Option<bool>,
+    idle_days: Option<u32>,
+}
+
+#[derive(Deserialize)]
 struct Archive {
     id: String,
     archived: bool,
@@ -315,6 +322,10 @@ struct ComposeStart {
     view: Option<SessionView>,
     access: Option<Access>,
     effort: Option<Effort>,
+    /// A worktree of its own on a new branch from `base` (or the default branch); `branch` is then left out.
+    #[serde(default)]
+    worktree: bool,
+    base: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -632,7 +643,11 @@ impl Core {
             "projects.branches" => {
                 let a: IdRepo = p(params)?;
                 let r = c.repo_path(&c.project(&a.id)?, a.repo.as_deref())?;
-                ok(json!({ "current": current_branch(&r.path), "branches": branches(&r.path) }))
+                ok(json!({
+                    "current": current_branch(&r.path),
+                    "default": default_branch(&r.path),
+                    "branches": branches(&r.path),
+                }))
             }
             "projects.clone" => {
                 let a: ProjectsClone = p(params)?;
@@ -686,8 +701,15 @@ impl Core {
                     c.pty.kill(&a.id);
                     c.chat.forget(&a.id);
                     c.archive_tasks(&a.id);
+                } else {
+                    c.restore_session_worktree(&c.session(&a.id)?)?;
                 }
-                ok(c.patch(&a.id, |s| s.archived = a.archived))
+                let s = c.patch(&a.id, |s| s.archived = a.archived);
+                if a.archived {
+                    let me = self.clone();
+                    tokio::task::spawn_blocking(move || me.clean_worktrees(false));
+                }
+                ok(s)
             }
             "sessions.kill" => {
                 let a: Id = p(params)?;
@@ -700,15 +722,17 @@ impl Core {
                 let a: Id = p(params)?;
                 let s = c.session(&a.id)?;
                 if s.view == SessionView::Chat {
+                    c.restore_session_worktree(&s)?;
                     return ok(c.patch(&a.id, |x| x.archived = false));
                 }
                 if c.pty.has(&a.id) {
                     anyhow::bail!("session is still running");
                 }
+                c.restore_session_worktree(&s)?;
                 if !exists(&s.cwd) {
                     anyhow::bail!("{} no longer exists", s.cwd);
                 }
-                c.spawn(&s, &BTreeMap::new())?;
+                c.spawn(&c.with_pending_setup(&s), &BTreeMap::new())?;
                 ok(c.patch(&a.id, |x| {
                     x.status = SessionStatus::Running;
                     x.exit_code = None;
@@ -805,8 +829,10 @@ impl Core {
                     images: c.upload(&a.images)?,
                 };
                 if s.archived {
+                    c.restore_session_worktree(&s)?;
                     c.patch(&a.id, |x| x.archived = false);
                 }
+                c.chat_setup(&s).await;
                 c.send_chat(&s.id, prompt).await?;
                 Ok(Value::Null)
             }
@@ -1241,6 +1267,29 @@ impl Core {
                 ok(k)
             }
 
+            "worktrees.list" => {
+                let me = self.clone();
+                ok(tokio::task::spawn_blocking(move || me.worktrees()).await?)
+            }
+            "worktrees.set" => {
+                let a: WorktreesSet = p(params)?;
+                update_config(&c.paths.config, |raw| {
+                    let t = sub_table(raw, &["worktrees"]);
+                    if let Some(on) = a.cleanup {
+                        t.insert("cleanup".into(), toml::Value::Boolean(on));
+                    }
+                    if let Some(d) = a.idle_days {
+                        t.insert("idle_days".into(), toml::Value::Integer(d.into()));
+                    }
+                })?;
+                let me = self.clone();
+                ok(tokio::task::spawn_blocking(move || me.worktrees()).await?)
+            }
+            "worktrees.clean" => {
+                let me = self.clone();
+                let removed = tokio::task::spawn_blocking(move || me.clean_worktrees(true)).await?;
+                ok(json!({ "removed": removed }))
+            }
             "wiki.status" => ok(c.wiki_status()),
             "wiki.setup" => {
                 let a: WikiSetup = p(params)?;
@@ -1571,10 +1620,16 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
     if let Some(effort) = a.effort {
         effort.validate(def.chat)?;
     }
+    let cwd = if a.worktree {
+        Some(c.fresh_worktree(&project, a.repo.as_deref(), a.base.as_deref(), &a.prompt)?)
+    } else {
+        None
+    };
     let base = StartInput {
         id: Some(sid.to_string()),
         repo: a.repo.clone(),
         branch: a.branch.clone(),
+        cwd,
         kind: Some(SessionKind::Agent),
         title: match (a.prompt.trim().is_empty(), a.files.first()) {
             (false, _) => title_from(&a.prompt, 60),

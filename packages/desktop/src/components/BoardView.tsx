@@ -4,6 +4,7 @@ import type { BoardStatus, BoardTask, Subtask, TaskPr } from "@saturn/protocol";
 import { attempt, call, currentProject, loadBoard, localProjects, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { ago, shortPath } from "../format.ts";
 import { Markdown } from "./Markdown.tsx";
+import { listedModel } from "./ModelPicker.tsx";
 import { remembered } from "./Composer.tsx";
 import { openLink } from "../browser.ts";
 
@@ -133,7 +134,7 @@ function SendRow(p: { task: BoardTask; sub: Subtask; onDone: () => void }) {
   const last = remembered();
   const first = agents().find((a) => a.name === last?.agent) ?? agents()[0];
   const [agent, setAgent] = createSignal(first?.name ?? "");
-  const [model, setModel] = createSignal(first?.name === last?.agent ? (last?.model ?? "") : (first?.models[0] ?? ""));
+  const [model, setModel] = createSignal(first?.name === last?.agent ? listedModel(first.models, last?.model ?? "") : (first?.models[0] ?? ""));
   const [branch, setBranch] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const def = () => st.agents.find((a) => a.name === agent());

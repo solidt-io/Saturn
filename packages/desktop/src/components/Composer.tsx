@@ -1,14 +1,16 @@
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
-import type { Access, Attachment, Effort, SessionView } from "@saturn/protocol";
-import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineOf, openSession, setSt, st } from "../state.ts";
+import type { Access, Attachment, Effort, Project, SessionView } from "@saturn/protocol";
+import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineName, machineOf, openSession, setSt, st } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
 import { FileChips, usePendingFiles } from "./Files.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Popover } from "../ui/Popover.tsx";
 import { prefs } from "../prefs.ts";
-import { ModelPicker, effortOptions } from "./ModelPicker.tsx";
+import { ModelPicker, effortOptions, listedModel } from "./ModelPicker.tsx";
+import { groupProjects } from "../groups.ts";
+import { machineIcon } from "../machines.ts";
 
 const LAST_KEY = "saturn.composer";
 
@@ -73,15 +75,23 @@ const ICONS = {
   send: "M12 19V5M5 12l7-7 7 7",
   check: "m5 12 5 5 9-10",
   close: "M6 6l12 12M18 6 6 18",
+  layers: "m12 3 9 5-9 5-9-5ZM3 13l9 5 9-5",
 };
+
+/** "new" gives the session a worktree and branch of its own; "branch" works on a chosen branch, in the checkout when it is the one checked out. */
+type Workspace = "new" | "branch";
 
 export function Composer() {
   const cur = activeSession();
   const last = remembered();
   const seed: ComposerSeed | null = st.seed ? JSON.parse(JSON.stringify(st.seed)) : null;
   const [projectId, setProjectId] = createSignal(seed?.projectId ?? currentProject()?.id ?? "");
-  const [branch, setBranch] = createSignal(seed ? (seed.branch ?? "") : (cur?.branch ?? ""));
+  const [workspace, setWorkspace] = createSignal<Workspace>(seed?.branch ? "branch" : "new");
+  const [branch, setBranch] = createSignal(seed?.branch ?? "");
+  const [base, setBase] = createSignal("");
   const [current, setCurrent] = createSignal<string | null>(null);
+  const [git, setGit] = createSignal(true);
+  const [legacy, setLegacy] = createSignal(false);
   const [extra, setExtra] = createSignal<Attachment[]>(seed?.attachments ?? []);
   const [branches, setBranches] = createSignal<string[]>([]);
   const [bq, setBq] = createSignal("");
@@ -108,6 +118,23 @@ export function Composer() {
     return selected && effortOptions(agentDef()?.chat, model()).includes(selected) ? selected : null;
   };
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
+  const groups = createMemo(() => groupProjects(st.projects, machineOf));
+  const group = createMemo(() => groups().find((g) => g.projects.some((p) => p.id === projectId())));
+  /** One project per machine: the repo can be added twice on one machine, but it runs in the same place. */
+  const envs = createMemo(() => {
+    const seen = new Map<string, Project>();
+    for (const p of group()?.projects ?? []) {
+      const m = machineName(p.id);
+      if (!seen.has(m) || p.id === projectId()) seen.set(m, p);
+    }
+    return [...seen.values()];
+  });
+  const pickGroup = (key: string) => {
+    const g = groups().find((x) => x.key === key);
+    if (!g) return;
+    const here = machineOf(projectId());
+    setProjectId((g.projects.find((p) => machineOf(p.id) === here) ?? g.projects[0]).id);
+  };
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
   const close = () => setSt("composer", false);
 
@@ -141,7 +168,9 @@ export function Composer() {
   // Agents load after the composer can open, so the first model is filled in once they arrive.
   createEffect(
     on(agentDef, (def) => {
-      if (def && !model() && def.models.length) setModel(def.models[0]);
+      if (!def) return;
+      if (!model() && def.models.length) setModel(def.models[0]);
+      else setModel(listedModel(def.models, model()));
     }),
   );
   // A project on another machine offers that machine's agents.
@@ -164,27 +193,43 @@ export function Composer() {
     on(projectId, async (pid) => {
       if (!pid) return;
       const r = await call("projects.branches", { id: pid }).catch(() => null);
-      if (!r) return;
+      if (!r || pid !== projectId()) return;
       setBranches(r.branches);
       setCurrent(r.current);
-      const keep = seed ? seed.projectId === pid : cur?.projectId === pid;
-      if (!branch() || !keep) setBranch(r.current ?? "");
+      setBase(r.default ?? r.current ?? "");
+      setLegacy(r.default === undefined);
+      const isGit = !!r.current || r.branches.length > 0;
+      setGit(isGit);
+      if (!isGit) setWorkspace("branch");
+      if (!branch() || seed?.projectId !== pid) setBranch(r.current ?? "");
     }),
   );
 
   const place = () => {
+    if (workspace() === "new")
+      return { label: "New worktree", hint: "A worktree and branch of its own, named from the prompt, so it never shares a folder with another session" };
     const b = branch().trim();
-    if (!b || b === current()) return { label: "Local", hint: "Works in the project's own checkout" };
-    if (branches().includes(b))
-      return {
-        label: "Worktree",
-        hint: `Works in a worktree on ${b}, so the checkout stays as it is`,
-      };
-    return {
-      label: "New worktree",
-      hint: `Creates ${b} in a hidden worktree and runs the repo's setup`,
-    };
+    if (!b || b === current()) return { label: "Current checkout", hint: "Works in the project's own folder, next to anything else working there" };
+    if (branches().includes(b)) return { label: `Worktree · ${b}`, hint: `Works in a worktree on ${b}, so the checkout stays as it is` };
+    return { label: `New worktree · ${b}`, hint: `Creates ${b} in a hidden worktree and runs the repo's setup` };
   };
+  /** A saturnd from before `worktree` would ignore it and work in the checkout, so it gets a branch name it understands. */
+  const legacyBranch = () => {
+    const words =
+      prompt()
+        .toLowerCase()
+        .match(/[a-z0-9]+/g) ?? [];
+    const name = `saturn/${words.slice(0, 5).join("-").slice(0, 40).replace(/-+$/, "") || "session"}`;
+    let b = name;
+    for (let n = 2; branches().includes(b); n++) b = `${name}-${n}`;
+    return b;
+  };
+  /** Sessions still open on the branch this one would work on, which would then share its folder. */
+  const sharing = createMemo(() => {
+    if (workspace() === "new") return [];
+    const b = branch().trim() || current();
+    return Object.values(st.sessions).filter((s) => s.projectId === projectId() && !s.archived && s.status !== "exited" && s.branch === b);
+  });
   const shownBranches = createMemo(() => {
     const q = bq().trim().toLowerCase();
     return branches().filter((b) => !q || b.toLowerCase().includes(q));
@@ -244,7 +289,11 @@ export function Composer() {
     const s = await attempt(
       call("compose.start", {
         projectId: projectId(),
-        branch: branch().trim() || undefined,
+        ...(workspace() !== "new"
+          ? { branch: branch().trim() || undefined }
+          : legacy()
+            ? { branch: legacyBranch() }
+            : { worktree: true, base: base() || undefined }),
         agent: chosen.agent,
         model: chosen.model,
         effort: chosen.effort ?? undefined,
@@ -419,92 +468,227 @@ export function Composer() {
           <div class="ns-context">
             <label class="ns-tool ns-select" title="Project">
               <Icon d={ICONS.folder} />
-              <select value={projectId()} onChange={(e) => setProjectId(e.currentTarget.value)} aria-label="Project">
-                <Show when={!st.projects.length}>
+              <select value={group()?.key ?? ""} onChange={(e) => pickGroup(e.currentTarget.value)} aria-label="Project">
+                <Show when={!groups().length}>
                   <option value="">No projects yet</option>
                 </Show>
-                <For each={st.projects}>{(p) => <option value={p.id}>{machineOf(p.id) ? `${p.name} · ${machineOf(p.id)}` : p.name}</option>}</For>
+                <For each={groups()}>{(g) => <option value={g.key}>{g.name}</option>}</For>
               </select>
               <Icon d={ICONS.chevron} size={12} />
             </label>
 
+            <Show when={group()}>
+              <Popover
+                label="Environment"
+                title="The machine the session runs on"
+                face={
+                  <>
+                    <span aria-hidden="true">{machineIcon(machineName(projectId()))}</span>
+                    <span>{machineName(projectId())}</span>
+                  </>
+                }
+              >
+                {(done) => (
+                  <For each={envs()}>
+                    {(p) => (
+                      <button
+                        role="menuitemradio"
+                        aria-checked={p.id === projectId()}
+                        classList={{ "ns-item": true, "ns-desc": true, on: p.id === projectId() }}
+                        onClick={() => {
+                          setProjectId(p.id);
+                          done();
+                          ta.focus();
+                        }}
+                      >
+                        <span>
+                          <b>
+                            {machineIcon(machineName(p.id))} {machineName(p.id)}
+                          </b>
+                          <span class="muted small mono">{p.repos[0]?.path}</span>
+                        </span>
+                        <Show when={p.id === projectId()}>
+                          <Icon d={ICONS.check} />
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                )}
+              </Popover>
+            </Show>
+
             <Show when={project()}>
               <Popover
-                label="Branch"
+                label="Workspace"
                 title={place().hint}
                 onOpen={() => setBq("")}
                 face={
                   <>
-                    <Icon d={ICONS.branch} />
-                    <span class="mono">{branch() || current() || "no branch"}</span>
-                    <span
-                      classList={{
-                        "ns-place": true,
-                        fresh: place().label !== "Local",
-                      }}
-                    >
-                      {place().label}
-                    </span>
+                    <Icon d={workspace() === "new" ? ICONS.layers : ICONS.branch} />
+                    <span classList={{ "ns-place": true, fresh: place().label !== "Current checkout" }}>{place().label}</span>
                   </>
                 }
               >
                 {(done) => {
-                  const choose = (b: string) => {
-                    setBranch(b);
+                  const choose = (w: Workspace, b = "") => {
+                    setWorkspace(w);
+                    if (w === "branch") setBranch(b);
                     done();
                     ta.focus();
                   };
+                  const local = () => workspace() === "branch" && (!branch() || branch() === current());
                   return (
                     <>
-                      <input
-                        class="ns-branch-search"
-                        ref={(el) => queueMicrotask(() => el.focus())}
-                        value={bq()}
-                        onInput={(e) => setBq(e.currentTarget.value)}
-                        onKeyDown={(e) => {
-                          if (e.key !== "Enter") return;
-                          e.preventDefault();
-                          const b = fresh() ?? shownBranches()[0];
-                          if (b) choose(b);
-                        }}
-                        placeholder="Search branches, or name a new one"
-                        aria-label="Search branches"
-                        spellcheck={false}
-                      />
-                      <div class="ns-branches">
-                        <Show when={fresh()}>
-                          <button role="menuitem" class="ns-item" onClick={() => choose(fresh()!)}>
-                            <span>
-                              Create <b class="mono">{fresh()}</b>
-                            </span>
-                            <span class="muted small">new worktree</span>
-                          </button>
+                      <Show when={git()}>
+                        <button
+                          role="menuitemradio"
+                          aria-checked={workspace() === "new"}
+                          classList={{ "ns-item": true, "ns-desc": true, on: workspace() === "new" }}
+                          onClick={() => choose("new")}
+                        >
+                          <span>
+                            <b>New worktree</b>
+                            <span class="muted small">A branch and folder of its own, named from the prompt</span>
+                          </span>
+                          <Show when={workspace() === "new"}>
+                            <Icon d={ICONS.check} />
+                          </Show>
+                        </button>
+                      </Show>
+                      <button
+                        role="menuitemradio"
+                        aria-checked={local()}
+                        classList={{ "ns-item": true, "ns-desc": true, on: local() }}
+                        onClick={() => choose("branch", current() ?? "")}
+                      >
+                        <span>
+                          <b>Current checkout</b>
+                          <span class="muted small">
+                            The project's own folder
+                            <Show when={current()}>
+                              , on <span class="mono">{current()}</span>
+                            </Show>
+                          </span>
+                        </span>
+                        <Show when={local()}>
+                          <Icon d={ICONS.check} />
                         </Show>
-                        <For each={shownBranches()}>
-                          {(b) => (
-                            <button
-                              role="menuitemradio"
-                              aria-checked={branch() === b}
-                              classList={{
-                                "ns-item": true,
-                                on: branch() === b,
-                              }}
-                              onClick={() => choose(b)}
-                            >
-                              <span class="mono">{b}</span>
-                              <span class="muted small">{b === current() ? "checked out" : "worktree"}</span>
+                      </button>
+                      <Show when={git()}>
+                        <input
+                          class="ns-branch-search"
+                          ref={(el) => queueMicrotask(() => el.focus())}
+                          value={bq()}
+                          onInput={(e) => setBq(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key !== "Enter") return;
+                            e.preventDefault();
+                            const b = fresh() ?? shownBranches()[0];
+                            if (b) choose("branch", b);
+                          }}
+                          placeholder="Or work on a branch: search, or name a new one"
+                          aria-label="Search branches"
+                          spellcheck={false}
+                        />
+                        <div class="ns-branches">
+                          <Show when={fresh()}>
+                            <button role="menuitem" class="ns-item" onClick={() => choose("branch", fresh()!)}>
+                              <span>
+                                Create <b class="mono">{fresh()}</b>
+                              </span>
+                              <span class="muted small">new worktree</span>
                             </button>
-                          )}
-                        </For>
-                      </div>
+                          </Show>
+                          <For each={shownBranches().filter((b) => b !== current())}>
+                            {(b) => (
+                              <button
+                                role="menuitemradio"
+                                aria-checked={workspace() === "branch" && branch() === b}
+                                classList={{ "ns-item": true, on: workspace() === "branch" && branch() === b }}
+                                onClick={() => choose("branch", b)}
+                              >
+                                <span class="mono">{b}</span>
+                                <span class="muted small">worktree</span>
+                              </button>
+                            )}
+                          </For>
+                        </div>
+                      </Show>
                     </>
                   );
                 }}
               </Popover>
             </Show>
 
+            <Show when={project() && workspace() === "new" && branches().length}>
+              <Popover
+                label="Start from"
+                title="The branch the new worktree starts from"
+                onOpen={() => setBq("")}
+                face={
+                  <span class="muted">
+                    from <span class="mono">{base() || "HEAD"}</span>
+                  </span>
+                }
+              >
+                {(done) => (
+                  <>
+                    <input
+                      class="ns-branch-search"
+                      ref={(el) => queueMicrotask(() => el.focus())}
+                      value={bq()}
+                      onInput={(e) => setBq(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter" || !shownBranches().length) return;
+                        e.preventDefault();
+                        setBase(shownBranches()[0]);
+                        done();
+                      }}
+                      placeholder="Search branches"
+                      aria-label="Search branches"
+                      spellcheck={false}
+                    />
+                    <div class="ns-branches">
+                      <For each={shownBranches()}>
+                        {(b) => (
+                          <button
+                            role="menuitemradio"
+                            aria-checked={base() === b}
+                            classList={{ "ns-item": true, on: base() === b }}
+                            onClick={() => {
+                              setBase(b);
+                              done();
+                              ta.focus();
+                            }}
+                          >
+                            <span class="mono">{b}</span>
+                            <Show when={b === current()}>
+                              <span class="muted small">checked out</span>
+                            </Show>
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </>
+                )}
+              </Popover>
+            </Show>
+
             <span class="ns-hint muted">
-              <Show when={!asChat() && preview()} fallback={<>Enter to start · Shift+Enter for a new line</>}>
+              <Show when={sharing().length}>
+                <span
+                  class="ns-shared"
+                  title={sharing()
+                    .map((x) => x.title)
+                    .join("\n")}
+                >
+                  {sharing().length === 1 ? `“${sharing()[0].title}” works in this folder too` : `${sharing().length} sessions work in this folder too`}
+                </span>
+              </Show>
+              <Show
+                when={!sharing().length && !asChat() && preview()}
+                fallback={<Show when={!sharing().length}>Enter to start · Shift+Enter for a new line</Show>}
+              >
                 <span class="mono ns-preview" title={preview()}>
                   {preview()}
                 </span>

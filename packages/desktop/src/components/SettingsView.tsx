@@ -15,6 +15,7 @@ import { BrowserSettings } from "./BrowserSettings.tsx";
 import { DeviceSettings } from "./DeviceSettings.tsx";
 import { SnapshotsPane } from "./SnapshotsPane.tsx";
 import { PhonePane } from "./PhonePane.tsx";
+import { WorktreesPane } from "./WorktreesPane.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -382,7 +383,8 @@ function Wiki() {
   );
 }
 
-export type Pane = "general" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "phone" | "wiki" | "plugins" | "keyboard";
+export type Pane =
+  "general" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "worktrees" | "phone" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "general", label: "General", icon: "gear" },
@@ -392,6 +394,7 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "snapshots", label: "Snapshots", icon: "camera" },
   { id: "providers", label: "Providers", icon: "sparkle" },
   { id: "environments", label: "Environments", icon: "laptop" },
+  { id: "worktrees", label: "Worktrees", icon: "branch" },
   { id: "phone", label: "Phone", icon: "phone" },
   { id: "wiki", label: "Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
@@ -444,6 +447,9 @@ export function SettingsView() {
           </Match>
           <Match when={pane() === "environments"}>
             <EnvironmentsPane />
+          </Match>
+          <Match when={pane() === "worktrees"}>
+            <WorktreesPane />
           </Match>
           <Match when={pane() === "phone"}>
             <PhonePane />
