@@ -27,22 +27,42 @@ bun install --frozen-lockfile
 (cd packages/desktop && bunx --bun vite build)
 
 mkdir -p "$dest" "$bin" "$units" "$data/applications"
-rm -rf "$dest/ui.new"
-cp -a packages/desktop/dist "$dest/ui.new"
-rm -rf "$dest/ui"
-mv "$dest/ui.new" "$dest/ui"
 
+# Everything is built before anything is replaced, so a failed build leaves the running install as it was.
 # On NixOS the binaries come from the flake, linked so a garbage collection keeps them and their libraries.
-rm -rf "$dest/webview-libs"
+rm -rf "$dest/webview-libs" "$dest/app.new" "$dest/ui.new"
 if [ -n "$nixos" ]; then
-  rm -rf "$dest/app"
-  nix build "$repo#saturn" --out-link "$dest/app"
+  nix build "$repo#saturn" --out-link "$dest/app.new"
 else
   cargo build --release -p saturn-daemon -p saturn-cli -p saturn-desktop --target-dir "$repo/target/release-install"
-  rm -rf "$dest/app.new" "$dest/app"
   mkdir -p "$dest/app.new/bin"
   cp target/release-install/release/{saturnd,saturn,saturn-desktop} "$dest/app.new/bin/"
+fi
+cp -a packages/desktop/dist "$dest/ui.new"
+
+# The last install stays as app.prev and ui.prev, for `saturn update --rollback`. Nix keeps a store path
+# alive through the name of the link it made, so on NixOS each link is made by nix build, not moved.
+rm -rf "$dest/app.prev" "$dest/ui.prev" "$dest/app.prev.json"
+if [ -n "$nixos" ]; then
+  [ -L "$dest/app" ] && { nix build "$(readlink "$dest/app")" --out-link "$dest/app.prev" || true; }
+  rm -rf "$dest/app"
+  nix build "$(readlink "$dest/app.new")" --out-link "$dest/app"
+  rm "$dest/app.new"
+else
+  [ -e "$dest/app" ] && mv "$dest/app" "$dest/app.prev"
   mv "$dest/app.new" "$dest/app"
+fi
+[ -e "$dest/app.json" ] && mv "$dest/app.json" "$dest/app.prev.json"
+[ -e "$dest/ui" ] && mv "$dest/ui" "$dest/ui.prev"
+mv "$dest/ui.new" "$dest/ui"
+
+# saturnd reads this to say which build it runs, when it runs from $dest/app/bin.
+commit=$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)
+if [ -n "$commit" ]; then
+  time=$(git -C "$repo" log -1 --format=%ct HEAD)
+  dirty=$([ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ] && echo true || echo false)
+  ref=${SATURN_UPDATE_REF:-$(git -C "$repo" symbolic-ref --short -q HEAD || echo "$commit")}
+  printf '{"commit":"%s","time":%s,"dirty":%s,"ref":"%s"}\n' "$commit" "$time" "$dirty" "$ref" >"$dest/app.json"
 fi
 
 cat >"$bin/saturn" <<EOF
@@ -91,7 +111,7 @@ port=${port:-7317}
 systemctl --user daemon-reload
 if systemctl --user is-active --quiet saturnd; then
   systemctl --user enable saturnd
-  echo "saturnd keeps running the old build; 'systemctl --user restart saturnd' switches, and ends running sessions."
+  echo "saturnd keeps running the old build; 'systemctl --user restart saturnd' switches, and brings running terminals back."
 elif curl -fsS --max-time 1 "http://127.0.0.1:$port/health" >/dev/null 2>&1; then
   systemctl --user enable saturnd
   echo "A saturnd outside systemd is on port $port; the service takes over from the next login."

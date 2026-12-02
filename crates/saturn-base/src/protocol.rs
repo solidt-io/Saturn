@@ -1039,6 +1039,98 @@ pub struct Hello {
     pub machine: String,
     pub home: String,
     pub editor: String,
+    /// The commit of an installed build; absent when saturnd runs from a checkout or is older.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+}
+
+/// An installed build of Saturn, from the app.json scripts/install.sh writes.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Build {
+    pub commit: String,
+    pub time: Option<i64>,
+    pub dirty: bool,
+    /// The channel or branch it was installed from.
+    pub channel: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub commit: String,
+    pub time: i64,
+    pub subject: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateJobState {
+    Running,
+    Installed,
+    Failed,
+}
+
+/// The last `saturn update --apply` or rollback on this machine, from <state>/update.json.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateJob {
+    pub state: UpdateJobState,
+    pub channel: Option<String>,
+    pub commit: Option<String>,
+    pub rollback: bool,
+    pub started: i64,
+    pub finished: Option<i64>,
+    /// saturnd was restarted by the update; otherwise it still runs the build before it.
+    pub restarted: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallMethod {
+    /// The CLI updates itself (claude update, codex update, …).
+    #[serde(rename = "self")]
+    SelfUpdate,
+    Npm,
+    /// In the Nix store: the NixOS or home-manager config decides its version.
+    Nix,
+    /// Not a way Saturn knows how to update.
+    Other,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentUpdate {
+    pub name: String,
+    pub path: String,
+    pub current: Option<String>,
+    pub latest: Option<String>,
+    pub available: bool,
+    pub method: InstallMethod,
+    /// The command an update runs, shown before it runs.
+    pub command: Option<String>,
+    pub updating: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStatus {
+    pub channel: String,
+    pub repo: String,
+    pub current: Option<Build>,
+    pub latest: Option<Build>,
+    pub available: bool,
+    /// What the latest build has that this one lacks, newest first.
+    pub changes: Vec<Change>,
+    pub previous: Option<Build>,
+    pub checked: Option<i64>,
+    pub checking: bool,
+    pub error: Option<String>,
+    pub job: Option<UpdateJob>,
+    pub log: Vec<String>,
+    pub agents: Vec<AgentUpdate>,
 }
 
 /// An image as sent from the client: base64 without the data: prefix.

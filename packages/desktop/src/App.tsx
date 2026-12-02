@@ -32,6 +32,7 @@ import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
 import { AddProject } from "./components/AddProject.tsx";
 import { MachinesSheet } from "./components/Machines.tsx";
+import { UpdatesSheet } from "./components/Updates.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
 import { BoardView } from "./components/BoardView.tsx";
@@ -319,6 +320,9 @@ export function App() {
       </Show>
       <Show when={st.machinesOpen}>
         <MachinesSheet />
+      </Show>
+      <Show when={st.updatesOpen}>
+        <UpdatesSheet />
       </Show>
       <Show when={st.adding}>
         <AddProject />

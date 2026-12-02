@@ -8,3 +8,4 @@ pub mod pair;
 pub mod paths;
 pub mod protocol;
 pub mod token;
+pub mod update;

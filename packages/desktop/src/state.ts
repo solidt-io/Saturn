@@ -25,6 +25,7 @@ import type {
   Session,
   SessionView,
   TestRun,
+  UpdateStatus,
   Usage,
   WikiStatus,
 } from "@saturn/protocol";
@@ -205,6 +206,13 @@ export interface State {
   machines: Record<string, Machine>;
   owner: Record<string, string>;
   machinesOpen: boolean;
+  updatesOpen: boolean;
+  /** Each machine's update status; "" is this machine. */
+  updates: Record<string, UpdateStatus>;
+  /** Machines whose saturnd is too old to update from here. */
+  updatesUnsupported: Record<string, boolean>;
+  /** This machine's saturnd runs a newer build than the UI that is loaded. */
+  uiStale: boolean;
   /** Machines listed under [machines] in this machine's config.toml, which Settings › Environments can remove. */
   configured: string[];
 }
@@ -255,6 +263,10 @@ export const [st, setSt] = createStore<State>({
   machines: {},
   owner: {},
   machinesOpen: false,
+  updatesOpen: false,
+  updates: {},
+  updatesUnsupported: {},
+  uiStale: false,
   configured: [],
 });
 
@@ -415,6 +427,12 @@ async function loadAll(): Promise<void> {
   const map: Record<string, Session> = {};
   for (const s of Object.values(st.sessions)) if (st.owner[s.id]) map[s.id] = s;
   for (const s of sessions) map[s.id] = s;
+  const was = st.hello?.commit;
+  if (was && hello.commit && was !== hello.commit) {
+    if (reloadOnUpdate) location.reload();
+    else setSt("uiStale", true);
+  }
+  void loadUpdate("");
   setSt({ hello, projects: [...projects, ...st.projects.filter((p) => st.owner[p.id])], agents, wiki, error: null });
   setSt(
     produce((d) => {
@@ -532,6 +550,7 @@ function wire(c: SaturnClient, machine: string | null): void {
     if (e.error) toast(`Summary failed: ${e.error}`, "error");
     else if (e.summarized) toast("Settle summary written");
   });
+  c.on("update.changed", (u) => setSt("updates", machine ?? "", reconcile(u)));
   if (machine) {
     c.on("usage.changed", (u) => setSt("machines", machine, "usage", u));
     return;
@@ -660,6 +679,45 @@ async function loadRemote(name: string): Promise<void> {
   );
   for (const s of sessions) setSt("sessions", s.id, reconcile(s));
   void remoteUsage(name);
+  void loadUpdate(name);
+}
+
+/** The UI reloads by itself when saturnd comes back with a new build after an update started here. */
+let reloadOnUpdate = false;
+
+export function machineKey(key: string): string | null {
+  return key === "" ? null : key;
+}
+
+export async function loadUpdate(key: string, opts: { check?: boolean; channel?: string } = {}): Promise<void> {
+  try {
+    const u = await callOn(machineKey(key), "update.status", opts);
+    setSt("updates", key, reconcile(u));
+    setSt("updatesUnsupported", key, false);
+  } catch (e) {
+    if (/unknown method/.test((e as Error).message)) setSt("updatesUnsupported", key, true);
+    else if (opts.check || opts.channel) throw e;
+  }
+}
+
+export async function startUpdate(key: string, how: { rollback?: boolean } = {}): Promise<void> {
+  const u = how.rollback ? await callOn(machineKey(key), "update.rollback", {}) : await callOn(machineKey(key), "update.run", {});
+  if (key === "") reloadOnUpdate = true;
+  setSt("updates", key, reconcile(u));
+}
+
+export async function updateAgent(key: string, name: string): Promise<void> {
+  setSt("updates", key, reconcile(await callOn(machineKey(key), "update.agent", { name })));
+}
+
+/** Updates that can be installed from here: Saturn itself and agent CLIs that update themselves. */
+export function updatesAvailable(): number {
+  let n = 0;
+  for (const u of Object.values(st.updates)) {
+    if (u.available) n++;
+    n += u.agents.filter((a) => a.available && (a.method === "self" || a.method === "npm")).length;
+  }
+  return n;
 }
 
 async function remoteUsage(name: string): Promise<void> {

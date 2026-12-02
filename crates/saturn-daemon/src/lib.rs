@@ -10,6 +10,7 @@ pub mod pty;
 pub mod push;
 pub mod server;
 pub mod shell_env;
+pub mod updates;
 pub mod util;
 pub mod webpush;
 pub mod worktrees;

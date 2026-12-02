@@ -614,6 +614,70 @@ export interface Hello {
   machine: string;
   home: string;
   editor: string;
+  /** The commit of an installed build; absent when saturnd runs from a checkout or is older. */
+  commit?: string;
+}
+
+/** An installed build of Saturn, from the app.json scripts/install.sh writes. */
+export interface Build {
+  commit: string;
+  time: number | null;
+  dirty: boolean;
+  /** The channel or branch it was installed from. */
+  channel: string | null;
+}
+
+export interface Change {
+  commit: string;
+  time: number;
+  subject: string;
+}
+
+/** The last `saturn update --apply` or rollback on a machine. */
+export interface UpdateJob {
+  state: "running" | "installed" | "failed";
+  channel: string | null;
+  commit: string | null;
+  rollback: boolean;
+  started: number;
+  finished: number | null;
+  /** saturnd was restarted by the update; otherwise it still runs the build before it. */
+  restarted: boolean;
+  error: string | null;
+}
+
+/** How an agent CLI was installed: "self" updates itself, "nix" comes from the Nix config. */
+export type InstallMethod = "self" | "npm" | "nix" | "other";
+
+export interface AgentUpdate {
+  name: string;
+  path: string;
+  current: string | null;
+  latest: string | null;
+  available: boolean;
+  method: InstallMethod;
+  /** The command an update runs. */
+  command: string | null;
+  updating: boolean;
+  error: string | null;
+}
+
+export interface UpdateStatus {
+  /** "stable", "nightly", "main", "pr:12" or "branch:name". */
+  channel: string;
+  repo: string;
+  current: Build | null;
+  latest: Build | null;
+  available: boolean;
+  /** What the latest build has that this one lacks, newest first. */
+  changes: Change[];
+  previous: Build | null;
+  checked: number | null;
+  checking: boolean;
+  error: string | null;
+  job: UpdateJob | null;
+  log: string[];
+  agents: AgentUpdate[];
 }
 
 /** An image as sent from the client: base64 without the data: prefix. */
@@ -799,6 +863,12 @@ export interface Methods {
   "tests.list": { params: { sessionId: string }; result: TestRun[] };
   "commands.run": { params: { sessionId: string; name: string }; result: Session };
   "usage.get": { params: { refresh?: boolean }; result: Usage };
+  /** check looks up the channel now; channel switches to another one first. */
+  "update.status": { params: { check?: boolean; channel?: string }; result: UpdateStatus };
+  /** Installs the channel's build (saving it as the channel) and restarts saturnd. */
+  "update.run": { params: { channel?: string }; result: UpdateStatus };
+  "update.rollback": { params: Record<string, never>; result: UpdateStatus };
+  "update.agent": { params: { name: string }; result: UpdateStatus };
   "usage.spend": { params: { since: number }; result: Spend[] };
   "usage.history": { params: { since: number; points?: number }; result: Sample[] };
   "worktrees.list": { params: Record<string, never>; result: Worktrees };
@@ -908,6 +978,7 @@ export interface Events {
   "chat.status": { sessionId: string; busy: boolean; approvals: ChatApproval[] };
   "test.changed": TestRun;
   "usage.changed": Usage;
+  "update.changed": UpdateStatus;
   "wiki.changed": WikiStatus;
   "wiki.pages": { path: string };
   "app.changed": AppConfig;

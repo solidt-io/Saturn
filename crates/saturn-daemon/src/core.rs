@@ -80,6 +80,7 @@ pub struct Core {
     pub paths: Paths,
     emitter: Arc<Emitter>,
     pub m: Mutex<Mutable>,
+    pub(crate) updates: Mutex<crate::updates::UpdateState>,
     closed: AtomicBool,
     me: Weak<Core>,
 }
@@ -140,6 +141,7 @@ impl Core {
                 paths,
                 emitter,
                 m: Mutex::new(Mutable::default()),
+                updates: Default::default(),
                 closed: AtomicBool::new(false),
                 me: me.clone(),
             }
@@ -227,6 +229,7 @@ impl Core {
                 tokio::task::block_in_place(|| c.detect(None));
             }
         });
+        core.start_update_checks();
         core.refresh_remotes();
         Ok(core)
     }

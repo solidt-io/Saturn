@@ -272,8 +272,8 @@ export function handleKey(e: KeyboardEvent): boolean {
   const c = combo(e);
   // An open menu inside a dialog, or a dialog that handles Escape itself, closes itself first.
   if (c === "Escape" && document.querySelector("[data-popover=open], [data-escape=self]")) return false;
-  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding || st.machinesOpen)) {
-    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false, machinesOpen: false });
+  if (c === "Escape" && (st.palette || st.composer || st.suggest || st.settle || st.keysHelp || st.adding || st.machinesOpen || st.updatesOpen)) {
+    setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false, machinesOpen: false, updatesOpen: false });
     return true;
   }
   if (c === "Escape" && st.view !== "terminal") {

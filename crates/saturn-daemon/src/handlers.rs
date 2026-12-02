@@ -550,6 +550,23 @@ fn set_or_remove(t: &mut toml::Table, key: &str, v: Option<String>) {
     }
 }
 
+#[derive(Deserialize)]
+struct UpdateCheck {
+    check: Option<bool>,
+    /// Switches the channel, which checks it right away.
+    channel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateRun {
+    channel: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct UpdateAgent {
+    name: String,
+}
+
 impl Core {
     pub async fn handle(self: Arc<Self>, method: &str, params: Value) -> R<Value> {
         let c = &*self;
@@ -562,6 +579,7 @@ impl Core {
                     machine: cfg.machine,
                     home: home().to_string_lossy().into_owned(),
                     editor: cfg.editor,
+                    commit: saturn_base::update::running_build(&c.paths).map(|b| b.commit),
                 })
             }
 
@@ -1243,6 +1261,39 @@ impl Core {
                         ..Default::default()
                     },
                 )?)
+            }
+
+            "update.status" => {
+                let a: UpdateCheck = p(params)?;
+                if let Some(ch) = &a.channel {
+                    saturn_base::update::save_channel(&c.paths, &saturn_base::update::Channel::parse(ch)?)?;
+                }
+                if a.check.unwrap_or(false) || a.channel.is_some() {
+                    self.check_updates().await;
+                } else if c.updates_unchecked() && c.is_installed() {
+                    let me = self.clone();
+                    tokio::spawn(async move { me.check_updates().await });
+                }
+                ok(c.update_status())
+            }
+            "update.run" => {
+                let a: UpdateRun = p(params)?;
+                self.start_update(a.channel.as_deref(), false)?;
+                ok(c.update_status())
+            }
+            "update.rollback" => {
+                self.start_update(None, true)?;
+                ok(c.update_status())
+            }
+            "update.agent" => {
+                let a: UpdateAgent = p(params)?;
+                let me = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = me.update_agent(&a.name).await {
+                        eprintln!("saturnd: updating {}: {e:#}", a.name);
+                    }
+                });
+                ok(c.update_status())
             }
 
             "usage.get" => {
