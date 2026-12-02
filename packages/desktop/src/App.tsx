@@ -19,7 +19,7 @@ import {
   toggleInspector,
 } from "./state.ts";
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
-import { Sidebar, sessionMenu, statusDot } from "./components/Sidebar.tsx";
+import { Sidebar, sessionMenu, statusDot, statusLabel } from "./components/Sidebar.tsx";
 import { Terminal } from "./components/Terminal.tsx";
 import { Chat } from "./components/Chat.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -47,6 +47,7 @@ import { Segmented } from "./ui/Segmented.tsx";
 import { PluginPage, Slot } from "./components/PluginHost.tsx";
 import { layout, startPlugins } from "./plugins.ts";
 import { startSync } from "./sync.ts";
+import { watchSounds } from "./sound.ts";
 import { canCapture, snap, toggleSnapshots } from "./snapshots.ts";
 import { SnapBar } from "./components/SnapBar.tsx";
 import { BrowserPane } from "./components/BrowserPane.tsx";
@@ -184,9 +185,9 @@ function TabBar() {
             return (
               <Show when={s()}>
                 <div classList={{ tab: true, on: st.active === id }} role="tab" aria-selected={st.active === id}>
-                  <button class="tab-main" onClick={() => openSession(id)} title={`${s()!.title} (Alt+${i() + 1})`}>
+                  <button class="tab-main" onClick={() => openSession(id)} title={`${s()!.title}: ${statusLabel(s()!)} (Alt+${i() + 1})`}>
                     <span class="tab-n">{i() + 1}</span>
-                    <span class={`dot ${statusDot(s()!)}`} aria-hidden="true" />
+                    <span class={`dot ${statusDot(s()!)}`} role="img" aria-label={statusLabel(s()!)} />
                     <span class="tab-title">{s()!.kind === "shell" ? "shell" : s()!.title}</span>
                   </button>
                   <button
@@ -224,6 +225,7 @@ export function App() {
     window.addEventListener("keydown", onKey, true);
     startPlugins();
     startSync();
+    watchSounds();
     void init();
   });
   onCleanup(() => window.removeEventListener("keydown", onKey, true));

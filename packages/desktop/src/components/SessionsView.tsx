@@ -2,14 +2,13 @@ import { For, Show, createEffect, createSignal, on, onMount } from "solid-js";
 import type { Session, SessionHit } from "@saturn/protocol";
 import { callOn, continueFrom, homeOf, machineName, machineOf, openInEditor, reopen, setSt, st, toast } from "../state.ts";
 import { ago, marked, shortPath } from "../format.ts";
-import { kindLabel, statusDot } from "./Sidebar.tsx";
+import { kindLabel, statusDot, statusLabel } from "./Sidebar.tsx";
 import { machineIcon } from "../machines.ts";
 
 function state(s: Session): { label: string; dot: string } {
   if (s.settledAt) return { label: "Settled", dot: "dot-off" };
   if (s.archived) return { label: "Archived", dot: "dot-off" };
-  if (s.status === "exited") return { label: "Stopped", dot: statusDot(s) };
-  return { label: s.status === "running" ? "Working" : "Idle", dot: statusDot(s) };
+  return { label: statusLabel(s), dot: statusDot(s) };
 }
 
 function Hit(p: { hit: SessionHit }) {

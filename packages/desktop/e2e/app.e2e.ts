@@ -400,6 +400,31 @@ describe("Saturn desktop", () => {
     await bar.waitFor({ state: "detached" });
   });
 
+  it("shows in the sidebar when an agent waits on you and when it is done, also sorted by status", async () => {
+    const project = (await client.call("projects.list", {})).find((p) => p.repos[0]?.path === repo)!;
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "use a tool", view: "chat" });
+    const row = page.locator(".srow", { hasText: "use a tool" });
+    await row.locator(".phase", { hasText: "Needs approval" }).waitFor();
+    expect(await row.getAttribute("class")).toContain("ph-approval");
+
+    await page.getByRole("button", { name: "Sort sessions by status" }).click();
+    const needs = page.locator(".project", { has: page.locator(".project-name", { hasText: "Needs you" }) });
+    await needs.locator(".srow", { hasText: "use a tool" }).waitFor();
+    if (process.env.SATURN_SIDEBAR_SHOT) await page.locator(".sidebar").screenshot({ path: process.env.SATURN_SIDEBAR_SHOT });
+
+    const approval = (await client.call("chat.statuses", {})).find((x) => x.sessionId === s.id)!.approvals[0];
+    await client.call("chat.approve", { id: s.id, approval: approval.id, decision: "allow" });
+    await needs.locator(".srow.ph-done", { hasText: "use a tool" }).waitFor();
+
+    await row.locator("button.session").click();
+    const idle = page.locator(".project", { has: page.locator(".project-name", { hasText: "Idle" }) });
+    await idle.locator(".srow.ph-idle", { hasText: "use a tool" }).waitFor();
+    await page.getByRole("button", { name: "Sort sessions by status" }).click();
+    await page.locator(".project-name", { hasText: "Needs you" }).waitFor({ state: "detached" });
+    await client.call("sessions.archive", { id: s.id, archived: true });
+    await row.waitFor({ state: "detached" });
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();

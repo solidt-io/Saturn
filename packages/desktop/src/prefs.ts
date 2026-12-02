@@ -12,6 +12,7 @@ export type SnapAfter = "attach" | "keep";
 export type PenWidth = "thin" | "medium" | "thick";
 export type LinkTarget = "local" | "all" | "system";
 export type SearchEngine = "duckduckgo" | "google" | "kagi" | "startpage";
+export type SidebarOrder = "project" | "status";
 
 /** The app's settings with their defaults. They live under [app] in this machine's config.toml, so they follow the
  * config file and Environments can copy them to other machines. A setting equal to its default is left out of the file. */
@@ -29,6 +30,9 @@ export const DEFAULTS = {
   default_model: "",
   default_view: "chat" as SessionView,
   confirm_archive: true,
+  sidebar_order: "project" as SidebarOrder,
+  sound_input: false,
+  sound_done: false,
   sync_parts: ["app", "keys", "plugins"] as SyncPart[],
   sync_to: [] as string[],
   sync_auto: false,
@@ -57,6 +61,7 @@ const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   chat_width: ["narrow", "comfortable", "wide"],
   new_session: ["last", "fixed"],
   default_view: ["chat", "terminal"],
+  sidebar_order: ["project", "status"],
   snap_after: ["attach", "keep"],
   snap_pen: ["thin", "medium", "thick"],
   browser_links: ["local", "all", "system"],
