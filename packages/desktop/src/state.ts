@@ -673,12 +673,18 @@ function indexOf(list: ChatItem[], id: string): number {
   return -1;
 }
 
-export async function loadChat(id: string): Promise<void> {
-  const c = await call("chat.get", { id }).catch((e: Error) => {
-    toast(e.message, "error");
-    return null;
-  });
-  if (c) setSt("chats", id, reconcile(c));
+const loadingChats = new Map<string, Promise<void>>();
+
+/** Concurrent loads of one chat share a request, since several views may ask for it before the first answer. */
+export function loadChat(id: string): Promise<void> {
+  const pending = loadingChats.get(id);
+  if (pending) return pending;
+  const load = call("chat.get", { id })
+    .then((c) => void setSt("chats", id, reconcile(c)))
+    .catch((e: Error) => toast(e.message, "error"))
+    .finally(() => loadingChats.delete(id));
+  loadingChats.set(id, load);
+  return load;
 }
 
 /** ACP agents can only be opened in their CLI when their config says how. */

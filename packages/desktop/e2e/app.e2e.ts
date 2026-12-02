@@ -377,6 +377,29 @@ describe("Saturn desktop", () => {
     expect(await page.locator(".chat:not(.hidden)").textContent()).not.toContain("ghp_s3cret");
   });
 
+  it("counts the agents a chat delegated to, and shows each one at work", async () => {
+    const parent = await eventually("the chat", async () => (await sessions()).find((s) => s.title === "first message"));
+    const kids = [];
+    for (const prompt of ["first job", "second job"]) kids.push(await client.call("tasks.start", { parent: parent.id, agent: "fake", prompt, title: prompt }));
+    const bar = page.locator(".chat:not(.hidden) .agents");
+    const head = bar.getByRole("button", { name: /^Agents/ });
+    await head.filter({ hasText: "Agents 2/2 finished" }).waitFor();
+    await head.click();
+    const row = bar.locator(".agents-row", { hasText: "second job" });
+    await row.getByRole("button", { name: "Watch" }).click();
+    await row.locator(".agents-peek .chat-assistant", { hasText: "echo: second job" }).waitFor();
+    await bar.getByRole("button", { name: "Hide cards" }).click();
+    await eventually("cards hidden", async () => (await client.call("app.get", {})).agent_cards === "hidden");
+    await bar.getByRole("button", { name: "Show cards" }).click();
+    await eventually("cards shown", async () => (await client.call("app.get", {})).agent_cards === undefined);
+    await row.getByRole("button", { name: "Open" }).click();
+    await page.locator(".chat:not(.hidden) .chat-user", { hasText: "second job" }).waitFor();
+    for (const k of kids) await client.call("sessions.archive", { id: k.id, archived: true });
+    await page.locator(".tab-title", { hasText: "first message" }).click();
+    await page.locator(".chat:not(.hidden) .chat-user", { hasText: "first message" }).waitFor();
+    await bar.waitFor({ state: "detached" });
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();

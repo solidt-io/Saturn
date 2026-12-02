@@ -1,6 +1,6 @@
 import { For, type JSX, Show, createMemo } from "solid-js";
 import type { SessionView } from "@saturn/protocol";
-import { type ChatWidth, type Fold, type NewSession, type Prefs, type SendKey, type WhileBusy, prefs, setPref } from "../prefs.ts";
+import { type Cards, type ChatWidth, type Fold, type NewSession, type Prefs, type SendKey, type WhileBusy, prefs, setPref } from "../prefs.ts";
 import { st, toast } from "../state.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 
@@ -79,6 +79,17 @@ export function ThreadPane() {
       <div class="group">
         <Row label="Tool calls" hint="Hidden keeps running and failed ones in view.">
           <Segmented<Fold> label="Tool calls" value={prefs().tool_calls} onChange={(v) => set({ tool_calls: v })} options={FOLD} />
+        </Row>
+        <Row label="Agent cards" hint="Delegated agents stay counted above the input; hidden keeps the ones waiting for you in view.">
+          <Segmented<Cards>
+            label="Agent cards"
+            value={prefs().agent_cards}
+            onChange={(v) => set({ agent_cards: v })}
+            options={[
+              { id: "shown", label: "Shown" },
+              { id: "hidden", label: "Hidden" },
+            ]}
+          />
         </Row>
         <Row label="Thinking" hint="The agent's reasoning, where it shares it.">
           <Segmented<Fold> label="Thinking" value={prefs().reasoning} onChange={(v) => set({ reasoning: v })} options={FOLD} />

@@ -9,7 +9,7 @@ import { ACCESS } from "./Composer.tsx";
 import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
-import { prefs } from "../prefs.ts";
+import { prefs, setPref } from "../prefs.ts";
 import { handoff, setHandoff } from "../snapshots.ts";
 
 type Tool = Extract<ChatItem, { kind: "tool" }>;
@@ -229,35 +229,54 @@ function Approval(p: { id: string; a: ChatApproval }) {
   );
 }
 
-/** A task this chat's agent delegated: its agent works in a session of its own, shown here instead of as a tab. */
-function TaskCard(p: { id: string }) {
-  const session = () => st.sessions[p.id];
-  const chat = () => st.chats[p.id];
-  createEffect(() => {
-    if (connOf(p.id) === "open" && session() && !chat()) void loadChat(p.id);
-  });
+type TaskState = "" | "waiting" | "running" | "failed" | "done";
+const taskLabel: Record<TaskState, string> = { waiting: "Waiting for you", running: "Working…", failed: "Failed", done: "Done", "": "" };
+const taskDot: Record<TaskState, string> = { running: "dot-busy", waiting: "dot-busy", failed: "dot-bad", done: "dot-ok", "": "" };
+
+function ensureChat(id: string): void {
+  if (connOf(id) === "open" && st.sessions[id] && !st.chats[id]) void loadChat(id);
+}
+
+function taskState(id: string): TaskState {
+  const c = st.chats[id];
+  if (!c) return "";
+  if (c.approvals.length) return "waiting";
+  if (c.busy) return "running";
+  for (let i = c.items.length - 1; i >= 0; i--) {
+    const it = c.items[i];
+    if (it.kind === "assistant") return "done";
+    if (it.kind === "notice" && tone(it) === "error") return "failed";
+  }
+  return "done";
+}
+
+/** A delegated task as its parent chat sees it, with the task's own chat loaded once the connection is up. */
+function useTask(id: () => string) {
+  const session = () => st.sessions[id()];
+  const chat = () => st.chats[id()];
+  createEffect(() => ensureChat(id()));
   const answer = () => {
     const items = chat()?.items ?? [];
     for (let i = items.length - 1; i >= 0; i--)
       if (items[i].kind === "assistant" || (items[i].kind === "notice" && tone(items[i]) === "error")) return items[i];
     return null;
   };
-  const state = () => (!chat() ? "" : chat()!.approvals.length ? "waiting" : chat()!.busy ? "running" : answer()?.kind === "notice" ? "failed" : "done");
-  const label: Record<string, string> = {
-    waiting: "Waiting for you",
-    running: "Working…",
-    failed: "Failed",
-    done: "Done",
-    "": "",
-  };
+  const state = () => taskState(id());
+  const who = () => [session()?.agent, session()?.modelLabel ?? session()?.model].filter(Boolean).join(" · ");
+  return { session, chat, answer, state, who };
+}
+
+/** A task this chat's agent delegated: its agent works in a session of its own, shown here instead of as a tab. */
+function TaskCard(p: { id: string }) {
+  const { session, chat, answer, state, who } = useTask(() => p.id);
   return (
     <Show when={session()} fallback={<div class="chat-task muted small">Task {p.id} was archived</div>}>
       <div class={`chat-task task-${state()}`} aria-label={`Task: ${session()!.title}`}>
         <div class="chat-task-head">
-          <span class={`dot ${{ running: "dot-busy", waiting: "dot-busy", failed: "dot-bad", done: "dot-ok", "": "" }[state()]}`} aria-hidden="true" />
-          <span class="chat-task-agent">{[session()!.agent, session()!.modelLabel ?? session()!.model].filter(Boolean).join(" · ")}</span>
+          <span class={`dot ${taskDot[state()]}`} aria-hidden="true" />
+          <span class="chat-task-agent">{who()}</span>
           <span class="chat-task-title">{session()!.title}</span>
-          <span class="small muted">{label[state()]}</span>
+          <span class="small muted">{taskLabel[state()]}</span>
           <span class="chat-task-actions">
             <Show when={state() === "running" || state() === "waiting"}>
               <button class="linkish" onClick={() => void attempt(call("tasks.stop", { id: p.id }))}>
@@ -277,6 +296,142 @@ function TaskCard(p: { id: string }) {
         <For each={chat()?.approvals ?? []}>{(a) => <Approval id={p.id} a={a} />}</For>
       </div>
     </Show>
+  );
+}
+
+const PEEK = 12;
+
+/** The latest steps of a delegated agent, live, so it can be watched without leaving the parent chat. */
+function TaskPeek(p: { id: string }) {
+  let box!: HTMLDivElement;
+  const chat = () => st.chats[p.id];
+  const items = () => (chat()?.items ?? []).filter((it) => it.kind !== "reasoning" || txt(it)).slice(-PEEK);
+  const last = () => items().at(-1)?.id;
+  let stick = true;
+  createEffect(() => {
+    const it = items().at(-1);
+    void [items().length, it && "text" in it ? it.text.length : it?.kind === "tool" ? it.output?.length : 0, chat()?.busy];
+    if (stick) requestAnimationFrame(() => box && (box.scrollTop = box.scrollHeight));
+  });
+  return (
+    <div
+      class="agents-peek"
+      id={`peek-${p.id}`}
+      ref={box}
+      aria-live="polite"
+      onScroll={() => (stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40)}
+    >
+      <Show when={items().length} fallback={<div class="muted small">Nothing yet.</div>}>
+        <For each={items()}>
+          {(it) => (
+            <Switch>
+              <Match when={it.kind === "user"}>
+                <div class="chat-user">{txt(it)}</div>
+              </Match>
+              <Match when={it.kind === "assistant"}>
+                <div class="chat-assistant">
+                  <Markdown text={txt(it)} />
+                </div>
+              </Match>
+              <Match when={it.kind === "reasoning"}>
+                <Reasoning text={txt(it)} live={!!chat()?.busy && last() === it.id} />
+              </Match>
+              <Match when={it.kind === "tool"}>
+                <ToolRow item={it as Tool} />
+              </Match>
+              <Match when={it.kind === "notice"}>
+                <div class={`chat-notice notice-${tone(it)}`}>{txt(it)}</div>
+              </Match>
+            </Switch>
+          )}
+        </For>
+      </Show>
+    </div>
+  );
+}
+
+
+function AgentRow(p: { id: string; watching: boolean; watch: (on: boolean) => void }) {
+  const { session, state, who } = useTask(() => p.id);
+  return (
+    <Show when={session()}>
+      <div class={`agents-row task-${state()}`}>
+        <div class="agents-row-head">
+          <span class={`dot ${taskDot[state()]}`} aria-hidden="true" />
+          <span class="chat-task-title">{session()!.title}</span>
+          <span class="chat-task-actions">
+            <button
+              class="linkish"
+              aria-expanded={p.watching}
+              aria-controls={`peek-${p.id}`}
+              aria-label={`${p.watching ? "Hide" : "Watch"} ${session()!.title}`}
+              onClick={() => p.watch(!p.watching)}
+            >
+              {p.watching ? "Hide" : "Watch"}
+            </button>
+            <Show when={state() === "running" || state() === "waiting"}>
+              <button class="linkish" aria-label={`Stop ${session()!.title}`} onClick={() => void attempt(call("tasks.stop", { id: p.id }))}>
+                Stop
+              </button>
+            </Show>
+            <button class="linkish" aria-label={`Open ${session()!.title} in a tab`} onClick={() => openSession(p.id)}>
+              Open
+            </button>
+          </span>
+          <span class="agents-row-meta small muted">{[who(), taskLabel[state()]].filter(Boolean).join(" · ")}</span>
+        </div>
+        <Show when={p.watching}>
+          <TaskPeek id={p.id} />
+        </Show>
+      </div>
+    </Show>
+  );
+}
+
+/** Every agent this chat delegated to, counted where it stays in sight, and opened into a list to watch each one work. */
+function AgentsBar(p: { ids: string[] }) {
+  const [open, setOpen] = createSignal(false);
+  const [watching, setWatching] = createSignal<string | null>(null);
+  const states = () => p.ids.map((id) => taskState(id));
+  const count = (s: TaskState) => states().filter((x) => x === s).length;
+  const finished = () => count("done") + count("failed");
+  const hidden = () => prefs().agent_cards === "hidden";
+  const dot = () => (count("running") || count("waiting") ? "dot-busy" : count("") ? "" : count("failed") ? "dot-bad" : "dot-ok");
+  createEffect(() => p.ids.forEach(ensureChat));
+  return (
+    <div class="agents" classList={{ open: open() }}>
+      <div class="agents-top">
+        <button class="agents-head" aria-expanded={open()} onClick={() => setOpen(!open())} title={open() ? "Hide the agents" : "Show the agents"}>
+          <span class={`dot ${dot()}`} aria-hidden="true" />
+          <span class="agents-count">
+            Agents {finished()}/{p.ids.length} finished
+          </span>
+          <span class="small muted">
+            {[
+              count("running") && `${count("running")} working`,
+              count("waiting") && `${count("waiting")} waiting for you`,
+              count("failed") && `${count("failed")} failed`,
+            ]
+              .filter(Boolean)
+              .join(" · ") || (count("") ? "loading…" : "all done")}
+          </span>
+          <span class="grow" />
+          <span class="muted">{open() ? "▾" : "▸"}</span>
+        </button>
+        <button
+          class="linkish agents-cards"
+          title={hidden() ? "Show each agent's card in the conversation" : "Keep agents out of the conversation; ones waiting for you still show"}
+          onClick={() => void setPref({ agent_cards: hidden() ? "shown" : "hidden" })}
+        >
+          {hidden() ? "Show cards" : "Hide cards"}
+        </button>
+      </div>
+      <Show when={open()}>
+        <div class="agents-list">
+          <For each={p.ids}>{(id) => <AgentRow id={id} watching={watching() === id} watch={(on) => setWatching(on ? id : null)} />}</For>
+        </div>
+      </Show>
+    </div>
   );
 }
 
@@ -403,18 +558,25 @@ export function Chat(p: { id: string; visible: boolean }) {
 
   const modEnter = () => prefs().send_key === "mod-enter";
   const sendHint = () => (modEnter() ? "Ctrl+Enter" : "Enter");
-  const shown = (it: ChatItem): boolean =>
-    it.kind === "tool"
+  const shown = (it: ChatItem): boolean => {
+    const task = tasks().get(it.id);
+    if (task) return prefs().agent_cards !== "hidden" || taskState(task) === "waiting";
+    return it.kind === "tool"
       ? prefs().tool_calls !== "hidden" || (it as Tool).status !== "done"
       : it.kind !== "reasoning" || prefs().reasoning !== "hidden" || (!!chat()?.busy && lastId() === it.id);
+  };
 
-  const tasks = createMemo(() => {
-    const kids = Object.values(st.sessions)
-      .filter((s) => s.parentId === p.id)
-      .sort((a, b) => a.createdAt - b.createdAt)
-      .map((s) => s.id);
-    return delegations(chat()?.items ?? [], kids);
-  });
+  const kids = createMemo(
+    () =>
+      Object.values(st.sessions)
+        .filter((s) => s.parentId === p.id)
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((s) => s.id),
+    [],
+    { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) },
+  );
+  const tasks = createMemo(() => delegations(chat()?.items ?? [], kids()));
+  const agents = () => kids().filter((id) => !st.sessions[id]?.archived);
 
   const lastId = () => {
     const items = chat()?.items ?? [];
@@ -487,6 +649,9 @@ export function Chat(p: { id: string; visible: boolean }) {
         </div>
       </div>
       <div class="chat-input">
+        <Show when={agents().length}>
+          <AgentsBar ids={agents()} />
+        </Show>
         <Show when={queue().length}>
           <div class="chat-queue" aria-label="Queued messages">
             <For each={queue()}>
