@@ -399,13 +399,12 @@ function restoreTabs(): void {
 }
 
 async function loadAll(): Promise<void> {
-  const [hello, projects, sessions, agents, wiki] = await Promise.all([
-    call("hello", {}),
-    call("projects.list", {}),
-    call("sessions.list", {}),
-    call("agents.list", {}),
-    call("wiki.status", {}),
-  ]);
+  const [hello, projects, sessions, wiki] = await Promise.all([call("hello", {}), call("projects.list", {}), call("sessions.list", {}), call("wiki.status", {})]);
+  // Listing agents runs each one to see what it has, which takes seconds; projects and sessions show without waiting.
+  void call("agents.list", {}).then(
+    (agents) => setSt("agents", agents),
+    () => {},
+  );
   void call("forge.get", {}).then(
     (f) => setSt("forge", reconcile(f)),
     () => {},
@@ -433,7 +432,7 @@ async function loadAll(): Promise<void> {
     else setSt("uiStale", true);
   }
   void loadUpdate("");
-  setSt({ hello, projects: [...projects, ...st.projects.filter((p) => st.owner[p.id])], agents, wiki, error: null });
+  setSt({ hello, projects: [...projects, ...st.projects.filter((p) => st.owner[p.id])], wiki, error: null });
   setSt(
     produce((d) => {
       for (const id of Object.keys(d.chats)) if (!d.owner[id]) delete d.chats[id];
@@ -653,18 +652,16 @@ function connectRemote(m: RemoteInfo): void {
 }
 
 async function loadRemote(name: string): Promise<void> {
-  const [hello, projects, sessions, agents] = await Promise.all([
-    callOn(name, "hello", {}),
-    callOn(name, "projects.list", {}),
-    callOn(name, "sessions.list", {}),
-    callOn(name, "agents.list", {}),
-  ]);
+  const [hello, projects, sessions] = await Promise.all([callOn(name, "hello", {}), callOn(name, "projects.list", {}), callOn(name, "sessions.list", {})]);
+  void callOn(name, "agents.list", {}).then(
+    (agents) => st.machines[name] && setSt("machines", name, "agents", agents),
+    () => {},
+  );
   const ps = projects.filter((p) => p.id !== WIKI);
   const keep = new Set([...ps.map((p) => p.id), ...sessions.map((s) => s.id)]);
   setSt(
     produce((d) => {
       d.machines[name].hello = hello;
-      d.machines[name].agents = agents;
       d.machines[name].error = null;
       for (const [id, m] of Object.entries(d.owner)) {
         if (m !== name || keep.has(id)) continue;
