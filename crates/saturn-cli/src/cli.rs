@@ -8,6 +8,7 @@ use saturn_base::config::load_config;
 use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{Paths, normalize, paths};
 use saturn_base::protocol::{
+    Build, InstallMethod, UpdateJobState, UpdateStatus,
     Hello, Project, Session, SessionHit, SettleResult, TestRun, TestStatus, Usage, WikiStatus,
 };
 use saturn_base::token::read_token;
@@ -37,6 +38,10 @@ usage:
   saturn wiki setup <dir> [--remote URL] [--sync-at HH:MM] [--maintainer CMD] [--maintainer-at HH:MM]
   saturn token                           print the URL and token for remote clients
   saturn pair [--url URL]                QR code that pairs the phone app with this saturnd
+  saturn update                          which build runs, and what is new on its channel
+  saturn update <channel>                install nightly, stable, main, pr <n> or branch <name>, then restart saturnd
+  saturn update --rollback               go back to the install before the last one
+  saturn update --agent <name>           update an agent CLI (claude, codex, pi, gemini, opencode)
   saturn mcp [--parent id]               MCP server for delegating to other agents and for the board (default: this session)
 
 env: SATURN_URL and SATURN_TOKEN point the CLI at another machine.";
@@ -560,6 +565,19 @@ pub async fn run(
             }
             return Ok(0);
         }
+        "update" if args.has("--apply-rollback") => {
+            saturn_base::update::rollback(&ctx.paths)?;
+            return Ok(0);
+        }
+        "update" if args.first() == Some("--apply") => {
+            args.shift();
+            let ch = saturn_base::update::Channel::parse(&args.joined())?;
+            let raw = saturn_base::config::read_raw(&ctx.paths.config).unwrap_or_default();
+            let repo = saturn_base::update::update_settings(&raw).repo;
+            saturn_base::update::apply(&ctx.paths, &repo, &ch)?;
+            return Ok(0);
+        }
+        "update" => return update(&mut args, ctx, out).await,
         "mcp" => {
             let parent = args
                 .opt(&["--parent"])
@@ -586,6 +604,129 @@ pub async fn run(
     let r = command(&cmd, &mut args, ctx, &c, out).await;
     c.close();
     r
+}
+
+/// "pr 12" and "branch x" as the channel keys config.toml keeps.
+fn channel_arg(words: &[String]) -> Option<String> {
+    match words {
+        [] => None,
+        [kind, rest] if kind == "pr" => Some(format!("pr:{rest}")),
+        [kind, rest] if kind == "branch" => Some(format!("branch:{rest}")),
+        _ => Some(words.join(" ")),
+    }
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(9)]
+}
+
+fn build_line(b: &Build) -> String {
+    let dirty = if b.dirty { " (with uncommitted changes)" } else { "" };
+    match &b.channel {
+        Some(ch) => format!("{}{dirty} from {ch}", short(&b.commit)),
+        None => format!("{}{dirty}", short(&b.commit)),
+    }
+}
+
+pub fn update_lines(s: &UpdateStatus) -> Vec<String> {
+    let mut out = vec![format!(
+        "Saturn {} · channel {}",
+        s.current.as_ref().map(build_line).unwrap_or_else(|| "(not an installed build)".into()),
+        s.channel
+    )];
+    if let Some(e) = &s.error {
+        out.push(format!("  {e}"));
+    } else if let Some(l) = &s.latest {
+        if s.available {
+            out.push(format!("  update: {} ({} new commits)", short(&l.commit), s.changes.len()));
+            out.extend(s.changes.iter().take(10).map(|c| format!("    {} {}", short(&c.commit), c.subject)));
+        } else {
+            out.push("  up to date".into());
+        }
+    }
+    if let Some(j) = &s.job {
+        let what = if j.rollback { "rollback".to_string() } else { j.channel.clone().unwrap_or_default() };
+        let state = match j.state {
+            UpdateJobState::Running => "running".to_string(),
+            UpdateJobState::Installed if j.restarted => "installed".to_string(),
+            UpdateJobState::Installed => "installed; restart saturnd to switch".to_string(),
+            UpdateJobState::Failed => format!("failed: {}", j.error.clone().unwrap_or_default()),
+        };
+        out.push(format!("  last update ({what}): {state}"));
+    }
+    if let Some(p) = &s.previous {
+        out.push(format!("  --rollback goes back to {}", build_line(p)));
+    }
+    for a in &s.agents {
+        let have = a.current.as_deref().unwrap_or("?");
+        let line = match (&a.latest, a.available, a.method) {
+            (Some(l), true, InstallMethod::Nix) => format!("{have} → {l} (from Nix; update it in your Nix config)"),
+            (Some(l), true, _) => format!("{have} → {l}: saturn update --agent {}", a.name),
+            _ => have.to_string(),
+        };
+        out.push(format!("{:<10} {line}", a.name));
+    }
+    out
+}
+
+/// Asks saturnd for the status, or starts an update and follows it until saturnd restarts.
+async fn update(args: &mut Args, ctx: &Ctx, out: &mut (dyn Write + Send)) -> anyhow::Result<i32> {
+    let rollback = args.has("--rollback");
+    let agent = args.opt(&["--agent"]);
+    let channel = channel_arg(&args.0);
+    let c = connect(ctx).await?;
+    if let Some(name) = agent {
+        c.call("update.agent", json!({ "name": name })).await?;
+        say!(out, "Updating {name}…");
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            let s: UpdateStatus = c.call_as("update.status", json!({})).await?;
+            let Some(a) = s.agents.iter().find(|a| a.name == name) else { break };
+            if !a.updating {
+                match &a.error {
+                    Some(e) => anyhow::bail!("{e}"),
+                    None => {
+                        say!(out, "{name} is at {}", a.current.as_deref().unwrap_or("?"));
+                    }
+                }
+                break;
+            }
+        }
+        c.close();
+        return Ok(0);
+    }
+    if !rollback && channel.is_none() {
+        let s: UpdateStatus = c.call_as("update.status", json!({ "check": true })).await?;
+        say_all(out, update_lines(&s));
+        c.close();
+        return Ok(0);
+    }
+    let started = if rollback {
+        c.call_as::<UpdateStatus>("update.rollback", json!({})).await
+    } else {
+        c.call_as::<UpdateStatus>("update.run", json!({ "channel": channel })).await
+    };
+    started?;
+    say!(out, "Updating; the log is in {}", saturn_base::update::log_file(&ctx.paths).display());
+    let mut last = String::new();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        let Ok(s) = c.call_as::<UpdateStatus>("update.status", json!({})).await else {
+            say!(out, "saturnd is restarting; `saturn update` shows the result.");
+            break;
+        };
+        if let Some(l) = s.log.last().filter(|l| **l != last) {
+            say!(out, "{l}");
+            last = l.clone();
+        }
+        match s.job.map(|j| j.state) {
+            Some(UpdateJobState::Running) | None => {}
+            Some(UpdateJobState::Failed) => anyhow::bail!("the update failed; see the log above"),
+            Some(UpdateJobState::Installed) => break,
+        }
+    }
+    c.close();
+    Ok(0)
 }
 
 async fn projects(c: &SaturnClient) -> anyhow::Result<Vec<Project>> {
@@ -916,6 +1057,54 @@ mod tests {
             session: Some("s1".into()),
             cwd: "/x/app/src".into(),
         }
+    }
+
+    #[test]
+    fn update_takes_channels_as_words() {
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(channel_arg(&[]), None);
+        assert_eq!(channel_arg(&w("pr 12")).as_deref(), Some("pr:12"));
+        assert_eq!(channel_arg(&w("branch fix/x")).as_deref(), Some("branch:fix/x"));
+        assert_eq!(channel_arg(&w("nightly")).as_deref(), Some("nightly"));
+    }
+
+    #[test]
+    fn update_status_reads_as_lines() {
+        let build = |c: &str, ch: Option<&str>| Build {
+            commit: c.into(),
+            time: Some(1),
+            dirty: false,
+            channel: ch.map(Into::into),
+        };
+        let s = UpdateStatus {
+            channel: "nightly".into(),
+            repo: "r".into(),
+            current: Some(build("aaaaaaaaaaaa", Some("nightly"))),
+            latest: Some(build("bbbbbbbbbbbb", None)),
+            available: true,
+            changes: vec![saturn_base::protocol::Change { commit: "bbbbbbbbbbbb".into(), time: 2, subject: "Add a thing".into() }],
+            previous: Some(build("cccccccccccc", Some("main"))),
+            checked: Some(3),
+            checking: false,
+            error: None,
+            job: None,
+            log: vec![],
+            agents: vec![saturn_base::protocol::AgentUpdate {
+                name: "claude".into(),
+                path: "/b/claude".into(),
+                current: Some("2.1.0".into()),
+                latest: Some("2.2.0".into()),
+                available: true,
+                method: InstallMethod::SelfUpdate,
+                command: Some("/b/claude update".into()),
+                updating: false,
+                error: None,
+            }],
+        };
+        assert_eq!(
+            update_lines(&s).join("\n"),
+            "Saturn aaaaaaaaa from nightly · channel nightly\n  update: bbbbbbbbb (1 new commits)\n    bbbbbbbbb Add a thing\n  --rollback goes back to ccccccccc from main\nclaude     2.1.0 → 2.2.0: saturn update --agent claude"
+        );
     }
 
     async fn saturn(ctx: &Ctx, argv: &[&str]) -> (anyhow::Result<i32>, String) {

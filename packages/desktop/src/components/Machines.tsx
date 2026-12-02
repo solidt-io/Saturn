@@ -1,5 +1,5 @@
 import { For, Show, createSignal } from "solid-js";
-import type { SyncPart } from "@saturn/protocol";
+import type { Hello, SyncPart } from "@saturn/protocol";
 import type { Conn } from "../state.ts";
 import { addBack, attempt, callOn, setSt, st, toast } from "../state.ts";
 import { ICONS, machineIcon, setMachineIcon } from "../machines.ts";
@@ -23,6 +23,12 @@ interface Row {
 
 const STATE: Record<Conn, string> = { open: "Connected", connecting: "Connecting…", closed: "Offline" };
 
+/** The version with the commit of an installed build, so two builds of the same version tell apart. */
+function versionOf(h: Hello | null | undefined): string | null {
+  if (!h) return null;
+  return h.commit ? `${h.version} (${h.commit.slice(0, 7)})` : h.version;
+}
+
 function rows(): Row[] {
   const here: Row = {
     name: st.hello?.machine ?? "saturnd",
@@ -30,7 +36,7 @@ function rows(): Row[] {
     conn: st.conn,
     cpu: st.usage?.machine.cpu ?? null,
     error: null,
-    version: st.hello?.version ?? null,
+    version: versionOf(st.hello),
     here: true,
   };
   return [
@@ -41,7 +47,7 @@ function rows(): Row[] {
       conn: m.conn,
       cpu: m.conn === "open" ? (m.usage?.machine.cpu ?? null) : null,
       error: m.error,
-      version: m.hello?.version ?? null,
+      version: versionOf(m.hello),
       here: false,
     })),
   ];
@@ -94,7 +100,8 @@ async function remove(name: string): Promise<void> {
 
 /** Every machine with its state and icon, and how to add one. */
 export function MachineList(p: { manage?: boolean }) {
-  const other = (v: string | null) => !!v && !!st.hello?.version && v !== st.hello.version;
+  const mine = () => versionOf(st.hello);
+  const other = (v: string | null) => !!v && !!mine() && v !== mine();
   const [editing, setEditing] = createSignal<string | null>(null);
   return (
     <>
@@ -119,7 +126,7 @@ export function MachineList(p: { manage?: boolean }) {
                   </div>
                 </div>
                 <Show when={other(r.version)}>
-                  <span class="chip warn" title={`This machine runs Saturn ${st.hello?.version}. Update both to the same version.`}>
+                  <span class="chip warn" title={`This machine runs Saturn ${mine()}. Update both to the same build under Updates.`}>
                     Other version
                   </span>
                 </Show>

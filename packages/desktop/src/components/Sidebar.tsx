@@ -17,6 +17,7 @@ import {
   setSt,
   st,
   stopSession,
+  updatesAvailable,
 } from "../state.ts";
 import type { View } from "../state.ts";
 import { ago } from "../format.ts";
@@ -152,6 +153,17 @@ function Footer() {
               </span>
             )}
           </For>
+        </button>
+        <button
+          classList={{ "icon-btn": true, "update-btn": true, on: st.updatesOpen }}
+          onClick={() => setSt("updatesOpen", true)}
+          title={updatesAvailable() ? `Updates (${updatesAvailable()} available)` : "Updates"}
+          aria-label="Updates"
+        >
+          <Icon name="update" />
+          <Show when={updatesAvailable() || st.uiStale}>
+            <span class="update-badge" aria-hidden="true" />
+          </Show>
         </button>
         <button
           classList={{ "icon-btn": true, on: st.view === "settings" }}

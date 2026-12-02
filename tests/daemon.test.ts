@@ -65,7 +65,7 @@ beforeAll(async () => {
   mkdirSync(config, { recursive: true });
   writeFileSync(
     join(config, "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
   );
 
   mkdirSync(join(repo, "src"), { recursive: true });
@@ -100,6 +100,27 @@ describe("saturnd", () => {
   it("answers hello", async () => {
     const h = await client.call("hello", {});
     expect(h.machine).toBe("it");
+  });
+
+  it("looks up what an update channel points at, without installing it", async () => {
+    sh(repo, "tag", "-f", "nightly");
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo }).toString().trim();
+    const s = await client.call("update.status", { check: true });
+    expect(s.channel).toBe("nightly");
+    expect(s.latest?.commit).toBe(head);
+    expect(s.error).toBeNull();
+    // A saturnd started from a checkout is no installed build, so it has nothing to update.
+    expect(s.current).toBeNull();
+    expect(s.available).toBe(false);
+    expect(s.agents).toEqual([]);
+
+    const pr = await client.call("update.status", { channel: "pr:7" });
+    expect(pr.channel).toBe("pr:7");
+    expect(pr.latest).toBeNull();
+    expect(pr.error).toContain("refs/pull/7/head");
+    expect(readFileSync(join(config, "config.toml"), "utf8")).toContain('channel = "pr:7"');
+    expect(client.call("update.status", { channel: "--upload-pack=x" })).rejects.toThrow("Not a branch name");
+    expect((await client.call("update.status", { channel: "main" })).latest?.commit).toBe(head);
   });
 
   it("hands out the pairing link the phone scans", async () => {

@@ -1,5 +1,5 @@
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -31,18 +31,25 @@ fn executable(file: &Path) -> bool {
 }
 
 pub fn on_path(bin: &str, path: Option<&str>) -> bool {
+    which(bin, path).is_some()
+}
+
+pub fn which(bin: &str, path: Option<&str>) -> Option<PathBuf> {
     if bin.contains('/') {
         let p = Path::new(bin);
-        return if p.is_absolute() {
-            executable(p)
+        let full = if p.is_absolute() {
+            p.to_path_buf()
         } else {
-            std::env::current_dir().is_ok_and(|d| executable(&d.join(p)))
+            std::env::current_dir().ok()?.join(p)
         };
+        return executable(&full).then_some(full);
     }
     let env = std::env::var("PATH").unwrap_or_default();
     path.unwrap_or(&env)
         .split(':')
-        .any(|d| !d.is_empty() && executable(&Path::new(d).join(bin)))
+        .filter(|d| !d.is_empty())
+        .map(|d| Path::new(d).join(bin))
+        .find(|f| executable(f))
 }
 
 pub fn with_installed(agents: &[AgentDef], path: Option<&str>) -> Vec<AgentDef> {

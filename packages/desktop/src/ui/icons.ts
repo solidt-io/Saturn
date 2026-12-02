@@ -31,6 +31,7 @@ export const ICONS = {
   check: `<path d="m5.5 12.5 4.5 4.5 8.5-10"/>`,
   x: `<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>`,
   send: `<path d="M20.5 3.5 10 14"/><path d="M20.5 3.5 14 20.5l-4-6.5-6.5-4Z"/>`,
+  update: `<path d="M12 4v10.5"/><path d="m7.5 10 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>`,
   refresh: `<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4h-4"/>`,
   archive: `<rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5 9v9.5a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/>`,
   settle: `<path d="M4 13.5v5a1.5 1.5 0 0 0 1.5 1.5h13a1.5 1.5 0 0 0 1.5-1.5v-5"/><path d="M12 4v10M8 10l4 4 4-4"/>`,

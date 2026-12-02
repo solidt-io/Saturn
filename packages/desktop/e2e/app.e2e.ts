@@ -81,7 +81,7 @@ beforeAll(async () => {
   mkdirSync(join(home, "config"), { recursive: true });
   writeFileSync(
     join(home, "config", "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
   );
   mkdirSync(repo);
   writeFileSync(join(repo, "saturn.toml"), `[commands]\nhello = "echo hello-from-$((40+2))"\n`);
@@ -97,7 +97,7 @@ beforeAll(async () => {
   await client.connect();
 
   mkdirSync(join(odinHome, "config"), { recursive: true });
-  writeFileSync(join(odinHome, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "odin"\n`);
+  writeFileSync(join(odinHome, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "odin"\n\n[update]\nrepo = "${repo}"\nagents = false\n`);
   mkdirSync(odinRepo);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: odinRepo, stdio: "ignore" });
   const [o, odinPort] = await spawnDaemon(0, odinEnv);
@@ -612,6 +612,18 @@ describe("Saturn desktop", () => {
     await sheet.getByRole("button", { name: "🦀" }).click();
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.locator(".srow.on .srow-ic", { hasText: "🦀" }).waitFor();
+  });
+
+  it("shows Saturn's updates for every machine from the sidebar", async () => {
+    await page.getByRole("button", { name: "Updates", exact: true }).click();
+    const sheet = page.getByRole("dialog", { name: "Updates" });
+    await sheet.getByRole("region", { name: "odin" }).waitFor();
+    const here = sheet.getByRole("region", { name: "e2e" });
+    await here.getByRole("combobox", { name: "Channel" }).selectOption("main");
+    await here.getByText("runs from a checkout").waitFor();
+    expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain('channel = "main"');
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await sheet.waitFor({ state: "detached" });
   });
 
   it("shows the same repo on two machines as one project", async () => {

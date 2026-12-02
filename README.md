@@ -37,7 +37,36 @@ bun desktop          # builds the UI, saturnd and the host, and starts the app; 
 
 The host serves the UI from `SATURN_UI`, from `share/saturn/ui` next to its binary or from this checkout's `packages/desktop/dist`. It starts the `saturnd` next to its own binary, or `SATURN_DAEMON`. `SATURN_DEV_URL` points it at a Vite dev server.
 
-To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the binaries into `~/.local/share/saturn/app` and the UI into `~/.local/share/saturn/ui`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. An update leaves a running saturnd alone, since restarting it ends the sessions it holds; `systemctl --user restart saturnd` switches when you are ready. On NixOS the script runs itself inside `nix develop` and links the flake's `saturn` package, so the binaries and the WebKitGTK they load survive a garbage collection.
+To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the binaries into `~/.local/share/saturn/app` and the UI into `~/.local/share/saturn/ui`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. Running it again leaves a running saturnd alone; `systemctl --user restart saturnd` switches when you are ready, and brings the running terminals back. On NixOS the script runs itself inside `nix develop` and links the flake's `saturn` package, so the binaries and the WebKitGTK they load survive a garbage collection.
+
+### Updating
+
+Once installed, Saturn updates itself from GitHub, but only when you ask. The **Updates** button next to Settings in the sidebar shows, for this machine and every machine under Settings › Environments, which build runs, what is new on its channel, and the agent CLIs with a newer version. A dot on the button means something can be updated. saturnd looks once an hour.
+
+```sh
+saturn update                  # which build runs, and what is new on its channel
+saturn update nightly          # or stable, main, pr 12, branch my-feature
+saturn update --rollback       # back to the install before the last one
+saturn update --agent claude   # an agent CLI's own update (claude update, codex update, pi update self, …)
+```
+
+An update keeps a checkout in `~/.local/share/saturn/src`, checks out the channel's commit, runs its `scripts/install.sh` and restarts saturnd; terminals and chats come back after the restart. The install before it stays as `app.prev` for `--rollback`. The channel is saved in config.toml:
+
+```toml
+[update]
+channel = "nightly"   # stable (newest v* tag), nightly (main once CI has built it), main, "pr:12" or "branch:name"
+repo = "https://github.com/solidt-io/Saturn.git"
+agents = true         # also look for newer agent CLIs
+```
+
+Agent CLIs installed through Nix are only reported, since your Nix config decides their version.
+
+The Nightly workflow builds main with Nix every night and moves the `nightly` tag there once CI has passed on it; a pull request labelled `preview` is built the same way, for `saturn update pr <n>`. With a Cachix cache (the `CACHIX_NAME` variable and `CACHIX_AUTH_TOKEN` secret on the repo, and the cache as a substituter on each machine), an update downloads the build instead of compiling it:
+
+```nix
+nix.settings.extra-substituters = [ "https://<name>.cachix.org" ];
+nix.settings.extra-trusted-public-keys = [ "<name>.cachix.org-1:…" ];
+```
 
 Only the CLI and daemon:
 
