@@ -1,7 +1,8 @@
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { BOARD_COLUMNS } from "@saturn/protocol";
 import type { BoardStatus, BoardTask, Subtask, TaskPr } from "@saturn/protocol";
-import { attempt, call, currentProject, loadBoard, localProjects, machineOf, openSession, setSt, st, toast } from "../state.ts";
+import { attempt, call, currentProject, loadBoard, localProjects, machineOf, openSession, phase, setSt, st, toast } from "../state.ts";
+import { type Phase, phaseDot, phaseLabel } from "../phase.ts";
 import { ago, shortPath } from "../format.ts";
 import { Markdown } from "./Markdown.tsx";
 import { listedModel } from "./ModelPicker.tsx";
@@ -57,8 +58,11 @@ function PrChip(p: { pr: TaskPr }) {
   );
 }
 
-function working(t: BoardTask): number {
-  return t.subtasks.filter((s) => s.sessionId && st.sessions[s.sessionId]?.status === "running").length;
+function count(t: BoardTask, ...phases: Phase[]): number {
+  return t.subtasks.filter((x) => {
+    const s = x.sessionId ? st.sessions[x.sessionId] : undefined;
+    return s && phases.includes(phase(s));
+  }).length;
 }
 
 function projectName(id: string): string {
@@ -111,10 +115,16 @@ function Card(p: { task: BoardTask; all: boolean; onOpen: () => void }) {
             {done()}/{t().subtasks.length}
           </span>
         </Show>
-        <Show when={working(t())}>
+        <Show when={count(t(), "approval", "question")}>
+          <span class="board-working board-waiting" title="Agents waiting on an approval or an answer">
+            <span class="dot dot-wait" aria-hidden="true" />
+            {count(t(), "approval", "question")} waiting on you
+          </span>
+        </Show>
+        <Show when={count(t(), "working")}>
           <span class="board-working" title="Agents working on it now">
             <span class="dot dot-busy" aria-hidden="true" />
-            {working(t())} working
+            {count(t(), "working")} working
           </span>
         </Show>
         <Show when={review()}>
@@ -202,9 +212,9 @@ function SubtaskRow(p: { task: BoardTask; sub: Subtask; close: () => void }) {
               p.close();
               openSession(session()!.id);
             }}
-            title={`${session()!.agent ?? "agent"} · ${session()!.status}`}
+            title={`${session()!.agent ?? "agent"} · ${phaseLabel(phase(session()!), session()!, st.live[session()!.id])}`}
           >
-            <span class={`dot ${session()!.status === "running" ? "dot-busy" : "dot-ok"}`} aria-hidden="true" />
+            <span class={`dot ${phaseDot(phase(session()!))}`} aria-hidden="true" />
             Open
           </button>
         </Show>

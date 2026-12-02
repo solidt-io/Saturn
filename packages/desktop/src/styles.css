@@ -393,12 +393,35 @@ kbd {
 .dot-busy {
   background: var(--acc);
   box-shadow: 0 0 0 3px var(--acc-soft);
+  animation: dot-pulse 1.4s ease-in-out infinite;
+}
+.dot-wait {
+  background: var(--orange);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange) 22%, transparent);
+}
+.dot-done {
+  background: var(--green);
+  box-shadow: 0 0 0 3px var(--green-bg);
+}
+.dot-idle {
+  background: transparent;
+  border: 1.5px solid var(--sec);
 }
 .dot-off {
   background: var(--ter);
 }
 .dot-bad {
   background: var(--red);
+}
+@keyframes dot-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dot-busy {
+    animation: none;
+  }
 }
 
 /* buttons */
@@ -557,6 +580,10 @@ kbd {
   justify-content: space-between;
   padding: 14px 2px 4px 8px;
 }
+.side-head-actions {
+  display: flex;
+  gap: 2px;
+}
 .side-head h2 {
   font-size: 11px;
   font-weight: 600;
@@ -685,6 +712,34 @@ kbd {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.srow .phase {
+  font-weight: 500;
+}
+.srow.ph-working .phase {
+  color: var(--acc);
+}
+.srow.ph-approval .phase,
+.srow.ph-question .phase {
+  color: var(--orange);
+}
+.srow.ph-done .phase {
+  color: var(--green);
+}
+.srow.ph-failed .phase {
+  color: var(--red);
+}
+.srow.ph-approval .session-title,
+.srow.ph-question .session-title,
+.srow.ph-done .session-title {
+  font-weight: 600;
+}
+.srow.ph-approval:not(.on),
+.srow.ph-question:not(.on) {
+  background: color-mix(in srgb, var(--orange) 9%, transparent);
+}
+.project-head > .dot {
+  margin: 0 4px;
 }
 .srow-settle {
   position: absolute;
@@ -3751,6 +3806,9 @@ button.img-thumb:focus-visible {
   align-items: center;
   gap: 5px;
   color: var(--acc);
+}
+.board-waiting {
+  color: var(--orange);
 }
 .board-review {
   color: var(--acc);

@@ -1,8 +1,10 @@
+import { createEffect, createRoot } from "solid-js";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
 import { setDefaultIcon } from "./machines.ts";
 import { prefs, receivePrefs } from "./prefs.ts";
 import { confirmSheet } from "./ui/Confirm.tsx";
+import { type Live, type Phase, phaseOf } from "./phase.ts";
 import type {
   MachineInfo,
   AgentDef,
@@ -176,6 +178,10 @@ export interface State {
   projects: Project[];
   sessions: Record<string, Session>;
   chats: Record<string, ChatState>;
+  /** Every chat's busy flag and approvals, also for chats that are not loaded. */
+  live: Record<string, Live>;
+  /** The lastActivity each session had when it was last shown, so one that finished since is marked done. */
+  seen: Record<string, number>;
   tabs: string[];
   active: string | null;
   focusProject: string | null;
@@ -227,6 +233,58 @@ function storedFlag(key: string): boolean {
   }
 }
 
+const SEEN_KEY = "saturn.seen";
+const SEEN_MAX = 500;
+
+function storedSeen(): Record<string, number> {
+  try {
+    return JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}") as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
+
+function saveSeen(): void {
+  const keep = Object.entries(st.seen)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, SEEN_MAX);
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(Object.fromEntries(keep)));
+  } catch {}
+}
+
+export function phase(s: Session): Phase {
+  return phaseOf(s, st.live[s.id], st.seen[s.id]);
+}
+
+/** A session seen for the first time counts as looked at, so only what finishes after that is marked done. */
+function trackSeen(): void {
+  createRoot(() =>
+    createEffect(() => {
+      const shown = st.view === "terminal" ? st.active : null;
+      const next: Record<string, number> = {};
+      for (const s of Object.values(st.sessions)) {
+        const was = st.seen[s.id];
+        if (was === undefined || (s.id === shown && was !== s.lastActivity)) next[s.id] = s.lastActivity;
+      }
+      if (!Object.keys(next).length) return;
+      setSt("seen", next);
+      saveSeen();
+    }),
+  );
+}
+
+/** Replaces what one machine's chats reported, as chat.statuses lists them; an older saturnd has no chat.statuses. */
+async function loadLive(machine: string | null): Promise<void> {
+  const list = await callOn(machine, "chat.statuses", {}).catch(() => []);
+  setSt(
+    produce((d) => {
+      for (const id of Object.keys(d.live)) if ((d.owner[id] ?? null) === machine) delete d.live[id];
+      for (const x of list) d.live[x.sessionId] = { busy: x.busy, approvals: x.approvals };
+    }),
+  );
+}
+
 export const [st, setSt] = createStore<State>({
   conn: "connecting",
   error: null,
@@ -234,6 +292,8 @@ export const [st, setSt] = createStore<State>({
   projects: [],
   sessions: {},
   chats: {},
+  live: {},
+  seen: storedSeen(),
   tabs: [],
   active: null,
   focusProject: null,
@@ -423,6 +483,7 @@ async function loadAll(): Promise<void> {
     () => {},
   );
   loadBoard();
+  void loadLive(null);
   const map: Record<string, Session> = {};
   for (const s of Object.values(st.sessions)) if (st.owner[s.id]) map[s.id] = s;
   for (const s of sessions) map[s.id] = s;
@@ -482,6 +543,7 @@ export async function init(): Promise<void> {
     if (s === "open") void loadAll().catch((e: Error) => setSt("error", e.message));
   });
   wire(client, null);
+  trackSeen();
   for (const m of c.machines ?? []) if (m.url !== c.url) connectRemote(m);
   await client.connect().catch((e: Error) => setSt("error", e.message));
   setInterval(() => {
@@ -496,14 +558,24 @@ function wire(c: SaturnClient, machine: string | null): void {
   c.on("pty.exit", ({ id }) => exitListeners.get(id)?.());
   c.on("session.changed", (s) => {
     if (s.archived) {
-      setSt(produce((d) => delete d.sessions[s.id]));
+      setSt(
+        produce((d) => {
+          delete d.sessions[s.id];
+          delete d.live[s.id];
+          delete d.seen[s.id];
+        }),
+      );
+      saveSeen();
       closeTab(s.id);
       return;
     }
     if (machine) setSt("owner", s.id, machine);
     setSt("sessions", s.id, reconcile(s));
   });
-  c.on("chat.reset", (x) => setSt("chats", x.sessionId, reconcile(x)));
+  c.on("chat.reset", (x) => {
+    setSt("chats", x.sessionId, reconcile(x));
+    setSt("live", x.sessionId, { busy: x.busy, approvals: x.approvals });
+  });
   c.on("chat.item", ({ sessionId, item }) => {
     if (!st.chats[sessionId]) return;
     setSt(
@@ -534,6 +606,7 @@ function wire(c: SaturnClient, machine: string | null): void {
   });
   c.on("chat.status", ({ sessionId, busy, approvals }) => {
     if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals });
+    setSt("live", sessionId, { busy, approvals });
   });
   c.on("project.changed", (p) => {
     if (machine && p.id === WIKI) return;
@@ -624,6 +697,7 @@ function dropRemote(name: string): void {
         delete d.owner[id];
         delete d.sessions[id];
         delete d.chats[id];
+        delete d.live[id];
       }
       d.tabs = d.tabs.filter((id) => d.sessions[id]);
       if (d.active && !d.tabs.includes(d.active)) d.active = d.tabs[0] ?? null;
@@ -675,6 +749,7 @@ async function loadRemote(name: string): Promise<void> {
     }),
   );
   for (const s of sessions) setSt("sessions", s.id, reconcile(s));
+  void loadLive(name);
   void remoteUsage(name);
   void loadUpdate(name);
 }
@@ -735,7 +810,10 @@ export function loadChat(id: string): Promise<void> {
   const pending = loadingChats.get(id);
   if (pending) return pending;
   const load = call("chat.get", { id })
-    .then((c) => void setSt("chats", id, reconcile(c)))
+    .then((c) => {
+      setSt("chats", id, reconcile(c));
+      setSt("live", id, { busy: c.busy, approvals: c.approvals });
+    })
     .catch((e: Error) => toast(e.message, "error"))
     .finally(() => loadingChats.delete(id));
   loadingChats.set(id, load);
@@ -819,7 +897,7 @@ export async function restartSession(id: string): Promise<void> {
 
 export async function archiveSession(id: string): Promise<void> {
   const s = st.sessions[id];
-  const working = s && (s.status === "running" || st.chats[id]?.busy);
+  const working = s && ["working", "approval", "question"].includes(phase(s));
   if (working && prefs().confirm_archive) {
     const yes = await confirmSheet({
       title: "Archive a running session?",

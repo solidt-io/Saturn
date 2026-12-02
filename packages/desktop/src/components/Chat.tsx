@@ -231,7 +231,7 @@ function Approval(p: { id: string; a: ChatApproval }) {
 
 type TaskState = "" | "waiting" | "running" | "failed" | "done";
 const taskLabel: Record<TaskState, string> = { waiting: "Waiting for you", running: "Working…", failed: "Failed", done: "Done", "": "" };
-const taskDot: Record<TaskState, string> = { running: "dot-busy", waiting: "dot-busy", failed: "dot-bad", done: "dot-ok", "": "" };
+const taskDot: Record<TaskState, string> = { running: "dot-busy", waiting: "dot-wait", failed: "dot-bad", done: "dot-done", "": "" };
 
 function ensureChat(id: string): void {
   if (connOf(id) === "open" && st.sessions[id] && !st.chats[id]) void loadChat(id);
@@ -685,11 +685,13 @@ export function Chat(p: { id: string; visible: boolean }) {
             value={text()}
             aria-label="Message"
             placeholder={
-              chat()?.busy
-                ? prefs().while_busy === "steer"
-                  ? "The agent is working. Sending stops it and sends this…"
-                  : "The agent is working. Your message waits until it is done…"
-                : `Message ${session()?.agent ?? "the agent"}`
+              chat()?.approvals.length
+                ? "The agent is waiting on your answer above…"
+                : chat()?.busy
+                  ? prefs().while_busy === "steer"
+                    ? "The agent is working. Sending stops it and sends this…"
+                    : "The agent is working. Your message waits until it is done…"
+                  : `Message ${session()?.agent ?? "the agent"}`
             }
             onInput={(e) => {
               setText(e.currentTarget.value);
