@@ -707,7 +707,7 @@ async fn update(args: &mut Args, ctx: &Ctx, out: &mut (dyn Write + Send)) -> any
         c.call_as::<UpdateStatus>("update.run", json!({ "channel": channel })).await
     };
     started?;
-    say!(out, "Updating; the log is in {}", saturn_base::update::log_file(&ctx.paths).display());
+    say!(out, "{}", if rollback { "Going back to the previous build…" } else { "Updating…" });
     let mut last = String::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
