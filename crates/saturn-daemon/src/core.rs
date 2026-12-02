@@ -194,6 +194,7 @@ impl Core {
                 if c.is_closed() {
                     return;
                 }
+                tokio::task::block_in_place(|| c.clean_worktrees_when_due());
                 c.schedule();
             }
         });

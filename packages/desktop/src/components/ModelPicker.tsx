@@ -31,6 +31,12 @@ export function effortOptions(driver: ChatDriver | null | undefined, model: stri
   return none;
 }
 
+/** A short alias saved before the lists held full ids ("opus") becomes the listed id it stands for ("claude-opus-5-5"). */
+export function listedModel(models: string[], model: string): string {
+  if (!/^(opus|sonnet|fable|haiku)$/.test(model)) return model;
+  return models.find((m) => m.startsWith(`claude-${model}-`)) ?? model;
+}
+
 function modelName(model: string): string {
   const claude = model.match(/^claude-([a-z]+)-([0-9]{1,2}(?:-[0-9]{1,2})*)(?:-[0-9]{8})?(\[1m\])?$/i);
   if (claude) return `${capitalize(claude[1])} ${claude[2].replaceAll("-", ".")}${claude[3] ? " (1M)" : ""}`;

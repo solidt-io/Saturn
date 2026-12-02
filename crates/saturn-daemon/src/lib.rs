@@ -12,3 +12,4 @@ pub mod server;
 pub mod shell_env;
 pub mod util;
 pub mod webpush;
+pub mod worktrees;

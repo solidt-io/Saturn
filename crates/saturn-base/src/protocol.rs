@@ -811,6 +811,30 @@ pub struct Guide {
     pub skills: Vec<Skill>,
 }
 
+/// A worktree saturnd made, with what decides whether the cleanup may remove it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeInfo {
+    pub project_id: String,
+    pub repo: String,
+    pub path: String,
+    pub branch: Option<String>,
+    /// Sessions in it that are not archived; the cleanup leaves it while there are any.
+    pub sessions: u32,
+    pub dirty: bool,
+    /// Every commit on the branch is already on the default branch.
+    pub merged: bool,
+    pub last_activity: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Worktrees {
+    pub cleanup: bool,
+    pub idle_days: u32,
+    pub list: Vec<WorktreeInfo>,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiStatus {

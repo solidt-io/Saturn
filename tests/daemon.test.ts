@@ -74,6 +74,7 @@ beforeAll(async () => {
     join(repo, "saturn.toml"),
     `setup = ["touch .setup-ran"]\n\n[commands]\nhello = "echo hello"\n\n[tests.unit]\nrun = "echo 'src/a.js:1: boom'; echo 'Tests:       1 failed, 2 passed, 3 total'; exit 1"\n`,
   );
+  writeFileSync(join(repo, ".gitignore"), ".setup-ran\n");
   sh(repo, "init", "-q", "-b", "main");
   sh(repo, "add", "-A");
   sh(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init");
@@ -534,6 +535,44 @@ describe("saturnd", () => {
     expect(existsSync(join(s.cwd, ".setup-ran"))).toBe(true);
     const again = await client.call("sessions.create", { projectId: project.id, kind: "shell", branch: "feat/x" });
     expect(again.cwd).toBe(s.cwd);
+  });
+
+  it("gives each session a worktree of its own, removes it once archived and brings it back", async () => {
+    const start = () => client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "Fix the login test", worktree: true });
+    const a = await start();
+    const b = await start();
+    expect([a.branch, b.branch]).toEqual(["saturn/fix-the-login-test", "saturn/fix-the-login-test-2"]);
+    expect(a.cwd).not.toBe(b.cwd);
+    expect(a.cwd.startsWith(join(root, "home", "data", "worktrees"))).toBe(true);
+    for (let i = 0; i < 40 && !existsSync(join(a.cwd, ".setup-ran")); i++) await new Promise((r) => setTimeout(r, 100));
+    writeFileSync(join(b.cwd, "wip.txt"), "not committed");
+
+    const listed = await client.call("worktrees.list", {});
+    expect(listed).toMatchObject({ cleanup: true, idleDays: 7 });
+    expect(listed.list.find((w) => w.path === a.cwd)).toMatchObject({ branch: a.branch, sessions: 1, merged: true, dirty: false });
+    expect(listed.list.find((w) => w.path === b.cwd)).toMatchObject({ dirty: true });
+
+    await client.call("sessions.archive", { id: a.id, archived: true });
+    await client.call("sessions.archive", { id: b.id, archived: true });
+    for (let i = 0; i < 40 && existsSync(a.cwd); i++) await new Promise((r) => setTimeout(r, 100));
+    expect(existsSync(a.cwd)).toBe(false);
+    expect(existsSync(join(b.cwd, "wip.txt"))).toBe(true);
+
+    await client.call("sessions.restart", { id: a.id });
+    expect(readFileSync(join(a.cwd, ".git"), "utf8")).toContain("gitdir:");
+    expect(execFileSync("git", ["branch", "--show-current"], { cwd: a.cwd, encoding: "utf8" }).trim()).toBe(a.branch!);
+    await client.call("sessions.archive", { id: a.id, archived: true });
+
+    rmSync(join(b.cwd, "wip.txt"));
+    const { removed } = await client.call("worktrees.clean", {});
+    expect(removed).toContain(b.cwd);
+  });
+
+  it("turns the worktree cleanup off in config.toml", async () => {
+    const off = await client.call("worktrees.set", { cleanup: false, idleDays: 0 });
+    expect(off).toMatchObject({ cleanup: false, idleDays: 0 });
+    expect(readFileSync(join(config, "config.toml"), "utf8")).toContain("[worktrees]");
+    await client.call("worktrees.set", { cleanup: true, idleDays: 7 });
   });
 
   it("renames, archives and lists sessions", async () => {

@@ -665,6 +665,24 @@ describe("Saturn desktop", () => {
     await page.keyboard.press("Escape");
     await client.call("projects.remove", { id: again.id });
 
+    await page
+      .getByRole("button", { name: /^New session/ })
+      .first()
+      .click();
+    const composer = page.getByRole("region", { name: "New session" });
+    await composer.getByRole("combobox", { name: "Project" }).selectOption({ label: "twin" });
+    const env = composer.getByRole("button", { name: "Environment" });
+    expect(await composer.getByRole("button", { name: "Workspace" }).innerText()).toContain("New worktree");
+    const machines = composer.getByRole("menu", { name: "Environment" }).getByRole("menuitemradio");
+    for (const [i, name] of ["odin", "e2e"].entries()) {
+      await env.click();
+      expect(await machines.allInnerTexts()).toEqual([expect.stringContaining("e2e"), expect.stringContaining("odin")]);
+      await machines.nth(1 - i).click();
+      expect(await env.innerText()).toContain(name);
+    }
+    await composer.getByRole("button", { name: "Close" }).click();
+    await client.call("projects.remove", { id: again.id });
+
     for (const [c, s, p] of [
       [client, local, mine],
       [odinClient, remote, theirs],
