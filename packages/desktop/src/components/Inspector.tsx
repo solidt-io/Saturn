@@ -113,9 +113,9 @@ function Services(p: { session: Session }) {
     <Show when={sv()?.compose}>
       <Group
         id="services"
-        label="Services"
+        label="Docker Compose"
         aside={
-          <button class="linkish small" onClick={() => open(null)} title={title("Open Services", "view.services")}>
+          <button class="linkish small" onClick={() => open(null)} title={title("Open Docker Compose", "view.services")}>
             Open
           </button>
         }

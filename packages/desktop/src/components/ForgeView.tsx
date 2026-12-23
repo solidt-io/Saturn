@@ -167,10 +167,10 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
           <button
             class="btn primary"
             disabled={!local()}
-            title={local() ? "New session on a branch for this issue" : needsClone}
+            title={local() ? "New thread on a branch for this issue" : needsClone}
             onClick={() => startFromIssue(p.repo, it())}
           >
-            Start session
+            Start thread
           </button>
         </Show>
         <Show when={it().kind !== "issue"}>
@@ -263,7 +263,7 @@ export function ForgeView() {
   return (
     <div class="page forge">
       <div class="page-head">
-        <h1>Forge</h1>
+        <h1>Code review</h1>
         <div class="accounts">
           <For each={st.forge?.accounts ?? []}>
             {(a) => (

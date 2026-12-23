@@ -541,6 +541,9 @@ impl ClaudeDriver {
         if let Some(m) = o.model.as_deref().filter(|m| !m.is_empty()) {
             args.extend(["--model".into(), m.to_string()]);
         }
+        if o.suggestions {
+            args.extend(["--prompt-suggestions".into(), "true".into()]);
+        }
         args.extend(claude_access_args(o.access));
         args.extend(crate::driver::effort_args(
             Some(ChatDriver::Claude),
@@ -612,8 +615,12 @@ impl Shared {
             return;
         };
         match m.str("type") {
+            "rate_limit_event" => log.plan_limits("claude", m.val("rate_limit_info").clone()),
             "stream_event" => st.reader.stream(&mut *log, m),
             "user" | "assistant" => st.reader.message(&mut *log, m),
+            "prompt_suggestion" if !self.stopping.load(Ordering::SeqCst) => {
+                log.suggest(m.str("suggestion"))
+            }
             "result" => {
                 let sub = m.val("subtype");
                 let asked = self.interrupted.swap(false, Ordering::SeqCst);

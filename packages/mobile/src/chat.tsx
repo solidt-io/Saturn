@@ -15,9 +15,9 @@ export function UserBubble({ item }: { item: User }) {
   const n = item.images?.length ?? 0;
   return (
     <View style={[s.user, { backgroundColor: c.userBubble }]}>
-      {n > 0 && <Text style={{ color: c.onAcc, opacity: 0.8, fontSize: 13 }}>{n === 1 ? "1 image" : `${n} images`}</Text>}
+      {n > 0 && <Text style={{ color: c.text, opacity: 0.8, fontSize: 13 }}>{n === 1 ? "1 image" : `${n} images`}</Text>}
       {!!item.text && (
-        <Text selectable style={{ color: c.onAcc, fontSize: 16, lineHeight: 22 }}>
+        <Text selectable style={{ color: c.text, fontSize: 16, lineHeight: 23 }}>
           {item.text}
         </Text>
       )}
@@ -292,7 +292,7 @@ export function TaskRow({ machine, id }: { machine: string; id: string }) {
 }
 
 const s = StyleSheet.create({
-  user: { alignSelf: "flex-end", maxWidth: "85%", borderRadius: 18, paddingHorizontal: 14, paddingVertical: 9, marginHorizontal: 12, gap: 4 },
+  user: { alignSelf: "flex-end", maxWidth: "88%", borderRadius: 18, borderBottomRightRadius: 5, paddingHorizontal: 14, paddingVertical: 9, marginHorizontal: 12, gap: 4 },
   assistant: { paddingHorizontal: 16 },
   fold: { paddingHorizontal: 16, gap: 6 },
   pre: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, flexGrow: 0 },

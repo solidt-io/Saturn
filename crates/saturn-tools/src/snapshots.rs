@@ -98,8 +98,71 @@ pub fn write(
     describe(&path, k)
 }
 
+/// Only publish a recording after the last contiguous chunk. A retry from
+/// offset zero replaces an interrupted upload without touching the old file.
+pub fn stage(
+    state: &Path,
+    sid: &str,
+    name: &str,
+    bytes: &[u8],
+    offset: u64,
+    eof: bool,
+) -> anyhow::Result<Snapshot> {
+    let (path, k) = file(state, sid, name)?;
+    ensure!(
+        !bytes.is_empty() && offset <= MAX_FILE && bytes.len() as u64 <= MAX_FILE - offset,
+        "Invalid or oversized snapshot chunk"
+    );
+    let folder = path.parent().unwrap();
+    std::fs::create_dir_all(folder)?;
+    let temp = folder.join(format!(".{name}.partial"));
+    if offset == 0 {
+        remove_stale(folder);
+        if let Err(e) = std::fs::remove_file(&temp) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(e.into());
+            }
+        }
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .create_new(offset == 0)
+        .append(true)
+        .open(&temp)?;
+    ensure!(f.metadata()?.len() == offset, "Unexpected snapshot offset");
+    f.write_all(bytes)?;
+    if eof {
+        std::fs::rename(&temp, &path)?;
+        describe(&path, k)
+    } else {
+        describe(&temp, k)
+    }
+}
+
+fn remove_stale(folder: &Path) {
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name
+            .strip_prefix('.')
+            .and_then(|s| s.strip_suffix(".partial"))
+            .and_then(kind)
+            .is_some()
+            && entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.elapsed().ok())
+                .is_some_and(|age| age.as_secs() >= 900)
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn list(state: &Path, sid: &str) -> anyhow::Result<Vec<Snapshot>> {
-    let Ok(rd) = std::fs::read_dir(dir(state, sid)?) else {
+    let folder = dir(state, sid)?;
+    remove_stale(&folder);
+    let Ok(rd) = std::fs::read_dir(folder) else {
         return Ok(Vec::new());
     };
     let mut out: Vec<Snapshot> = rd
@@ -216,6 +279,19 @@ mod tests {
                 .ends_with("files/b_c_.md")
         );
         assert!(attach(t.path(), "..", "x", b"x").is_err());
+    }
+
+    #[test]
+    fn interrupted_video_is_invisible_and_retries_replace_partial_bytes() {
+        let t = tempfile::tempdir().unwrap();
+        let send = |bytes: &[u8], pos, done| stage(t.path(), "s1", "rec.mp4", bytes, pos, done);
+        send(b"old", 0, false).unwrap();
+        assert!(list(t.path(), "s1").unwrap().is_empty());
+        assert!(send(b"x", 2, true).is_err());
+        send(b"ab", 0, false).unwrap();
+        let file = send(b"cd", 2, true).unwrap();
+        assert_eq!(std::fs::read(file.path).unwrap(), b"abcd");
+        assert_eq!(list(t.path(), "s1").unwrap().len(), 1);
     }
 
     #[test]

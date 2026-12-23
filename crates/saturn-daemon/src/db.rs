@@ -54,6 +54,33 @@ create table if not exists test_runs (
   output text not null default ''
 );
 create index if not exists test_runs_session on test_runs(session_id, started_at);
+create table if not exists worker_queue (
+  job text primary key,
+  parent text not null,
+  created integer not null,
+  revision text not null,
+  prompt text not null,
+  machine text,
+  state text not null,
+  session text,
+  scope text not null,
+  base_commit text
+);
+create index if not exists worker_parent on worker_queue(parent,created);
+create table if not exists design_proposals (
+  id integer primary key autoincrement,
+  project text not null,
+  session text not null,
+  version integer not null,
+  document text not null
+);
+create index if not exists proposals_by_project on design_proposals(project,id);
+create table if not exists design_history (
+  project text not null,
+  revision integer not null,
+  document text not null,
+  primary key(project, revision)
+);
 create table if not exists kv (key text primary key, value text not null);
 create table if not exists spend (
   at integer not null,
@@ -198,6 +225,12 @@ impl Store {
                 db.execute_batch(&format!("alter table sessions add column {col} {ty}"))?;
             }
         }
+        if db
+            .prepare("select base_commit from worker_queue limit 0")
+            .is_err()
+        {
+            db.execute_batch("alter table worker_queue add column base_commit text")?;
+        }
         let project_cols: Vec<String> = db
             .prepare("pragma table_info(projects)")?
             .query_map([], |r| r.get::<_, String>("name"))?
@@ -211,7 +244,7 @@ impl Store {
         Ok(Self { db: Mutex::new(db) })
     }
 
-    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+    pub(crate) fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -343,16 +376,27 @@ impl Store {
         );
     }
 
-    pub fn search(&self, query: &str, project_id: Option<&str>, limit: i64) -> Vec<SessionHit> {
+    pub fn search(
+        &self,
+        query: &str,
+        project_id: Option<&str>,
+        limit: i64,
+        settled_only: bool,
+    ) -> Vec<SessionHit> {
         let db = self.conn();
         let filter = if project_id.is_some() {
             "and s.project_id = ?"
         } else {
             ""
         };
+        let settled = if settled_only {
+            "and s.settled_at is not null"
+        } else {
+            ""
+        };
         let Some(q) = fts_query(query) else {
             let sql = format!(
-                "select s.* from sessions s where 1 = 1 {filter} order by s.last_activity desc limit ?"
+                "select s.* from sessions s where 1 = 1 {filter} {settled} order by s.last_activity desc limit ?"
             );
             let Ok(mut st) = db.prepare(&sql) else {
                 return vec![];
@@ -377,7 +421,7 @@ impl Store {
         let sql = format!(
             "select s.*, snippet(session_fts, -1, '{MARK_OPEN}', '{MARK_CLOSE}', '…', 12) as snip
              from session_fts f join sessions s on s.id = f.id
-             where session_fts match ? {filter}
+             where session_fts match ? {filter} {settled}
              order by bm25(session_fts, 0, 10, 4, 1), s.last_activity desc limit ?"
         );
         let Ok(mut st) = db.prepare(&sql) else {
@@ -448,6 +492,72 @@ impl Store {
         let _ = self.conn().execute("delete from kv where key = ?", [key]);
     }
 
+    pub fn design_history(&self, project: &str) -> anyhow::Result<Vec<u64>> {
+        let db = self.conn();
+        let mut stmt = db.prepare(
+            "select revision from design_history where project=? order by revision desc",
+        )?;
+        Ok(stmt
+            .query_map([project], |r| r.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
+    pub fn design_revision(&self, project: &str, revision: u64) -> anyhow::Result<String> {
+        self.conn()
+            .query_row(
+                "select document from design_history where project=? and revision=?",
+                params![project, revision],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| anyhow::anyhow!("Design revision unavailable"))
+    }
+
+    pub fn save_design(
+        &self,
+        project: &str,
+        revision: u64,
+        before: Option<&str>,
+        value: &str,
+        proposal: Option<u64>,
+    ) -> anyhow::Result<()> {
+        let key = format!("design:{project}");
+        let mut conn = self.conn();
+        let db = conn.transaction()?;
+        let changed = match before {
+            Some(old) => db.execute(
+                "update kv set value=?3 where key=?1 and value=?2",
+                params![key, old, value],
+            )?,
+            None => db.execute(
+                "insert or ignore into kv(key,value) values(?1,?2)",
+                params![key, value],
+            )?,
+        };
+        anyhow::ensure!(
+            changed == 1,
+            "Design changed. Read the latest version before saving."
+        );
+        if let Some(proposal) = proposal {
+            db.execute(
+                "delete from design_proposals where project=? and id=?",
+                params![project, proposal],
+            )?;
+        }
+        if let Some(old) = before {
+            db.execute(
+                "insert into design_history(project,revision,document) values(?,?,?)",
+                params![project, revision, old],
+            )?;
+            db.execute(
+                "delete from design_history where project=? and revision<=?",
+                params![project, revision.saturating_sub(50)],
+            )?;
+        }
+        db.commit()?;
+        Ok(())
+    }
+
     pub fn set(&self, key: &str, value: &str) {
         let _ = self.conn().execute("insert into kv (key, value) values (?, ?) on conflict(key) do update set value = excluded.value", [key, value]);
     }
@@ -460,16 +570,18 @@ impl Store {
     }
 
     /// Token use since `since`, summed per agent, model and hour. Cost stays None when no turn in the hour was priced.
-    pub fn spend(&self, since: i64) -> Vec<Spend> {
+    pub fn spend(&self, since: i64, by_session: bool) -> Vec<Spend> {
         let db = self.conn();
         let Ok(mut st) = db.prepare_cached(
-            "select agent, model, (at / 3600000) * 3600000 as hour, count(*), sum(input), sum(output), sum(cache_read), sum(cache_write), sum(cost)
-             from spend where at >= ? group by agent, model, hour order by hour",
+            "select agent, model, (at / 3600000) * 3600000 as hour, count(*), sum(input), sum(output), sum(cache_read), sum(cache_write), sum(cost), count(*) - count(cost), case when ?2 then session_id end as sid
+             from spend where at >= ?1 group by agent, model, hour, sid order by hour",
         ) else {
             return vec![];
         };
-        st.query_map([since], |r| {
+        st.query_map(params![since, by_session], |r| {
             Ok(Spend {
+                session_id: r.get(10)?,
+                unpriced: r.get(9)?,
                 agent: r.get(0)?,
                 model: r.get(1)?,
                 hour: r.get(2)?,
@@ -528,6 +640,33 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn design_history_is_atomic_bounded_and_project_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Store::open(&dir.path().join("s.db")).unwrap();
+        db.save_design("a", 0, None, "1", None).unwrap();
+        db.save_design("b", 0, None, "other", None).unwrap();
+        for n in 1..=51 {
+            db.save_design("a", n, Some(&n.to_string()), &(n + 1).to_string(), None)
+                .unwrap();
+        }
+        assert!(db.save_design("a", 51, Some("51"), "stale", None).is_err());
+        assert_eq!(
+            db.design_history("a").unwrap(),
+            (2..=51).rev().collect::<Vec<_>>()
+        );
+        assert!(db.design_revision("a", 1).is_err());
+        assert_eq!(db.design_revision("a", 2).unwrap(), "2");
+        assert!(db.design_revision("b", 2).is_err());
+        assert!(db.design_history("b").unwrap().is_empty());
+        // A failed archive insert must roll back the change to the live design.
+        assert!(
+            db.save_design("a", 51, Some("52"), "conflict", None)
+                .is_err()
+        );
+        assert_eq!(db.get("design:a").as_deref(), Some("52"));
+    }
 
     fn session(id: &str, title: &str, prompt: Option<&str>, project: &str, last: i64) -> Session {
         Session {
@@ -588,13 +727,13 @@ mod tests {
             db.index(s, None);
         }
         let ids = |q: &str, p: Option<&str>| {
-            db.search(q, p, 10)
+            db.search(q, p, 10, false)
                 .into_iter()
                 .map(|h| h.session.id)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids("rate lim", None), ["s1"]);
-        let snip = db.search("token bucket", None, 10)[0]
+        let snip = db.search("token bucket", None, 10, false)[0]
             .snippet
             .clone()
             .unwrap();
@@ -618,6 +757,13 @@ mod tests {
         assert_eq!(ids("renamed", None), ["s2"]);
         assert_eq!(ids("redis", None), ["s2"]);
         assert_eq!(ids("", None), ["s1", "s2"]);
+        db.save_session(&Session {
+            settled_at: Some(11),
+            ..b
+        });
+        assert_eq!(db.search("", None, 1, true)[0].session.id, "s2");
+        assert_eq!(db.search("redis", Some("p2"), 1, true)[0].session.id, "s2");
+        assert!(db.search("rate", None, 1, true).is_empty());
     }
 
     #[test]
@@ -635,7 +781,7 @@ mod tests {
         db.add_spend(5 * hour + 2, "s1", "claude", "opus", &u(50, Some(0.25)));
         db.add_spend(5 * hour + 3, "s2", "codex", "gpt", &u(7, None));
         db.add_spend(6 * hour, "s1", "claude", "opus", &u(1, Some(0.01)));
-        let s = db.spend(5 * hour);
+        let s = db.spend(5 * hour, false);
         assert_eq!(s.len(), 3);
         let c = s
             .iter()
@@ -647,7 +793,12 @@ mod tests {
         );
         let x = s.iter().find(|x| x.agent == "codex").unwrap();
         assert_eq!(x.cost, None);
-        assert_eq!(db.spend(6 * hour).len(), 1);
+        assert!(x.session_id.is_none());
+        assert_eq!(
+            db.spend(6 * hour, true)[0].session_id.as_deref(),
+            Some("s1")
+        );
+        assert_eq!(db.spend(6 * hour, false).len(), 1);
 
         let at = 100 * 86_400_000;
         let sample = |at, cpu, gpu| Sample {

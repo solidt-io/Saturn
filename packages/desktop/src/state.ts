@@ -1,3 +1,4 @@
+import { layout, compatible, ownerOf, reveal } from "./workspaceStore.ts";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
 import { setDefaultIcon } from "./machines.ts";
@@ -55,7 +56,7 @@ export interface CaptureFile {
   kind: "image" | "video";
 }
 
-export type DrawTool = "pen" | "arrow" | "box";
+export type DrawTool = "pen" | "arrow" | "box" | "highlight";
 
 export interface DrawSettings {
   draw: boolean;
@@ -67,18 +68,19 @@ export interface DrawSettings {
 /** Snapshots, where the desktop can take them (Hyprland with grim and wf-recorder). */
 export interface CaptureHost {
   check(): Promise<CaptureCheck>;
+  globalControls(enabled: boolean): Promise<string | null>;
   windows(): Promise<CaptureWindow[]>;
   /** Lays the drawing overlay over a window, or closes it with null. */
   overlay(target: string | null): Promise<void>;
   draw(d: DrawSettings): Promise<void>;
   command(cmd: "clear" | "undo"): Promise<void>;
   shoot(target: string): Promise<CaptureFile>;
-  record(target: string, fps: number): Promise<void>;
+  record(target: string, fps: number, microphone: boolean): Promise<void>;
   stop(): Promise<CaptureFile>;
   read(file: string, offset: number, length: number): Promise<{ data: string; eof: boolean }>;
   discard(file: string): Promise<void>;
   /** "escape" when you press Esc while drawing, "gone" when the window closed, "closed" when the overlay did. */
-  on(f: (e: { event: string }) => void): () => void;
+  on(f: (e: { event: string; description?: string }) => void): () => void;
 }
 
 export interface BrowserState {
@@ -96,7 +98,7 @@ export interface BrowserPick {
   title: string;
   selector: string;
   tag: string;
-  text: string;
+  css?: Record<string, string>;
   html: string;
   rect: number[];
   size: number[];
@@ -104,8 +106,8 @@ export interface BrowserPick {
 
 export type BrowserEvent =
   | ({ event: "state" } & BrowserState)
-  | { event: "pick"; pick: BrowserPick; file?: CaptureFile; error?: string }
-  | { event: "pickEnd" }
+  | { event: "pick"; id: number; picks: BrowserPick[]; file?: CaptureFile; error?: string }
+  | { event: "pickEnd"; id: number; moved?: boolean }
   | { event: "key"; key: "url" | "toggle" }
   | { event: "download"; name: string | null }
   | { event: "downloaded"; path: string | null; ok: boolean };
@@ -114,11 +116,12 @@ export type BrowserEvent =
 export type Bounds = [number, number, number, number];
 
 export type BrowserOp =
-  | { op: "show"; bounds: Bounds; url?: string }
-  | { op: "bounds"; bounds: Bounds }
+  | { op: "show"; bounds: Bounds; viewport: [number, number]; url?: string }
+  | { op: "bounds"; bounds: Bounds; viewport: [number, number] }
   | { op: "navigate"; url: string }
   | { op: "zoom"; level: number }
-  | { op: "pick"; on: boolean }
+  | { op: "pick"; on: boolean; id: number; batch: boolean }
+  | { op: "review"; id: number }
   | { op: "hide" | "close" | "back" | "forward" | "reload" | "stop" | "focus" | "inspect" | "clear" };
 
 /** Saturn's browser: a native page the desktop lays over a spot the UI keeps free. Picked elements come as a picture
@@ -129,6 +132,7 @@ export interface BrowserHost {
 }
 
 export interface Host {
+  voice?: { start(): Promise<number>; stop(id: number, discard: boolean): Promise<string> };
   browser?: BrowserHost;
   capture?: CaptureHost;
   connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
@@ -145,9 +149,11 @@ declare global {
   }
 }
 
-export type View = "terminal" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
+export type View = "terminal" | "project" | "bots" | "settled" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
 
 export interface ComposerSeed {
+  useProjectPlacement?: boolean;
+  workspaceId?: string;
   projectId: string;
   branch: string | null;
   agent: string | null;
@@ -333,6 +339,10 @@ function route(params: unknown): string | null {
 }
 
 /** Follows an event from this machine's saturnd. */
+export function listenOn<E extends EventName>(machine: string | null, event: E, fn: (data: Events[E]) => void): () => void {
+  return (machine ? remotes.get(machine) : client)?.on(event, fn) ?? (() => {});
+}
+
 export function listen<E extends EventName>(event: E, fn: (data: Events[E]) => void): () => void {
   return client ? client.on(event, fn) : () => {};
 }
@@ -399,13 +409,10 @@ function restoreTabs(): void {
 }
 
 async function loadAll(): Promise<void> {
-  const [hello, projects, sessions, agents, wiki] = await Promise.all([
-    call("hello", {}),
-    call("projects.list", {}),
-    call("sessions.list", {}),
-    call("agents.list", {}),
-    call("wiki.status", {}),
-  ]);
+  // Agent discovery can take seconds. Take the live snapshot afterwards so
+  // projects added during discovery do not disappear when it completes.
+  const [hello, agents, wiki] = await Promise.all([call("hello", {}), call("agents.list", {}), call("wiki.status", {})]);
+  const [projects, sessions] = await Promise.all([call("projects.list", {}), call("sessions.list", {})]);
   void call("forge.get", {}).then(
     (f) => setSt("forge", reconcile(f)),
     () => {},
@@ -444,7 +451,7 @@ async function loadAll(): Promise<void> {
   setSt("tabs", (t) => t.filter((id) => st.sessions[id] || st.owner[id]));
   if (st.active && !st.sessions[st.active]) setSt("active", st.tabs[0] ?? null);
   if (!st.tabs.length) {
-    const latest = sessions.filter((s) => s.status !== "exited").sort((a, b) => b.lastActivity - a.lastActivity)[0];
+    const latest = sessions.filter((s) => s.status !== "exited" && !ownerOf(s.id)).sort((a, b) => b.lastActivity - a.lastActivity)[0];
     if (latest) openSession(latest.id);
   }
   void refreshUsage(false);
@@ -533,8 +540,11 @@ function wire(c: SaturnClient, machine: string | null): void {
       }),
     );
   });
+  c.on("chat.suggestion", ({ sessionId, enabled, text }) => {
+    if (st.chats[sessionId]) setSt("chats", sessionId, { suggestions: enabled, suggestion: text });
+  });
   c.on("chat.status", ({ sessionId, busy, approvals }) => {
-    if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals });
+    if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals, ...(busy ? { suggestion: null } : {}) });
   });
   c.on("project.changed", (p) => {
     if (machine && p.id === WIKI) return;
@@ -653,12 +663,11 @@ function connectRemote(m: RemoteInfo): void {
 }
 
 async function loadRemote(name: string): Promise<void> {
-  const [hello, projects, sessions, agents] = await Promise.all([
-    callOn(name, "hello", {}),
-    callOn(name, "projects.list", {}),
-    callOn(name, "sessions.list", {}),
-    callOn(name, "agents.list", {}),
-  ]);
+  const connection = remotes.get(name);
+  const [hello, agents] = await Promise.all([callOn(name, "hello", {}), callOn(name, "agents.list", {})]);
+  if (remotes.get(name) !== connection) return;
+  const [projects, sessions] = await Promise.all([callOn(name, "projects.list", {}), callOn(name, "sessions.list", {})]);
+  if (remotes.get(name) !== connection) return;
   const ps = projects.filter((p) => p.id !== WIKI);
   const keep = new Set([...ps.map((p) => p.id), ...sessions.map((s) => s.id)]);
   setSt(
@@ -776,16 +785,29 @@ export async function loadServices(sessionId: string): Promise<ServicesState | n
 }
 
 export function activeSession(): Session | null {
-  return st.active ? (st.sessions[st.active] ?? null) : null;
+  const id = focusedId();
+  return id ? st.sessions[id] ?? null : null;
+}
+
+/** The outer session owns the layout. Tools act on its focused chat or terminal. */
+export function focusedId(): string | null {
+  const root = st.active;
+  const key = layout(root).active;
+  return root && compatible(root, key) ? key : root;
 }
 
 export function currentProject(): Project | null {
   const s = activeSession();
-  const id = s?.projectId ?? st.focusProject ?? st.projects.find((p) => p.id !== "wiki")?.id ?? st.projects[0]?.id;
+  const id = (st.view === "project" ? st.focusProject : s?.projectId) ?? st.focusProject ?? st.projects.find((p) => p.id !== "wiki")?.id ?? st.projects[0]?.id;
   return st.projects.find((p) => p.id === id) ?? null;
 }
 
 export function openSession(id: string): void {
+  const owner = ownerOf(id);
+  if (owner) {
+    reveal(owner, id);
+    id = owner;
+  }
   setSt(
     produce((d) => {
       if (!d.tabs.includes(id)) d.tabs.push(id);
@@ -808,7 +830,6 @@ export function closeTab(id: string): void {
       if (d.active === id) d.active = d.tabs[Math.min(i, d.tabs.length - 1)] ?? null;
     }),
   );
-  void call("pty.detach", { id }).catch(() => {});
   saveTabs();
 }
 
@@ -826,7 +847,7 @@ export async function archiveSession(id: string): Promise<void> {
   if (working && prefs().confirm_archive) {
     const yes = await confirmSheet({
       title: "Archive a running session?",
-      body: `${s.title} is still running. Archiving stops it; you can find it under Sessions afterwards.`,
+      body: `${s.title} is still running. Archiving stops it. Find it in thread history afterwards.`,
       ok: "Archive",
       danger: true,
     });
@@ -834,10 +855,11 @@ export async function archiveSession(id: string): Promise<void> {
   }
   if (!(await attempt(call("sessions.archive", { id, archived: true })))) return;
   closeTab(id);
-  toast("Archived. Find it under Sessions.");
+  toast("Archived. Find it in thread history.");
 }
 
 export function renameSession(id: string): void {
+  if (!ownerOf(id) && layout(id).active !== "main") reveal(id, "main");
   openSession(id);
   setSt("renaming", id);
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AppState, Linking, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
-import { distributor, distributors, pickDistributor, pushSupported, sendTest, setPush, usePush } from "../src/push.ts";
+import { applePush, distributor, distributors, pickDistributor, pushSupported, sendTest, setPush, usePush } from "../src/push.ts";
 import type { Distributor } from "../modules/saturn-push/index.ts";
 import { useStore } from "../src/store.ts";
 import { useColors } from "../src/theme.ts";
@@ -31,7 +31,7 @@ export default function Notifications() {
   if (!pushSupported) {
     return (
       <View style={{ flex: 1, padding: 24, backgroundColor: c.bg }}>
-        <Text style={{ color: c.sec, fontSize: 16 }}>Notifications are only built for Android so far.</Text>
+        <Text style={{ color: c.sec, fontSize: 16 }}>Notifications are unavailable on this platform.</Text>
       </View>
     );
   }
@@ -50,20 +50,26 @@ export default function Notifications() {
       .finally(() => setTesting(null));
   };
   const s = push.settings;
-  const name = list.find((d) => d.id === current)?.name ?? "the distributor";
+  const name = applePush ? "Apple" : (list.find((d) => d.id === current)?.name ?? "the distributor");
 
   return (
     <ScrollView style={{ backgroundColor: c.bg }} contentContainerStyle={{ padding: 16, paddingBottom: 40 }}>
       {error && <Banner tone="error" text={error} />}
       <View style={[st.card, { backgroundColor: c.card }]}>
-        <Row label="Notifications" value={s.on} onChange={(on) => change({ on })} disabled={!current && !s.on} />
+        <Row label="Notifications" value={s.on} onChange={(on) => change({ on })} disabled={!applePush && !current && !s.on} />
         <Text style={{ color: c.sec, fontSize: 14 }}>
-          Saturn tells you when a chat waits for you or is done, through UnifiedPush and a push server you pick, such as your own ntfy. Each
-          message is encrypted for this phone, so the push server never reads it.
+          {applePush ? (
+            "Apple delivers a generic alert when a chat needs your attention or finishes. Configure APNs on your paired Saturn server. Message content stays on your machines."
+          ) : (
+            <>
+              Saturn tells you when a chat waits for you or is done, through UnifiedPush and a push server you pick, such as your own ntfy. Each
+              message is encrypted for this phone, so the push server never reads it.
+            </>
+          )}
         </Text>
       </View>
 
-      {list.length === 0 && (
+      {!applePush && list.length === 0 && (
         <View style={[st.card, { backgroundColor: c.card, marginTop: 12 }]}>
           <Text style={{ color: c.text, fontSize: 15 }}>
             Install a UnifiedPush distributor first. The ntfy app is one; point it at your own ntfy server or use ntfy.sh.
@@ -75,7 +81,10 @@ export default function Notifications() {
       {list.length > 1 && (
         <>
           <Label text="Delivered by" />
-          <Choice options={list.map((d) => ({ value: d.id, label: d.name }))} value={current ?? ""} onChange={(id) => {
+          <Choice
+            options={list.map((d) => ({ value: d.id, label: d.name }))}
+            value={current ?? ""}
+            onChange={(id) => {
               pickDistributor(id);
               refresh();
             }}
@@ -92,29 +101,42 @@ export default function Notifications() {
             <Row label="A chat is done" value={s.done} onChange={(done) => change({ done })} />
           </View>
 
+          {!applePush && (
+            <>
+              <Label text="Privacy" />
+              <View style={[st.card, { backgroundColor: c.card }]}>
+                <Row label="Show chat titles and messages" value={s.previews} onChange={(previews) => change({ previews })} />
+                <Text style={{ color: c.sec }}>
+                  Off hides machine names, commands and replies on this phone. Updated servers also omit chat content after the phone reconnects.
+                </Text>
+              </View>
+            </>
+          )}
           <Label text="Machines" />
           <View style={{ gap: 12 }}>
-            {Object.values(machines).map((m) => {
-              const n = m.pairing.name;
-              const e = push.endpoints[n];
-              const status =
-                push.errors[n] ??
-                (s.sent[n] && e?.url === s.sent[n]
-                  ? m.conn === "open"
-                    ? "Sends notifications to this phone."
-                    : `Registered. ${n} is offline now.`
-                  : m.conn !== "open"
-                    ? `Registers when ${n} is online.`
-                    : `Waiting for ${name}…`);
-              return (
-                <View key={n} style={[st.card, { backgroundColor: c.card }]}>
-                  <Text style={{ color: c.text, fontSize: 17, fontWeight: "600" }}>{n}</Text>
-                  <Text style={{ color: push.errors[n] ? c.red : c.sec, fontSize: 14 }}>{status}</Text>
-                  {tested[n] && <Text style={{ color: c.sec, fontSize: 14 }}>{tested[n]}</Text>}
-                  <Button kind="plain" label="Send a test" busy={testing === n} disabled={m.conn !== "open" || !e?.url} onPress={() => test(n)} />
-                </View>
-              );
-            })}
+            {Object.values(machines)
+              .filter((m) => !m.via)
+              .map((m) => {
+                const n = m.pairing.name;
+                const e = push.endpoints[n];
+                const status =
+                  push.errors[n] ??
+                  (s.sent[n] && e?.url === s.sent[n]
+                    ? m.conn === "open"
+                      ? "Sends notifications to this phone."
+                      : `Registered. ${n} is offline now.`
+                    : m.conn !== "open"
+                      ? `Registers when ${n} is online.`
+                      : `Waiting for ${name}…`);
+                return (
+                  <View key={n} style={[st.card, { backgroundColor: c.card }]}>
+                    <Text style={{ color: c.text, fontSize: 17, fontWeight: "600" }}>{n}</Text>
+                    <Text style={{ color: push.errors[n] ? c.red : c.sec, fontSize: 14 }}>{status}</Text>
+                    {tested[n] && <Text style={{ color: c.sec, fontSize: 14 }}>{tested[n]}</Text>}
+                    <Button kind="plain" label="Send a test" busy={testing === n} disabled={m.conn !== "open" || !e?.url} onPress={() => test(n)} />
+                  </View>
+                );
+              })}
           </View>
         </>
       )}

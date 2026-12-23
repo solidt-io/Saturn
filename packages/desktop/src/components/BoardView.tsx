@@ -1,3 +1,6 @@
+import { openSettings } from "./SettingsView.tsx";
+import { DesignCanvas } from "./Design.tsx";
+import { HubIssues } from "./Hub.tsx";
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { BOARD_COLUMNS } from "@saturn/protocol";
 import type { BoardStatus, BoardTask, Subtask, TaskPr } from "@saturn/protocol";
@@ -494,6 +497,16 @@ function NewTask(p: { projectId: string; close: (ref?: string) => void }) {
 }
 
 export function BoardView() {
+  const [design,setDesign]=createSignal(false);
+  const [available, setAvailable] = createSignal(false);
+  const [shared, setShared] = createSignal(false);
+  onMount(() => void call("hub.settings", {}).then(s => setAvailable(s.enabled || !!s.joined)).catch(() => {}));
+  return <Show when={design()} fallback={<Show when={shared()} fallback={<LocalBoard design={()=>setDesign(true)} available={available()} open={() => setShared(true)} />}>
+    <HubIssues close={() => setShared(false)} />
+  </Show>}><DesignCanvas back={()=>setDesign(false)}/></Show>;
+}
+
+function LocalBoard(props: {design:()=>void; available: boolean; open: () => void}) {
   const saved = (() => {
     try {
       return localStorage.getItem(FILTER_KEY) ?? "";
@@ -539,7 +552,14 @@ export function BoardView() {
   return (
     <div class="page board-page">
       <div class="page-head">
-        <h1>Board</h1>
+        <h1>Tasks</h1>
+        <span class="muted">Local · Markdown</span>
+        <button class="btn" disabled={!st.projects.length} onClick={props.design}>Design canvas</button>
+        <Show when={props.available} fallback={
+          <button class="btn" onClick={() => openSettings("environments")}>Set up shared tasks</button>
+        }>
+          <button class="btn" onClick={props.open}>Shared tasks</button>
+        </Show>
         <select value={project()} onChange={(e) => pick(e.currentTarget.value)} aria-label="Project">
           <option value="">All projects</option>
           <For each={localProjects()}>{(p) => <option value={p.id}>{p.name}</option>}</For>

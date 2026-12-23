@@ -30,6 +30,25 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
                     c.patch(session_id, |s| s.model_label = Some(l));
                 }
             }
+            ChatEvent::PlanLimits {
+                provider,
+                data,
+                session_id,
+            } => {
+                let Some(session) = c.store.session(session_id) else {
+                    return;
+                };
+                // A custom driver can be signed into a different account.
+                if session.agent.as_deref() != Some(*provider) {
+                    return;
+                }
+                let windows = match *provider {
+                    "claude" => saturn_forge::usage::claude_live_windows(data),
+                    "codex" => saturn_forge::usage::codex_app_windows(data),
+                    _ => return,
+                };
+                c.update_limits(provider, windows);
+            }
             ChatEvent::Usage { session_id, used } => {
                 let Some(s) = c.store.session(session_id) else {
                     return;
@@ -81,6 +100,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
         };
         let (bin, args) = c.chat_command(s).unwrap_or_default();
         AgentOpts {
+            suggestions: c.store.get(&format!("suggestions:{}", s.id)).is_some(),
             bin,
             args,
             label: Some(

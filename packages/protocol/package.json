@@ -6,8 +6,15 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./issues": "./src/issues.ts",
+    "./preview": "./src/preview.ts",
+    "./design": "./src/mergeDesign.ts",
+    "./usage": "./src/usageStats.ts",
     "./client": "./src/client.ts",
     "./format": "./src/format.ts",
     "./markdown": "./src/markdown.ts"
+  },
+  "dependencies": {
+    "parse5": "7.3.0"
   }
 }

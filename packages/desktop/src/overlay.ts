@@ -1,7 +1,7 @@
 // The see-through window Saturn lays over a window you capture. The bar in Saturn's main window sends it the tool to
 // draw with; what you draw shows in screenshots and recordings, the frame and hint don't.
 
-type Tool = "pen" | "arrow" | "box";
+type Tool = "pen" | "arrow" | "box" | "highlight";
 interface Stroke {
   tool: Tool;
   color: string;
@@ -14,6 +14,7 @@ interface Command {
   color?: string;
   width?: number;
   bare?: boolean;
+  recording?: boolean;
   cmd?: "clear" | "undo";
 }
 
@@ -98,13 +99,23 @@ canvas.addEventListener("pointerdown", (e) => {
 });
 canvas.addEventListener("pointermove", (e) => {
   if (!current) return;
-  if (current.tool === "pen") current.points.push([e.clientX, e.clientY]);
+  if (current.tool === "pen" || current.tool === "highlight") current.points.push([e.clientX, e.clientY]);
   else current.points[1] = [e.clientX, e.clientY];
   redraw();
 });
 const finish = () => {
   if (!current) return;
-  strokes.push(current);
+  const stroke = current;
+  strokes.push(stroke);
+  tell("stroke");
+  if (stroke.tool === "highlight") {
+    setTimeout(() => {
+      const index = strokes.indexOf(stroke);
+      if (index < 0) return;
+      strokes.splice(index, 1);
+      redraw();
+    }, 10_000);
+  }
   current = null;
   redraw();
 };
@@ -113,6 +124,7 @@ canvas.addEventListener("pointercancel", finish);
 
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") tell("escape");
+  else if (e.ctrlKey && e.altKey && e.code === "KeyR" && !e.repeat) tell("stop");
   else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
     strokes.pop();
     redraw();
@@ -120,10 +132,33 @@ window.addEventListener("keydown", (e) => {
   e.preventDefault();
 });
 
+const tools = document.querySelector<HTMLElement>(".tools")!;
+const choices = tools.querySelectorAll<HTMLButtonElement>("[data-tool]");
+function reflectTool() {
+  choices.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.tool === pen.tool)));
+}
+choices.forEach(button => button.addEventListener("click", () => {
+  pen.tool = button.dataset.tool as Tool;
+  reflectTool();
+  tell("tool:" + pen.tool);
+}));
+document.querySelector("#undo")!.addEventListener("click", () => window.__overlay?.({cmd:"undo"}));
+document.querySelector("#clear")!.addEventListener("click", () => window.__overlay?.({cmd:"clear"}));
+document.querySelector("#interact")!.addEventListener("click", () => tell("escape"));
+document.querySelector("#stop")!.addEventListener("click", () => tell("stop"));
+window.addEventListener("pointermove", e => {
+  if (current || !drawing() || !document.body.classList.contains("recording")) return;
+  document.body.classList.toggle("reveal", e.clientY >= innerHeight - 60 || tools.contains(e.target as Node));
+});
 window.__overlay = (c) => {
+  if (c.recording !== undefined) {
+    document.body.classList.toggle("recording", c.recording);
+    document.body.classList.remove("reveal");
+  }
   if (c.draw !== undefined) document.body.classList.toggle("draw", c.draw);
   if (c.bare !== undefined) document.body.classList.toggle("bare", c.bare);
   if (c.tool) pen.tool = c.tool;
+  reflectTool();
   if (c.color) pen.color = c.color;
   if (c.width) pen.width = c.width;
   if (c.cmd === "clear") strokes.length = 0;

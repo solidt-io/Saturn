@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gtk::gdk::Rectangle;
 use gtk::prelude::*;
@@ -20,7 +20,8 @@ use wry::{
 use crate::{UserEvent, capture};
 
 /// Set while you pick an element, so a page can't hand Saturn an element on its own.
-static PICKING: AtomicBool = AtomicBool::new(false);
+static PICKING: AtomicU64 = AtomicU64::new(0);
+static BATCH: AtomicU64 = AtomicU64::new(0);
 
 const PICK_JS: &str = include_str!("pick.js");
 /// Room around a picked element in its picture, in CSS pixels.
@@ -42,6 +43,27 @@ fn allowed(url: &str) -> bool {
     ["http:", "https:", "about:", "data:", "blob:", "file:"]
         .iter()
         .any(|s| url.starts_with(s))
+}
+
+// Wry falls back to the working directory on desktops without XDG download settings.
+fn download_path(
+    folder: &std::path::Path,
+    suggested: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let name = suggested.file_name()?;
+    std::fs::create_dir_all(folder).ok()?;
+    let file = folder.join(name);
+    if !file.try_exists().ok()? {
+        return Some(file);
+    }
+    let stem = file.file_stem()?.to_string_lossy();
+    let ext = file
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    (1..=9999)
+        .map(|i| folder.join(format!("{stem} ({i}){ext}")))
+        .find(|p| matches!(p.try_exists(), Ok(false)))
 }
 
 fn emit(proxy: &EventLoopProxy<UserEvent>, v: Value) {
@@ -107,6 +129,15 @@ impl Browser {
                     NewWindowResponse::Deny
                 })
                 .with_download_started_handler(move |_, path| {
+                    use gtk::glib;
+                    let dir = glib::user_special_dir(glib::UserDirectory::Downloads)
+                        .filter(|p| p.is_absolute())
+                        .unwrap_or_else(|| glib::home_dir().join("Downloads"));
+                    let Some(dest) = download_path(&dir, path) else {
+                        emit(&started, json!({"event":"downloaded","ok":false}));
+                        return false;
+                    };
+                    *path = dest;
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
                     emit(&started, json!({ "event": "download", "name": name }));
                     true
@@ -124,7 +155,7 @@ impl Browser {
             let p = proxy.clone();
             wv.connect_load_changed(move |v, e| {
                 if e == LoadEvent::Committed {
-                    PICKING.store(false, Ordering::SeqCst);
+                    PICKING.store(0, Ordering::SeqCst);
                 }
                 emit(&p, state(v));
             });
@@ -147,9 +178,26 @@ impl Browser {
         let Some(b) = p.get("bounds").and_then(Value::as_array) else {
             return;
         };
-        let n = |i: usize| b.get(i).and_then(Value::as_f64).unwrap_or(0.0).round() as i32;
-        self.rect
-            .set(Rectangle::new(n(0), n(1), n(2).max(1), n(3).max(1)));
+        // GTK uses logical pixels. WebKit CSS pixels can differ at non-default DPI.
+        let scale = |i: usize, allocated: i32| {
+            p["viewport"][i]
+                .as_f64()
+                .filter(|v| *v > 0.0 && allocated > 1)
+                .map_or(1.0, |v| allocated as f64 / v)
+        };
+        let sx = scale(0, self.stack.allocated_width());
+        let sy = scale(1, self.stack.allocated_height());
+        let n = |i: usize| b.get(i).and_then(Value::as_f64).unwrap_or(0.0);
+        let x = (n(0) * sx).round() as i32;
+        let y = (n(1) * sy).round() as i32;
+        let right = ((n(0) + n(2)) * sx).round() as i32;
+        let bottom = ((n(1) + n(3)) * sy).round() as i32;
+        self.rect.set(Rectangle::new(
+            x,
+            y,
+            right.saturating_sub(x).max(1),
+            bottom.saturating_sub(y).max(1),
+        ));
         self.holder.queue_resize();
     }
 
@@ -188,11 +236,14 @@ impl Browser {
             }
             "bounds" => self.place(p),
             "hide" => {
-                PICKING.store(false, Ordering::SeqCst);
+                PICKING.store(0, Ordering::SeqCst);
+                if let Some(page) = &self.page {
+                    let _ = page.view.evaluate_script("window.__saturnPick?.(false)");
+                }
                 self.holder.hide();
             }
             "close" => {
-                PICKING.store(false, Ordering::SeqCst);
+                PICKING.store(0, Ordering::SeqCst);
                 self.holder.hide();
                 self.page = None;
             }
@@ -215,10 +266,20 @@ impl Browser {
                     }
                     "pick" => {
                         let on = p.get("on").and_then(Value::as_bool).unwrap_or(false);
-                        PICKING.store(on, Ordering::SeqCst);
-                        let _ = view.evaluate_script(&format!("window.__saturnPick?.({on})"));
+                        let id = p["id"].as_u64().unwrap_or_default();
+                        let batch = p["batch"].as_bool().unwrap_or(false);
+                        BATCH.store(if batch { id } else { 0 }, Ordering::SeqCst);
+                        PICKING.store(if on { id } else { 0 }, Ordering::SeqCst);
+                        let _ = view
+                            .evaluate_script(&format!("window.__saturnPick?.({on},{id},{batch})"));
                         if on {
                             let _ = view.focus();
+                        }
+                    }
+                    "review" => {
+                        let id = p["id"].as_u64().unwrap_or_default();
+                        if id != 0 && PICKING.load(Ordering::SeqCst) == id {
+                            let _ = view.evaluate_script(&format!("window.__saturnReview?.({id})"));
                         }
                     }
                     "focus" => {
@@ -265,12 +326,12 @@ impl Browser {
             SnapshotOptions::NONE,
             None::<&webkit2gtk::gio::Cancellable>,
             move |r| {
-                let file = r.map_err(|e| e.to_string()).and_then(|s| crop(s, &pick));
+                let file = r.map_err(|e| e.to_string()).and_then(|s| crop(s, if pick["batch"] == true { &Value::Null } else { &pick["picks"][0] }));
                 emit(
                     &p,
                     match file {
-                        Ok(f) => json!({ "event": "pick", "pick": pick, "file": f }),
-                        Err(e) => json!({ "event": "pick", "pick": pick, "error": e }),
+                        Ok(f) => json!({ "event": "pick", "id":pick["id"], "picks":pick["picks"], "file": f }),
+                        Err(e) => json!({ "event": "pick", "id":pick["id"], "picks":pick["picks"], "error": e }),
                     },
                 );
             },
@@ -280,17 +341,40 @@ impl Browser {
 
 /// What a page's pick script says. Picks only count while you are picking.
 fn message(body: &str, proxy: &EventLoopProxy<UserEvent>) {
+    if body.len() > 128 * 1024 {
+        return;
+    }
     let Ok(v) = serde_json::from_str::<Value>(body) else {
         return;
     };
     match v.get("saturn").and_then(Value::as_str) {
-        Some("pick") if PICKING.swap(false, Ordering::SeqCst) => {
-            if let Some(pick) = v.get("pick") {
-                let _ = proxy.send_event(UserEvent::BrowserPick(pick.clone()));
+        Some("pick" | "pickEnd") => {
+            let Some(id) = v["id"].as_u64().filter(|id| *id != 0) else {
+                return;
+            };
+            if PICKING
+                .compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return;
             }
-        }
-        Some("pickEnd") if PICKING.swap(false, Ordering::SeqCst) => {
-            emit(proxy, json!({ "event": "pickEnd" }))
+            if v["saturn"] == "pick"
+                && body.len() <= 128 * 1024
+                && v["picks"].as_array().is_some_and(|a| {
+                    a.len() <= 12
+                        && (BATCH.load(Ordering::SeqCst) == id
+                            || (a.len() == 1 && a[0].is_object()))
+                })
+            {
+                let _ = proxy.send_event(UserEvent::BrowserPick(
+                    json!({"id":id,"batch":BATCH.load(Ordering::SeqCst)==id,"picks":v["picks"]}),
+                ));
+            } else {
+                emit(
+                    proxy,
+                    json!({ "event": "pickEnd", "id":id, "moved":v["moved"] == true }),
+                );
+            }
         }
         Some("key") => {
             let key = match v.get("key").and_then(Value::as_str) {
@@ -304,24 +388,69 @@ fn message(body: &str, proxy: &EventLoopProxy<UserEvent>) {
     }
 }
 
+fn capture_bounds(w: f64, h: f64, pick: &Value) -> Result<(f64, f64, f64, f64), String> {
+    if pick.is_null() {
+        return Ok((0., 0., w, h));
+    }
+    let num = |k: &str, i: usize| {
+        pick[k][i]
+            .as_f64()
+            .filter(|n| n.is_finite())
+            .ok_or("Invalid element bounds")
+    };
+    let (vw, vh) = (num("size", 0)?, num("size", 1)?);
+    let (x, y, width, height) = (
+        num("rect", 0)?,
+        num("rect", 1)?,
+        num("rect", 2)?,
+        num("rect", 3)?,
+    );
+    if vw <= 0.
+        || vh <= 0.
+        || width <= 0.
+        || height <= 0.
+        || x >= vw
+        || y >= vh
+        || x + width <= 0.
+        || y + height <= 0.
+    {
+        return Err("The element is outside the visible page".into());
+    }
+    let (sx, sy) = (w / vw, h / vh);
+    Ok((
+        ((x - PAD) * sx).floor().clamp(0., w),
+        ((y - PAD) * sy).floor().clamp(0., h),
+        ((x + width + PAD) * sx).ceil().clamp(0., w),
+        ((y + height + PAD) * sy).ceil().clamp(0., h),
+    ))
+}
+
+#[test]
+fn annotation_keeps_the_viewport_and_single_pick_only_the_element() {
+    assert_eq!(
+        capture_bounds(1200., 900., &Value::Null).unwrap(),
+        (0., 0., 1200., 900.)
+    );
+    let pick = json!({"size":[600,450],"rect":[30,40,120,24]});
+    assert_eq!(
+        capture_bounds(1200., 900., &pick).unwrap(),
+        (44., 64., 316., 144.)
+    );
+    assert!(capture_bounds(1200., 900., &json!({})).is_err());
+    assert!(
+        capture_bounds(
+            1200.,
+            900.,
+            &json!({"size":[600,450],"rect":[650,200,30,30]})
+        )
+        .is_err()
+    );
+}
+
 fn crop(s: gtk::cairo::Surface, pick: &Value) -> Result<capture::Captured, String> {
     let img = gtk::cairo::ImageSurface::try_from(s).map_err(|_| "the page gave no picture")?;
     img.set_device_scale(1.0, 1.0);
-    let (w, h) = (img.width() as f64, img.height() as f64);
-    let num = |k: &str, i: usize| pick[k][i].as_f64().unwrap_or(0.0);
-    let scale = if num("size", 0) > 0.0 {
-        w / num("size", 0)
-    } else {
-        1.0
-    };
-    let (x, y) = (num("rect", 0), num("rect", 1));
-    let mut x0 = ((x - PAD) * scale).clamp(0.0, w);
-    let mut y0 = ((y - PAD) * scale).clamp(0.0, h);
-    let mut x1 = ((x + num("rect", 2) + PAD) * scale).clamp(0.0, w);
-    let mut y1 = ((y + num("rect", 3) + PAD) * scale).clamp(0.0, h);
-    if x1 - x0 < 4.0 || y1 - y0 < 4.0 {
-        (x0, y0, x1, y1) = (0.0, 0.0, w, h);
-    }
+    let (x0, y0, x1, y1) = capture_bounds(img.width() as f64, img.height() as f64, pick)?;
     let pb = gtk::gdk::pixbuf_get_from_surface(
         &img,
         x0 as i32,
@@ -330,8 +459,21 @@ fn crop(s: gtk::cairo::Surface, pick: &Value) -> Result<capture::Captured, Strin
         (y1 - y0) as i32,
     )
     .ok_or("could not cut out the element")?;
-    std::fs::create_dir_all(capture::dir()).map_err(|e| e.to_string())?;
-    let path = capture::dir().join(format!("pick-{}.png", capture::stamp()));
+    let path = capture::dir()?.join(format!("pick-{}.png", capture::stamp()));
     pb.savev(&path, "png", &[]).map_err(|e| e.to_string())?;
     capture::captured(&path, "image")
+}
+
+#[test]
+fn downloads_use_the_selected_folder_and_preserve_existing_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("Downloads");
+    let file = download_path(&folder, std::path::Path::new("/other/report.pdf")).unwrap();
+    assert_eq!(file, folder.join("report.pdf"));
+    std::fs::write(&file, b"first").unwrap();
+    assert_eq!(
+        download_path(&folder, &file).unwrap(),
+        folder.join("report (1).pdf")
+    );
+    assert_eq!(std::fs::read(file).unwrap(), b"first");
 }

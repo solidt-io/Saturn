@@ -12,6 +12,7 @@ import { call, getState, subscribe, unpair } from "./store.ts";
  */
 export interface PushSettings {
   on: boolean;
+  previews: boolean;
   approvals: boolean;
   done: boolean;
   /** The endpoint each machine's saturnd was given, so it can be told to drop it when it changes or the phone stops. */
@@ -24,10 +25,19 @@ export interface PushState {
   errors: Record<string, string>;
 }
 
-export const pushSupported = SaturnPush !== null;
+export const applePush = Platform.OS === "ios";
+export const pushSupported = applePush || SaturnPush !== null;
+let appleToken = "";
+let appleError = "";
+function rotateApple(token: string) {
+  appleError = "";
+  if (appleToken === token) return;
+  appleToken = token;
+  if (snap.settings.on) resync();
+}
 
 const KEY = "saturn.push";
-let snap: PushState = { settings: { on: false, approvals: true, done: true, sent: {} }, endpoints: {}, errors: {} };
+let snap: PushState = { settings: { on: false, previews: false, approvals: true, done: true, sent: {} }, endpoints: {}, errors: {} };
 const listeners = new Set<() => void>();
 /** The hello each machine was last synced on; a new one means it connected again. */
 const synced = new Map<string, Hello>();
@@ -64,12 +74,28 @@ export function usePush(): PushState {
 
 export async function startPush(): Promise<void> {
   const native = SaturnPush;
-  if (!native) return;
+  if (!native && !applePush) return;
   try {
     const raw = await SecureStore.getItemAsync(KEY);
     if (raw) set({ settings: { ...snap.settings, ...(JSON.parse(raw) as Partial<PushSettings>) } });
   } catch {}
+  if (applePush) {
+    const apple = await import("./applePush.ts");
+    apple.listenApple(rotateApple);
+    subscribe(sync);
+    if (snap.settings.on) {
+      try {
+        rotateApple(await apple.deviceToken(false));
+      } catch (e) {
+        appleError = (e as Error).message;
+      }
+    }
+    sync();
+    return;
+  }
+  if (!native) return;
   set({ endpoints: native.endpoints() });
+  native.setPreviews(snap.settings.previews);
   native.setForeground(AppState.currentState !== "background");
   AppState.addEventListener("change", (s) => native.setForeground(s === "active"));
   // Only saturnd is told here: asking the distributor again would answer with another event.
@@ -83,7 +109,7 @@ export async function startPush(): Promise<void> {
 
 function sync(): void {
   for (const [name, m] of Object.entries(getState().machines)) {
-    if (m.conn !== "open" || !m.hello || synced.get(name) === m.hello) continue;
+    if (m.via || m.conn !== "open" || !m.hello || synced.get(name) === m.hello) continue;
     synced.set(name, m.hello);
     told.delete(name);
     void connected(name);
@@ -132,6 +158,12 @@ async function connected(name: string): Promise<void> {
       }
       return;
     }
+    if (applePush) {
+      if (!appleToken) throw new Error(appleError || "Waiting for APNs. Toggle notifications to try again.");
+      set({ endpoints: { ...snap.endpoints, [name]: { url: "apns:" + appleToken, pubKey: null, auth: null, failed: null } } });
+      await tell(name);
+      return;
+    }
     if (!SaturnPush || !distributor()) return;
     const { key } = await call(name, "push.key", {});
     // Asked on every connect, as UnifiedPush wants, so a distributor that lost the registration gives it again.
@@ -149,10 +181,19 @@ function phoneName(): string {
 async function tell(name: string): Promise<void> {
   const m = getState().machines[name];
   const e = snap.endpoints[name];
-  if (!snap.settings.on || m?.conn !== "open") return;
+  if (m?.via || !snap.settings.on || m?.conn !== "open") return;
   if (e?.failed) return setError(name, `The distributor refused: ${e.failed.toLowerCase().replace(/_/g, " ")}`);
-  if (!e?.url || !e.pubKey || !e.auth) return;
-  const d: PushDevice = { endpoint: e.url, p256dh: e.pubKey, auth: e.auth, name: phoneName(), approvals: snap.settings.approvals, done: snap.settings.done };
+  if (!e?.url || (!applePush && (!e.pubKey || !e.auth))) return;
+  const d: PushDevice = {
+    relay: true,
+    previews: snap.settings.previews,
+    endpoint: e.url,
+    p256dh: e.pubKey ?? "",
+    auth: e.auth ?? "",
+    name: applePush ? "iOS" : phoneName(),
+    approvals: snap.settings.approvals,
+    done: snap.settings.done,
+  };
   const sig = JSON.stringify(d);
   if (told.get(name) === sig) return;
   told.set(name, sig);
@@ -175,10 +216,13 @@ async function allowed(): Promise<boolean> {
   return r === PermissionsAndroid.RESULTS.GRANTED;
 }
 
-export async function setPush(next: Partial<Pick<PushSettings, "on" | "approvals" | "done">>): Promise<void> {
+export async function setPush(next: Partial<Pick<PushSettings, "on" | "approvals" | "done" | "previews">>): Promise<void> {
+  if (next.on && applePush) rotateApple(await (await import("./applePush.ts")).deviceToken(true));
   if (next.on && !(await allowed())) throw new Error("Android blocks notifications from Saturn. Allow them in the app's settings.");
   const off = next.on === false && snap.settings.on;
+  if (next.previews !== undefined) SaturnPush?.setPreviews(next.previews);
   await save(next);
+  if (off && applePush) set({ endpoints: {}, errors: {} });
   if (off && SaturnPush) {
     for (const name of Object.keys(snap.endpoints)) SaturnPush.unregister(name);
     set({ endpoints: SaturnPush.endpoints(), errors: {} });

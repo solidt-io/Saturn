@@ -36,13 +36,23 @@ class SaturnPushService : PushService() {
   override fun onMessage(message: PushMessage, instance: String) {
     if (!message.decrypted) return
     val note = runCatching { JSONObject(String(message.content)) }.getOrNull() ?: return
-    Notes.show(this, instance, note)
+    val environment = note.optString("environment")
+    val machine = if (environment.isEmpty()) instance else "$instance › $environment"
+    Notes.show(this, machine, note)
   }
 }
 
 object Notes {
   private const val WAITING = "waiting"
   private const val DONE = "done"
+
+  private fun privacy(c: Context) = c.getSharedPreferences("saturn.push.privacy", Context.MODE_PRIVATE)
+
+  fun setPreviews(c: Context, enabled: Boolean) {
+    val old = privacy(c).getBoolean("previews", false)
+    privacy(c).edit().putBoolean("previews", enabled).apply()
+    if (old && !enabled) NotificationManagerCompat.from(c).cancelAll()
+  }
 
   /** One notification per chat, so a finished turn replaces the approval it waited on. */
   private fun id(instance: String, session: String) = "$instance/$session".hashCode()
@@ -62,13 +72,14 @@ object Notes {
       return
     }
     channels(c)
-    val title = note.optString("title")
-    val body = note.optString("body")
+    val show = privacy(c).getBoolean("previews", false) || kind == "test"
+    val title = if (show) note.optString("title") else "Saturn"
+    val body = if (show) note.optString("body") else if (kind == "approval") "A chat is waiting for you." else "A chat finished a turn."
     val built = NotificationCompat.Builder(c, if (kind == "approval") WAITING else DONE)
       .setSmallIcon(R.drawable.saturn_notify)
       .setContentTitle(title)
       .setContentText(body)
-      .setSubText(instance)
+      .setSubText(if (show) instance else null)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setCategory(if (kind == "approval") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
       .setPriority(if (kind == "approval") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)

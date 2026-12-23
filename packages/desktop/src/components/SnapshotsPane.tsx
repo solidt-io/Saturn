@@ -52,6 +52,18 @@ export function SnapshotsPane() {
       </div>
       <h2 class="label">Recordings</h2>
       <div class="group">
+        <Row label="Speech language" hint="Applies to dictation and recorded narration on the server.">
+          <Segmented<"auto" | "da" | "en">
+            label="Speech language"
+            value={prefs().speech_language}
+            onChange={(v) => set({ speech_language: v })}
+            options={[
+              { id: "auto", label: "Auto" },
+              { id: "da", label: "Dansk" },
+              { id: "en", label: "English" },
+            ]}
+          />
+        </Row>
         <Row label="Frame rate">
           <Segmented<string>
             label="Frame rate"

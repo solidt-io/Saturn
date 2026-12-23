@@ -16,7 +16,7 @@ export type SearchEngine = "duckduckgo" | "google" | "kagi" | "startpage";
 /** The app's settings with their defaults. They live under [app] in this machine's config.toml, so they follow the
  * config file and Environments can copy them to other machines. A setting equal to its default is left out of the file. */
 export const DEFAULTS = {
-  appearance: "system" as Appearance,
+  appearance: "dark" as Appearance,
   machine_icons: {} as Record<string, string>,
   send_key: "enter" as SendKey,
   while_busy: "queue" as WhileBusy,
@@ -35,6 +35,7 @@ export const DEFAULTS = {
   snap_after: "attach" as SnapAfter,
   snap_delay: 0,
   snap_fps: 30,
+  speech_language: "auto" as "auto" | "da" | "en",
   snap_limit: 5,
   snap_pen: "medium" as PenWidth,
   snap_color: "#ff3b30",
@@ -58,6 +59,7 @@ const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   new_session: ["last", "fixed"],
   default_view: ["chat", "terminal"],
   snap_after: ["attach", "keep"],
+  speech_language: ["auto", "da", "en"],
   snap_pen: ["thin", "medium", "thick"],
   browser_links: ["local", "all", "system"],
   browser_search: ["duckduckgo", "google", "kagi", "startpage"],

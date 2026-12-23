@@ -155,6 +155,9 @@ impl ChatHub {
         let log = self.log_in(st, &s.id);
         let opts =
             (self.inner.host.opts)(s).into_driver(s.ref_.clone(), self.inner.host.images.clone());
+        if let Ok(mut l) = log.lock() {
+            l.set_suggestions(opts.suggestions);
+        }
         st.serial += 1;
         let serial = st.serial;
         let weak = Arc::downgrade(&self.inner);
@@ -227,6 +230,55 @@ impl ChatHub {
             }
         });
         Ok(driver)
+    }
+
+    /// Do not start a provider process just to mirror its conversation.
+    pub fn loaded_ids(&self) -> Vec<String> {
+        self.lock().logs.keys().cloned().collect()
+    }
+
+    pub fn cached(&self, sid: &str) -> Option<ChatState> {
+        let log = self.lock().logs.get(sid)?.clone();
+        let state = log.lock().ok()?.state();
+        (state.ready && !state.busy).then_some(state)
+    }
+
+    /// Read only a known Saturn chat. Never start, resume or attach a provider.
+    pub fn snapshot(&self, s: &Session, include_saved: bool) -> Option<ChatState> {
+        if !include_saved || self.lock().logs.contains_key(&s.id) {
+            return self.cached(&s.id);
+        }
+        let r = s.ref_.as_deref()?;
+        if r.is_empty()
+            || !r
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        {
+            return None;
+        }
+        let items = match s.driver {
+            Some(ChatDriver::Claude) => {
+                claude_history(&claude_transcript(r, &projects_dir())?, &s.cwd, None)
+            }
+            Some(ChatDriver::Codex) => codex_history(&codex_rollout(r, &codex_home())?),
+            Some(ChatDriver::Pi) => {
+                pi_history(&pi_session_file(r, &pi_sessions_dir())?, &s.cwd, None)
+            }
+            _ => return None,
+        };
+        // A live turn may have started while reading the file.
+        if self.lock().logs.contains_key(&s.id) {
+            return self.cached(&s.id);
+        }
+        Some(ChatState {
+            suggestions: false,
+            suggestion: None,
+            session_id: s.id.clone(),
+            items,
+            ready: true,
+            busy: false,
+            approvals: vec![],
+        })
     }
 
     /// The conversation so far. Claude's is read from its transcript; Codex, Pi and ACP agents have to be asked, so their process starts.
@@ -330,6 +382,13 @@ impl ChatHub {
         let d = self.lock().drivers.get(sid).map(|r| r.driver.clone());
         if let Some(d) = d {
             d.interrupt();
+        }
+    }
+
+    pub fn set_suggestions(&self, sid: &str, enabled: bool) {
+        let log = self.log_in(&mut self.lock(), sid);
+        if let Ok(mut l) = log.lock() {
+            l.set_suggestions(enabled);
         }
     }
 

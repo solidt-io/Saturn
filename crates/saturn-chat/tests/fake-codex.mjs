@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // Speaks enough of Codex's app-server protocol for the chat tests, over stdio or, like the shared daemon, a WebSocket on a unix socket.
 // Threads are kept as files under FAKE_CODEX_DIR, so a new server can resume them.
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
@@ -35,6 +35,13 @@ function server(send, mode) {
   const handle = async (m) => {
     const p = m.params ?? {};
     switch (m.method) {
+      case "thread/prediction/request": {
+        send({ id: m.id, result: {} });
+        const emit = (threadId, sourceTurnId, text) => notify("thread/prediction/updated", {threadId, sourceTurnId, result: {type:"completed",text}});
+        emit("other", p.sourceTurnId, "wrong thread");
+        emit(p.threadId, "old", "wrong turn");
+        return emit(p.threadId,p.sourceTurnId,"Run the tests");
+      }
       case "initialize":
         return send({ id: m.id, result: { userAgent: `fake-codex ${mode}` } });
       case "initialized":
@@ -119,10 +126,18 @@ if (args[0] === "app-server" && args[1] === "daemon" && args[2] === "start") {
   if (!(await listening(sock))) {
     if (existsSync(sock)) unlinkSync(sock);
     spawn(process.execPath, [import.meta.path, "serve", sock], { detached: true, stdio: "ignore", env: process.env }).unref();
-    for (let i = 0; i < 100 && !(await listening(sock)); i++) await Bun.sleep(50);
+    let ready = false;
+    for (let i = 0; i < 100; i++) {
+      if (await listening(sock)) {
+        ready = true;
+        break;
+      }
+      await Bun.sleep(50);
+    }
+    if (!ready) throw new Error("Shared test server did not start");
   }
-  console.log(JSON.stringify({ socketPath: sock }));
-  process.exit(0);
+  // The driver reads a pipe. Finish writing the response before exiting.
+  writeSync(1, JSON.stringify({ socketPath: sock }) + "\n");
 } else if (args[0] === "serve") {
   const sock = args[1];
   writeFileSync(`${sock}.pid`, String(process.pid));

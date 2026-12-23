@@ -58,11 +58,12 @@ export function usePending() {
   return {
     list,
     uploads: () => list().map((p) => p.upload),
-    async add(files: File[]): Promise<void> {
+    async add(files: File[], valid = () => true): Promise<boolean> {
+      let added = 0;
       for (const f of files) {
         if (list().length >= MAX_IMAGES) {
           toast(`At most ${MAX_IMAGES} images per message`, "error");
-          return;
+          return false;
         }
         if (!IMAGE_TYPES.includes(f.type)) {
           toast(`${f.name || "That file"} is not a PNG, JPEG, GIF or WebP image`, "error");
@@ -72,11 +73,14 @@ export function usePending() {
           const blob = await shrink(f);
           if (blob.size > MAX_BYTES) throw new Error(`${f.name || "the image"} is over 5 MB`);
           const upload = { mediaType: blob.type || f.type, data: await base64(blob) };
+          if (!valid() || list().length >= MAX_IMAGES) return false;
+          added++;
           setList([...list(), { upload, url: URL.createObjectURL(blob), name: f.name || "pasted image" }]);
         } catch (e) {
           toast((e as Error).message, "error");
         }
       }
+      return added === files.length;
     },
     remove(i: number): void {
       const cur = list();

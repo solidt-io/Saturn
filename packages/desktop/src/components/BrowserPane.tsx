@@ -1,7 +1,19 @@
 import { Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { keyOf, pretty } from "../keys.ts";
 import { st } from "../state.ts";
-import { browser, closeBrowser, navigate, send, setPicking, setZoom, show, urlFocus } from "../browser.ts";
+import {
+  annotating,
+  cancelStalePick,
+  reviewSelection,
+  browser,
+  closeBrowser,
+  navigate,
+  send,
+  setPicking,
+  setZoom,
+  show,
+  urlFocus,
+} from "../browser.ts";
 import { openSettings } from "./SettingsView.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { showMenu } from "../ui/Menu.tsx";
@@ -35,13 +47,16 @@ export function BrowserPane() {
   const [covered, setCovered] = createSignal(false);
   const visible = () => browser.started && st.view === "terminal" && !covered();
   let placed = false;
+  createEffect(cancelStalePick);
 
   const bounds = (): [number, number, number, number] => {
     const r = spot.getBoundingClientRect();
+    // Native WebKit sits above every HTML layer, including status messages.
+    document.documentElement.style.setProperty("--browser-left", r.left + "px");
     return [r.left, r.top, r.width, r.height];
   };
   const place = () => {
-    if (placed) void send({ op: "bounds", bounds: bounds() });
+    if (placed) void send({ op: "bounds", bounds: bounds(), viewport: [innerWidth, innerHeight] });
   };
 
   createEffect(() => {
@@ -50,6 +65,8 @@ export function BrowserPane() {
       void show(bounds());
     } else if (placed) {
       placed = false;
+      setPicking(false);
+      document.documentElement.style.removeProperty("--browser-left");
       if (browser.live) void send({ op: "hide" });
     }
   });
@@ -63,6 +80,7 @@ export function BrowserPane() {
     look();
     window.addEventListener("resize", place);
     onCleanup(() => {
+      document.documentElement.style.removeProperty("--browser-left");
       ro.disconnect();
       mo.disconnect();
       window.removeEventListener("resize", place);
@@ -127,7 +145,14 @@ export function BrowserPane() {
     <section class="browser" style={{ width: `${width()}px` }} aria-label="Browser">
       <div class="browser-grip" onPointerDown={drag} role="separator" aria-orientation="vertical" aria-label="Resize the browser" />
       <form class="browser-bar" onSubmit={go}>
-        <button type="button" class="icon-btn small" disabled={!browser.back} onClick={() => void send({ op: "back" })} title="Back" aria-label="Back">
+        <button
+          type="button"
+          class="icon-btn small"
+          disabled={!browser.back}
+          onClick={() => void send({ op: "back" })}
+          title="Back"
+          aria-label="Back"
+        >
           <Icon name="back" size={14} />
         </button>
         <button
@@ -198,6 +223,17 @@ export function BrowserPane() {
         >
           <Icon name="pick" size={14} />
         </button>
+        <button
+          type="button"
+          class="icon-btn small"
+          aria-pressed={!!annotating()}
+          disabled={!browser.live || browser.loading}
+          title="Select elements, then draw and add notes for this chat"
+          aria-label="Annotate page"
+          onClick={() => setPicking(!annotating(), true)}
+        >
+          <Icon name="pencil" size={14} />
+        </button>
         <button type="button" class="icon-btn small" onClick={more} title="More" aria-label="Browser actions">
           <Icon name="more" size={14} />
         </button>
@@ -216,7 +252,9 @@ export function BrowserPane() {
           <div class="browser-empty">
             <Icon name="globe" size={28} />
             <p>Type an address or search above.</p>
-            <p class="hint">Local links from chats and terminals open here. Pick an element on a page to hand it to the session, with a picture of it.</p>
+            <p class="hint">
+              Local links from chats and terminals open here. Pick an element on a page to hand it to the session, with a picture of it.
+            </p>
           </div>
         </Show>
         <Show when={browser.started && covered()}>
@@ -228,7 +266,15 @@ export function BrowserPane() {
       {/* Below the page, so starting to pick doesn't move it. */}
       <Show when={browser.picking}>
         <div class="browser-hint" role="status">
-          Click an element to hand it to the session with a picture. Esc stops.
+          <Show when={annotating()} fallback="Click an element to hand it to the session with a picture. Esc stops.">
+            <span class="grow">Click up to 12 elements. Click again to remove.</span>
+            <button class="btn small" onClick={() => setPicking(false)}>
+              Cancel
+            </button>
+            <button class="btn small primary" onClick={reviewSelection}>
+              Draw and review
+            </button>
+          </Show>
         </div>
       </Show>
     </section>

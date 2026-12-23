@@ -42,6 +42,7 @@ if (!args.includes("--input-format")) {
     log(a);
     const used = { inputTokens: 40, outputTokens: text.length, cacheReadInputTokens: 1200, cacheCreationInputTokens: 0, costUSD: 0.01 };
     out({ type: "result", subtype: "success", is_error: false, result: text, model_usage_since_last_result: { [flag("--model") || "fake-model"]: used } });
+    if (args.includes("--prompt-suggestions")) out({ type: "prompt_suggestion", suggestion: "Run the tests" });
   };
   createInterface({ input: process.stdin }).on("line", (line) => {
     const m = JSON.parse(line);

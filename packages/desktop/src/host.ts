@@ -12,13 +12,16 @@ interface Requests {
   clipboardWrite: { params: { text: string }; response: void };
   openExternal: { params: { url: string }; response: void };
   devtools: { params: None; response: void };
+  voiceStart: { params: None; response: number };
+  voiceStop: { params: { id: number; discard: boolean }; response: string };
   captureCheck: { params: None; response: CaptureCheck };
+  captureGlobal: { params: { enabled: boolean }; response: string | null };
   captureWindows: { params: None; response: CaptureWindow[] };
   captureOverlay: { params: { target: string | null }; response: void };
   captureDraw: { params: DrawSettings; response: void };
   captureOverlayCommand: { params: { cmd: "clear" | "undo" }; response: void };
   captureShoot: { params: { target: string }; response: CaptureFile };
-  captureRecord: { params: { target: string; fps: number }; response: void };
+  captureRecord: { params: { target: string; fps: number; microphone: boolean }; response: void };
   captureStop: { params: None; response: CaptureFile };
   captureRead: { params: { file: string; offset: number; length: number }; response: { data: string; eof: boolean } };
   captureDiscard: { params: { file: string }; response: void };
@@ -70,6 +73,7 @@ if (ipc) {
     clipboardWrite: (text) => request("clipboardWrite", { text }),
     openExternal: (url) => request("openExternal", { url }),
     platform: platform(),
+    voice: { start: () => request("voiceStart", {}), stop: (id, discard) => request("voiceStop", { id, discard }) },
     browser: {
       send: (op) => request("browser", op),
       on(f) {
@@ -79,12 +83,13 @@ if (ipc) {
     },
     capture: {
       check: () => request("captureCheck", {}),
+      globalControls: (enabled) => request("captureGlobal", { enabled }),
       windows: () => request("captureWindows", {}),
       overlay: (target) => request("captureOverlay", { target }),
       draw: (d) => request("captureDraw", d),
       command: (cmd) => request("captureOverlayCommand", { cmd }),
       shoot: (target) => request("captureShoot", { target }),
-      record: (target, fps) => request("captureRecord", { target, fps }),
+      record: (target, fps, microphone) => request("captureRecord", { target, fps, microphone }),
       stop: () => request("captureStop", {}),
       read: (file, offset, length) => request("captureRead", { file, offset, length }),
       discard: (file) => request("captureDiscard", { file }),

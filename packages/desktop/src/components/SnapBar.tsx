@@ -1,19 +1,24 @@
-import { For, Show, createEffect, createResource } from "solid-js";
+import { For, Show, createSignal, createEffect, createResource } from "solid-js";
 import type { Snapshot } from "@saturn/protocol";
 import { prefs } from "../prefs.ts";
-import { type DrawTool, st, toast } from "../state.ts";
+import { type DrawTool, focusedId, openSession, st, toast } from "../state.ts";
 import { openSettings } from "./SettingsView.tsx";
 import {
   COLORS,
   attach,
   closeSnapshots,
+  pendingCapture,
+  discardPending,
+  retryCapture,
   elapsed,
+  globalControls,
   imageUrl,
   overlayCommand,
   pastePath,
   pickWindow,
   pushDraw,
   record,
+  sendRecording,
   refreshWindows,
   removeSnapshot,
   setDraw,
@@ -29,8 +34,9 @@ import { Icon } from "../ui/Icon.tsx";
 import { showMenu } from "../ui/Menu.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 
-const TOOLS: { id: DrawTool; label: string; icon: "pencil" | "arrow" | "box" }[] = [
+const TOOLS: { id: DrawTool; label: string; icon: "pencil" | "arrow" | "box" | "clock" }[] = [
   { id: "pen", label: "Pen", icon: "pencil" },
+  { id: "highlight", label: "Highlight for 10 seconds", icon: "clock" },
   { id: "arrow", label: "Arrow", icon: "arrow" },
   { id: "box", label: "Box", icon: "box" },
 ];
@@ -56,6 +62,10 @@ function SnapChip(p: { s: Snapshot; sid: string }) {
     showMenu(
       e.currentTarget as HTMLElement,
       [
+        ...(chat() && p.s.kind === "video" ? [
+          { label: "Send frames to agent", run: () => void sendRecording(p.sid, p.s.name, false) },
+          { label: "Send frames and narration", run: () => void sendRecording(p.sid, p.s.name, true) },
+        ] : []),
         ...(chat() && p.s.kind === "image"
           ? [{ label: "Add to the message", run: () => void attach(p.sid, p.s).catch((x: Error) => toast(x.message, "error")) }]
           : []),
@@ -92,8 +102,34 @@ function SnapChip(p: { s: Snapshot; sid: string }) {
 }
 
 /** The capture bar above a session: pick a window, draw on it, take screenshots and recordings for the session. */
+function RecordingControls() {
+  return (
+    <>
+      <button class="btn small danger" onClick={() => void stopRecording()}>
+        <Icon name="stop" size={12} />
+        Stop {clock(elapsed())}
+      </button>
+      <button class="btn small" onClick={() => void stopRecording(true)}>Discard recording</button>
+    </>
+  );
+}
+
+export function RecordingStatus() {
+  return (
+    <Show when={snap.recording && snap.sid && (snap.sid !== focusedId() || st.view !== "terminal")}>
+      <div class="snapbar" role="toolbar" aria-label="Recording in progress">
+        <Icon name="record" size={12} class="rec-dot" />
+        <button class="btn small" onClick={() => openSession(snap.sid!)}>Recording for {st.sessions[snap.sid!]?.title}</button>
+        <RecordingControls />
+      </div>
+    </Show>
+  );
+}
+
 export function SnapBar() {
+  const [mic, setMic] = createSignal(false);
   const sid = () => snap.sid;
+  createEffect(() => { sid(); setMic(false); });
   createEffect(() => {
     const id = sid();
     const s = id ? st.sessions[id] : undefined;
@@ -106,9 +142,16 @@ export function SnapBar() {
   const ready = () => !!snap.check?.screenshot;
   const busy = () => !!snap.working || !!snap.countdown;
   return (
-    <Show when={sid() && sid() === st.active && st.view === "terminal"}>
+    <Show when={sid() && sid() === focusedId() && st.view === "terminal"}>
       <div class="snapbar" role="toolbar" aria-label="Snapshots">
         <Icon name="camera" size={15} class="snap-mark" />
+        <Show when={pendingCapture()}>
+          {(item) => <>
+            <span class="snap-note">Upload failed · local copy until {new Date(item().expires).toLocaleTimeString()}</span>
+            <button class="btn small primary" disabled={busy()} onClick={() => void retryCapture()}>{item().send ? "Retry and send" : "Retry upload"}</button>
+            <button class="btn small" disabled={busy()} onClick={() => discardPending()}>Discard local copy</button>
+          </>}
+        </Show>
         <Show
           when={ready()}
           fallback={
@@ -121,12 +164,14 @@ export function SnapBar() {
         >
           <select
             class="snap-window"
-            aria-label="Window to capture"
+            disabled={!!snap.recording || busy()}
+            title={snap.target?.startsWith("screen:") ? "Everything visible on this display will be captured, including notifications" : "Capture a window or entire screen"}
+            aria-label="Window or screen to capture"
             onFocus={() => void refreshWindows()}
             onChange={(e) => void pickWindow(e.currentTarget.value || null)}
           >
             <option value="" selected={!snap.target}>
-              Choose a window…
+              Choose a window or screen…
             </option>
             <For each={snap.windows}>
               {(w) => (
@@ -136,14 +181,23 @@ export function SnapBar() {
               )}
             </For>
           </select>
+          <button
+            class="btn small"
+            aria-label="Global capture shortcuts"
+            aria-pressed={!!snap.shortcuts}
+            title={snap.shortcuts ? "Release global shortcuts" : "Ask the desktop for global Stop and Draw shortcuts until Snapshots closes"}
+            onClick={() => void globalControls(!snap.shortcuts && !snap.requesting)}
+          >
+            {snap.requesting ? "Cancel shortcut request" : snap.shortcuts ?? "Global shortcuts"}
+          </button>
           <div class="snap-group" role="group" aria-label="Draw">
             <button
               classList={{ "icon-btn": true, on: snap.draw }}
               aria-pressed={snap.draw}
               disabled={!snap.target}
               onClick={() => setDraw(!snap.draw)}
-              title={snap.draw ? "Stop drawing (Esc)" : "Draw on the window"}
-              aria-label="Draw on the window"
+              title={snap.draw ? "Stop drawing (Esc)" : "Draw on the capture"}
+              aria-label="Draw on the capture"
             >
               <Icon name="pencil" size={15} />
             </button>
@@ -188,28 +242,34 @@ export function SnapBar() {
             </button>
           </div>
           <div class="snap-group">
-            <button class="btn small" disabled={!snap.target || busy()} onClick={() => void shoot()}>
+            <button class="btn small" disabled={!snap.target || busy() || !!pendingCapture() || !!snap.recording} onClick={() => void shoot()}>
               <Icon name="camera" size={14} />
               {snap.countdown ? `${snap.countdown}…` : "Screenshot"}
             </button>
+            <label title="Include the default microphone in the video sent to this session’s machine">
+              <input type="checkbox" checked={mic()} disabled={!!snap.recording || busy()} onChange={e => setMic(e.currentTarget.checked)} /> Mic
+            </label>
             <Show
               when={snap.recording}
-              fallback={
+              fallback={<>
+                <Show when={st.sessions[snap.sid ?? ""]?.view === "chat"}>
+                  <button class="btn small primary" disabled={!snap.target || busy() || !!pendingCapture() || !snap.check?.record}
+                    title="On stop, send frames and transcribed narration to this chat, then delete the video"
+                    onClick={() => void record(mic(),true)}>Record for agent</button>
+                </Show>
                 <button
                   class="btn small"
-                  disabled={!snap.target || busy() || !snap.check?.record}
-                  onClick={() => void record()}
+                  disabled={!snap.target || busy() || !!pendingCapture() || !snap.check?.record}
+                  onClick={() => void record(mic())}
                   title={snap.check?.record ? "" : "Needs wf-recorder"}
                 >
                   <Icon name="record" size={12} class="rec-dot" />
                   Record
                 </button>
+              </>
               }
             >
-              <button class="btn small danger" onClick={() => void stopRecording()}>
-                <Icon name="stop" size={12} />
-                Stop {clock(elapsed())}
-              </button>
+              <RecordingControls />
             </Show>
           </div>
         </Show>
@@ -222,7 +282,7 @@ export function SnapBar() {
         <button class="icon-btn small" onClick={() => openSettings("snapshots")} title="Snapshot settings" aria-label="Snapshot settings">
           <Icon name="gear" size={14} />
         </button>
-        <button class="icon-btn small" onClick={() => void closeSnapshots()} title="Close Snapshots" aria-label="Close Snapshots">
+        <button class="icon-btn small" disabled={!!snap.recording || busy()} onClick={() => void closeSnapshots()} title="Close Snapshots" aria-label="Close Snapshots">
           <Icon name="x" size={14} />
         </button>
       </div>

@@ -6,5 +6,8 @@
   "type": "module",
   "dependencies": {
     "@saturn/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "test-websocket": "npm:ws@8.23.1"
   }
 }

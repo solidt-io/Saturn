@@ -336,7 +336,24 @@ async fn daemon_socket(o: &DriverOpts) -> Option<String> {
 }
 
 async fn connect_ws(sock: &str, events: mpsc::UnboundedSender<ProcEvent>) -> Option<Wire> {
-    let stream = tokio::net::UnixStream::connect(sock).await.ok()?;
+    // A daemon can report its socket before listen() completes. Retry only
+    // transient local connection errors, before any RPC has been sent.
+    let mut delay = 25;
+    let stream = loop {
+        match tokio::net::UnixStream::connect(sock).await {
+            Ok(stream) => break stream,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) && delay <= 800 =>
+            {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                delay *= 2;
+            }
+            Err(_) => return None,
+        }
+    };
     let (ws, _) = tokio_tungstenite::client_async("ws://localhost/", stream)
         .await
         .ok()?;
@@ -382,7 +399,9 @@ async fn connect_ws(sock: &str, events: mpsc::UnboundedSender<ProcEvent>) -> Opt
 async fn connect(o: &DriverOpts) -> (Wire, mpsc::UnboundedReceiver<ProcEvent>) {
     if let Some(sock) = daemon_socket(o).await {
         let (events, rx) = mpsc::unbounded_channel();
-        if let Some(w) = connect_ws(&sock, events).await {
+        if let Ok(Some(w)) =
+            tokio::time::timeout(Duration::from_secs(4), connect_ws(&sock, events)).await
+        {
             return (w, rx);
         }
     }
@@ -445,6 +464,7 @@ struct State {
     thread: String,
     effort: Option<Effort>,
     turn: Option<String>,
+    prediction: Option<String>,
     queue: Vec<Prompt>,
 }
 
@@ -479,6 +499,7 @@ impl CodexDriver {
                 thread: String::new(),
                 effort: None,
                 turn: None,
+                prediction: None,
                 queue: Vec::new(),
             }),
             next: AtomicU64::new(1),
@@ -710,7 +731,11 @@ impl Shared {
             return;
         };
         match method {
+            "account/rateLimits/updated" => {
+                log.plan_limits("codex", json!({"rateLimits":params.val("rateLimits")}))
+            }
             "turn/started" => {
+                st.prediction = None;
                 st.turn = Some(params.obj("turn").str("id").to_string());
                 log.set_busy(true);
             }
@@ -726,9 +751,32 @@ impl Shared {
                 if turn.str("status") == "failed" && !err.is_empty() {
                     log.notice(err, Tone::Error);
                 }
-                st.turn = None;
+                let completed = st.turn.take();
                 st.requests.clear();
                 log.set_busy(false);
+                if log.suggestions
+                    && turn.str("status") == "completed"
+                    && completed.as_deref() == Some(turn.str("id"))
+                    && !turn.str("id").is_empty()
+                    && !st.thread.is_empty()
+                {
+                    // Ignore unsupported-method replies on older servers. Only a
+                    // matching prediction notification may populate the draft hint.
+                    st.prediction = completed;
+                    let id = self.next.fetch_add(1, Ordering::SeqCst);
+                    self.post(&json!({"id":id,"method":"thread/prediction/request","params":{"threadId":st.thread,"sourceTurnId":st.prediction}}));
+                }
+            }
+            "thread/prediction/updated"
+                if params.str("threadId") == st.thread
+                    && st.prediction.as_deref() == Some(params.str("sourceTurnId"))
+                    && !self.stopping.load(Ordering::SeqCst) =>
+            {
+                st.prediction = None;
+                let result = params.obj("result");
+                if result.str("type") == "completed" {
+                    log.suggest(result.str("text"));
+                }
             }
             "item/started" | "item/completed" => {
                 let Some(mut it) = codex_item(params.val("item"), &self.cwd, Some(&self.images))
@@ -1099,6 +1147,26 @@ mod tests {
             Some(ChatItem::Tool { name, output: Some(o), status: ToolStatus::Done, .. }) if name == "notes.search" && o == "found"
         ));
         assert_eq!(c(json!({ "type": "somethingNew", "id": "x" })), None);
+    }
+
+    #[tokio::test]
+    async fn connects_when_the_shared_socket_appears_after_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("late.sock");
+        let (events, _rx) = mpsc::unbounded_channel();
+        let server = async {
+            tokio::time::sleep(Duration::from_millis(55)).await;
+            let listener = tokio::net::UnixListener::bind(&path).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(stream).await.unwrap()
+        };
+        let (wire, _server) = tokio::time::timeout(Duration::from_secs(4), async {
+            tokio::join!(connect_ws(path.to_str().unwrap(), events), server)
+        })
+        .await
+        .unwrap();
+        assert!(matches!(wire, Some(Wire::Ws(_))));
+        wire.unwrap().close();
     }
 
     #[test]

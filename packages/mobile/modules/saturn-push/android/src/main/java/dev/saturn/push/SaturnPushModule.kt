@@ -53,6 +53,10 @@ class SaturnPushModule : Module() {
       Endpoints.all(context)
     }
 
+    Function("setPreviews") { on: Boolean ->
+      Notes.setPreviews(context, on)
+    }
+
     Function("setForeground") { on: Boolean ->
       Endpoints.foreground = on
     }

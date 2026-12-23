@@ -1,5 +1,5 @@
 {
-  description = "Saturn, a terminal-first workspace for working with coding agents";
+  description = "Saturn, a desktop app and server for coding agent sessions";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,7 +16,8 @@
         cp ${pkgs.glib.getSchemaPath pkgs.gtk3}/*.xml ${pkgs.glib.getSchemaPath pkgs.gsettings-desktop-schemas}/*.xml $dir/
         glib-compile-schemas $dir
       '';
-      webkitLibs = pkgs: with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib cairo pango gdk-pixbuf atk ];
+      mediaPlugins = pkgs: with pkgs.gst_all_1; [ gst-plugins-base gst-plugins-good gst-plugins-bad gst-libav ];
+      webkitLibs = pkgs: with pkgs; [ webkitgtk_4_1 gtk3 libsoup_3 glib cairo pango gdk-pixbuf atk ] ++ mediaPlugins pkgs;
       # The versions React Native's gradle/libs.versions.toml asks for; bump them with react-native.
       android = system:
         let
@@ -63,7 +64,7 @@
           buildInputs = webkitLibs pkgs ++ [ pkgs.gsettings-desktop-schemas pkgs.sqlite ];
           # Snapshots run grim and wf-recorder; ones the user has installed come first.
           preFixup = ''
-            gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim pkgs.wf-recorder ]})
+            gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp ]})
           '';
           # The tests run git, sh and real sockets; run them with cargo test in the dev shell.
           doCheck = false;
@@ -76,12 +77,13 @@
         mobile = android pkgs.stdenv.hostPlatform.system;
         default = pkgs.mkShell {
           packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.wf-recorder ];
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp pkgs.xvfb-run pkgs.xwininfo pkgs.xdotool pkgs.python3 pkgs.dbus ];
           # The desktop host (wry/tao) links WebKitGTK and GTK.
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (webkitLibs pkgs);
           # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;
           # keep the playwright version in packages/desktop/package.json equal to pkgs.playwright-driver.version.
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+            export GST_PLUGIN_SYSTEM_PATH_1_0=${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" (mediaPlugins pkgs)}:''${GST_PLUGIN_SYSTEM_PATH_1_0:-}
             export XDG_DATA_DIRS=${schemas pkgs}:''${XDG_DATA_DIRS:-/usr/local/share:/usr/share}
             export PLAYWRIGHT_BROWSERS_PATH=${pkgs.playwright-driver.browsers}
             export PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1

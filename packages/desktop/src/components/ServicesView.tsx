@@ -297,7 +297,7 @@ export function ServicesView() {
     <div class="page services">
       <div class="page-head">
         <div>
-          <h1>Services</h1>
+          <h1>Docker Compose</h1>
           <Show when={session()}>
             <p class="page-sub">
               {projectName(session()!)} · {session()!.branch ?? "no branch"}
@@ -328,7 +328,7 @@ export function ServicesView() {
             <p>
               {picked() !== null
                 ? `Nothing is running on ${machine() ?? machineName(null)}. Open a session there first.`
-                : "Open a session first. Services follow the checkout of the session you are in."}
+                : "Open a thread to manage Docker Compose in its checkout."}
             </p>
           </div>
         }

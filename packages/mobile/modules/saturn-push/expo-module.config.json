@@ -1,6 +1,6 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["dev.saturn.push.SaturnPushModule"]
+    "modules": ["dev.saturn.push.SaturnPushModule", "dev.saturn.push.SaturnUpdatesModule"]
   }
 }

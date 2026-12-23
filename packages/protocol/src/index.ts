@@ -101,6 +101,8 @@ export type ChatAnswers = Record<string, string[]>;
 export type ApprovalDecision = "allow" | "always" | "deny";
 
 export interface ChatState {
+  suggestions?: boolean;
+  suggestion?: string | null;
   sessionId: string;
   items: ChatItem[];
   busy: boolean;
@@ -303,6 +305,8 @@ export interface Sample {
 
 /** Tokens per agent, model and hour; cost is in US dollars and null when the agent does not price it. */
 export interface Spend {
+  sessionId?: string;
+  unpriced?: number;
   agent: string;
   model: string;
   hour: number;
@@ -750,6 +754,8 @@ export interface TaskPr {
 
 /** A phone's UnifiedPush registration, one for each machine it paired with. */
 export interface PushDevice {
+  previews?: boolean;
+  relay?: boolean;
   endpoint: string;
   /** The phone's P-256 key and auth secret (base64url) the message is encrypted for, so the push server sees none of it. */
   p256dh: string;
@@ -763,13 +769,178 @@ export interface PushDevice {
 
 /** The decrypted push message. "dismiss" takes the notification away when an approval was answered elsewhere. */
 export interface PushNote {
+  environment?: string;
   kind: "approval" | "done" | "dismiss" | "test";
   session: string;
   title: string;
   body: string;
 }
 
+export interface HubSettings {
+  enabled: boolean;
+  organization: string;
+  members: string[];
+  joined: string | null;
+}
+
+export interface HubComment {
+  id: number;
+  issue: number;
+  author: string | null;
+  created: number;
+  body: string;
+}
+export interface HubIssue {
+  priority?: "none" | "urgent" | "high" | "normal" | "low";
+  parent?: number | null;
+  id: number;
+  version: number;
+  title: string;
+  body: string;
+  stage: "backlog" | "ready" | "doing" | "review" | "done";
+  assignee: string;
+  labels: string[];
+}
+
+export interface HubActivity {
+  version: number;
+  author: string | null;
+  created: number;
+  summary: string;
+}
+export interface HubBoard {
+  activity?: HubActivity[];
+  revision: string;
+  unchanged: boolean;
+  organization: string;
+  members: string[];
+  issues: HubIssue[];
+  comments: HubComment[];
+}
+
+export interface HistoryEntry {
+  excluded?: boolean;
+  id: string;
+  title: string;
+  at: number;
+}
+export interface HubEnvironment {
+  name: string;
+  online: boolean;
+}
+
+export interface Design {
+  version: number;
+  html: string;
+  css: string;
+  purposes: Record<string, string>;
+  strokes: [number, number][][];
+}
+export interface WorkerEntry {
+  base?: string | null;
+  previous?: WorkerTarget[];
+  job: string;
+  machine: string | null;
+  session: string | null;
+  created: number;
+  prompt: string;
+  state: "pending" | "paused" | "launching" | "launched" | "check";
+}
+export interface WorkerJob { job: string; machine: string; session: string }
+export interface WorkerTarget { followups?:boolean; machine: string; projectId: string; agent: string; model: string; limit?: number; maxCpu?: number | null; minFreeMiB?: number }
+export interface BotProfile {
+  id?: string;
+  name: string;
+  projectId: string;
+  agent: string;
+  model: string;
+  instructions: string;
+  memory: string;
+  task: string;
+  intervalHours: number;
+}
+
+export interface Bot extends BotProfile {
+  id: string;
+  nextRun: number | null;
+  lastRun: number | null;
+  lastError: string | null;
+  threads: string[];
+}
+
+export const botSchedules = [
+  { hours: 0, label: "Manual" }, { hours: 1, label: "Hourly" }, { hours: 6, label: "Every 6 hours" },
+  { hours: 24, label: "Daily" }, { hours: 168, label: "Weekly" },
+];
+
+export function newBot(projectId: string, agent: string): BotProfile {
+  return { name: "", projectId, agent, model: "", instructions: "", memory: "", task: "", intervalHours: 0 };
+}
+
+export interface GitSnapshot {
+  token: string;
+  tip: string;
+  size: number;
+  dirty: boolean;
+  common: string | null;
+  count: number;
+  files: string[];
+}
+
+export interface TransferOps {
+  have: [{project:string; repo:string; branch:string}, string[]];
+  prepare: [{id:string; have:string[]}, GitSnapshot];
+  begin: [Record<never,never>, string];
+  read: [{token:string; offset:number}, {data:string; size:number}];
+  append: [{token:string; offset:number; data:string}, boolean];
+  import: [{token:string; project:string; repo:string; tip:string}, boolean];
+  drop: [{token:string}, boolean];
+}
+
 export interface Methods {
+  "workspace.transfer": { params: {op:keyof TransferOps} & TransferOps[keyof TransferOps][0]; result: TransferOps[keyof TransferOps][1] };
+  "bots.list": { params: {}; result: Bot[] };
+  "bots.save": { params: BotProfile; result: Bot };
+  "bots.run": { params: { id: string; task?: string }; result: Session };
+  "bots.delete": { params: { id: string }; result: boolean };
+  "workers.capacity": { params: Record<string, never>; result: {active:number; cpu:number|null; freeMiB:number|null} };
+  "workers.queue": { params: { parent: string }; result: WorkerEntry[] };
+  "workers.pending": { params: { parent: string }; result: Omit<WorkerEntry, "prompt">[] };
+  "workers.enqueue": { params: { parent: string; prompt:string; machine?:string; sameCommit?:boolean }; result: {job:string;base?:string|null} };
+  "workers.dismiss": { params: { parent: string; job:string }; result: boolean };
+  "workers.cancel": { params: { parent: string; job:string }; result: boolean };
+  "workers.resume": { params: { parent: string; job:string }; result: boolean };
+  "workers.jobs": { params: { parent: string }; result: WorkerJob[] };
+  "workers.list": {params:{parent:string};result:WorkerTarget[]};
+  "workers.configure": {params:{parent:string;targets:WorkerTarget[]};result:boolean};
+  "workers.start": {params:{parent:string;prompt:string;machine?:string;wait?:number;sameCommit?:boolean};result:{job:string;session:string;machine:string;branch:string;base?:string|null}};
+  "workers.send": {params:{parent:string;job:string;prompt:string};result:boolean};
+  "workers.result": {params:{parent:string;job:string;wait?:number};result:{machine:string;job:string;task:Task & {checkout?:{commit:string;dirty:boolean}}}};
+  "design.propose": { params: { session: string; version: number } & Partial<Pick<Design, "html" | "css" | "purposes">>; result: number };
+  "design.proposals": { params: { projectId: string }; result: { id: number; session: string; version: number }[] };
+  "design.preview": { params: { projectId: string; proposal: number }; result: Design };
+  "design.dismiss": { params: { projectId: string; proposal: number }; result: boolean };
+  "design.history": { params: { projectId: string }; result: number[] };
+  "design.read": { params: { projectId: string; version?: number; revision?: number }; result: Design | null };
+  "design.save": { params: { projectId: string; version: number; proposal?: number } & Partial<Design>; result: Design };
+  "hub.history.exclude": { params: {name: string; session: string; excluded: boolean}; result: boolean };
+  "hub.history.list": { params: { name: string; includeExcluded?: boolean }; result: HistoryEntry[] };
+  "hub.history.read": { params: { name: string; session: string }; result: { at: number; items: ChatItem[] } };
+  "hub.historySaved": { params: { enabled?: boolean }; result: boolean };
+  "hub.historySetting": { params: { enabled?: boolean }; result: boolean };
+  "hub.environments": { params: Record<string, never>; result: HubEnvironment[] };
+  "hub.pty": {
+    params: {name:string; method:"pty.attach"|"pty.input"|"pty.resize"|"pty.detach"; params:{id:string;data?:string;cols?:number;rows?:number}};
+    result: {scrollback:string} | null;
+  };
+  "hub.call": { params: { name: string; method: string; params: unknown }; result: unknown };
+  "hub.settings": { params: Record<string, never>; result: HubSettings };
+  "hub.configure": { params: { enabled: boolean; organization: string }; result: HubSettings };
+  "hub.invite": { params: { name: string }; result: string };
+  "hub.revoke": { params: { name: string }; result: HubSettings };
+  "hub.join": { params: { url: string; token: string }; result: HubSettings };
+  "hub.leave": { params: Record<string, never>; result: HubSettings };
+  "hub.issues": { params: { action: "list" } | {action:"poll"; revision:string} | { action: "save"; issue: HubIssue } | { action:"thread"; issue:number } | { action:"comment"; issue:number; body:string }; result: HubBoard };
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };
   "projects.add": { params: { name?: string; paths: string[] }; result: Project };
@@ -782,6 +953,7 @@ export interface Methods {
     result: { current: string | null; default?: string | null; branches: string[] };
   };
   "sessions.list": { params: { archived?: boolean }; result: Session[] };
+  "sessions.shellHere": { params: { id: string }; result: Session };
   "sessions.create": {
     params: {
       projectId: string;
@@ -798,10 +970,12 @@ export interface Methods {
   "sessions.kill": { params: { id: string }; result: null };
   "sessions.restart": { params: { id: string }; result: Session };
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
+  "chat.suggestions": { params: { id: string; enabled: boolean }; result: boolean };
   "chat.get": { params: { id: string }; result: ChatState };
   /** The chats that are working or waiting on an approval; the rest are idle. */
   "chat.statuses": { params: Record<string, never>; result: Events["chat.status"][] };
   /** The VAPID public key a phone registers with its UnifiedPush distributor for this machine. */
+  "push.resolve": { params: {id:string}; result: {environment:string|null;session:string}|null };
   "push.key": { params: Record<string, never>; result: { key: string } };
   "push.register": { params: PushDevice; result: null };
   "push.unregister": { params: { endpoint: string }; result: null };
@@ -823,7 +997,7 @@ export interface Methods {
   "tasks.list": { params: { parent: string }; result: Task[] };
   "tasks.send": { params: { id: string; text: string }; result: Task };
   "tasks.stop": { params: { id: string }; result: Task };
-  "sessions.search": { params: { query: string; projectId?: string; limit?: number }; result: SessionHit[] };
+  "sessions.search": { params: { query: string; settledOnly?: boolean; projectId?: string; limit?: number }; result: SessionHit[] };
   "sessions.settle": { params: { id: string; notes?: string; dryRun?: boolean }; result: SettleResult };
   "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };
   "pty.detach": { params: { id: string }; result: null };
@@ -858,18 +1032,22 @@ export interface Methods {
     };
     result: Session;
   };
+  "editor.read": { params: { sessionId: string; path: string }; result: { text: string; revision: string } };
+  "editor.save": { params: { sessionId: string; path: string; revision: string; text: string }; result: { revision: string } };
   "editor.open": { params: { sessionId: string; file: string; line?: number | null }; result: Session };
   "tests.run": { params: { sessionId: string; name: string }; result: TestRun };
   "tests.list": { params: { sessionId: string }; result: TestRun[] };
   "commands.run": { params: { sessionId: string; name: string }; result: Session };
   "usage.get": { params: { refresh?: boolean }; result: Usage };
   /** check looks up the channel now; channel switches to another one first. */
+  "android.latest": { params: Record<string, never>; result: {versionCode:number;sha256:string;size:number} | null };
+  "android.read": { params: {sha256:string;offset:number}; result:string };
   "update.status": { params: { check?: boolean; channel?: string }; result: UpdateStatus };
   /** Installs the channel's build (saving it as the channel) and restarts saturnd. */
   "update.run": { params: { channel?: string }; result: UpdateStatus };
   "update.rollback": { params: Record<string, never>; result: UpdateStatus };
   "update.agent": { params: { name: string }; result: UpdateStatus };
-  "usage.spend": { params: { since: number }; result: Spend[] };
+  "usage.spend": { params: { since: number; bySession?: boolean }; result: Spend[] };
   "usage.history": { params: { since: number; points?: number }; result: Sample[] };
   "worktrees.list": { params: Record<string, never>; result: Worktrees };
   "worktrees.set": { params: { cleanup?: boolean; idleDays?: number }; result: Worktrees };
@@ -912,7 +1090,9 @@ export interface Methods {
   "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
   "snapshots.list": { params: { session: string }; result: Snapshot[] };
   /** data is base64; append adds to the end, so a long recording can go in pieces under the message size limit. */
-  "snapshots.write": { params: { session: string; name: string; data: string; append?: boolean }; result: Snapshot };
+  "snapshots.write": { params: { session: string; name: string; data: string; append?: boolean; offset?: number; eof?: boolean }; result: Snapshot };
+  "voice.transcribe": { params: { data: string; m4a?: boolean; language?: "auto" | "da" | "en" }; result: string };
+  "snapshots.send": { params: { session: string; name: string; microphone: boolean; cleanup?: boolean; marks?: number[]; language?: "auto" | "da" | "en" }; result: boolean | null };
   "snapshots.read": { params: { session: string; name: string }; result: ImageUpload };
   "snapshots.remove": { params: { session: string; name: string }; result: null };
   "plugins.get": { params: Record<string, never>; result: PluginState };
@@ -964,6 +1144,10 @@ export type Params<M extends Method> = Methods[M]["params"];
 export type Result<M extends Method> = Methods[M]["result"];
 
 export interface Events {
+  "hub.environments": HubEnvironment[];
+  "hub.connection": HubEnvironment;
+  "hub.pty.data": {name:string; id:string; data:string};
+  "hub.event": { name: string; event: string; data: unknown };
   "session.changed": Session;
   "session.removed": { id: string };
   "session.settled": { id: string; path: string; summarized: boolean; error: string | null };
@@ -971,6 +1155,7 @@ export interface Events {
   "project.removed": { id: string };
   "pty.data": { id: string; data: string };
   "pty.exit": { id: string; code: number | null };
+  "chat.suggestion": { sessionId: string; enabled: boolean; text: string | null };
   "chat.reset": ChatState;
   "chat.item": { sessionId: string; item: ChatItem };
   /** Appends streamed text to an item: the text of a message or reasoning, or the output of a tool. */

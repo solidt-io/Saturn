@@ -52,12 +52,35 @@
       body.bare .hint {
         display: none;
       }
+      .tools {
+        display:none; position:fixed; bottom:10px; left:50%; transform:translateX(-50%);
+        max-width:calc(100% - 24px); flex-wrap:wrap; justify-content:center;
+        padding:5px; gap:3px; background:#16181ef5; border:1px solid #ffffff36;
+        border-radius:14px; box-shadow:0 4px 18px #0005; cursor:default;
+      }
+      body.draw:not(.bare) .tools, body.draw.recording.reveal .tools {display:flex}
+      .tools button { color:#eee; border:none; font:600 12px system-ui; background:transparent;
+        padding:7px 8px; border-radius:9px; cursor:pointer }
+      .tools button:hover,.tools button:focus-visible { background:#ffffff25 }
+      .tools button[aria-pressed=true] { color:#102031; background:#a7d6ff }
+      .tools #stop { display:none; background:#b82535; color:white }
+      body.recording .tools #stop { display:block }
     </style>
   </head>
   <body>
     <canvas></canvas>
     <div class="frame"></div>
     <div class="hint">Drawing · Esc to stop · Ctrl+Z to undo</div>
+    <div class="tools" role="group" aria-label="Drawing tools">
+      <button data-tool="pen">Pen</button>
+      <button data-tool="highlight" title="Disappears after ten seconds">10s</button>
+      <button data-tool="arrow">Arrow</button>
+      <button data-tool="box">Box</button>
+      <button id="undo">Undo</button>
+      <button id="clear">Clear</button>
+      <button id="interact" title="Return pointer input to the window">Interact</button>
+      <button id="stop">Stop</button>
+    </div>
     <script type="module" src="./overlay.ts"></script>
   </body>
 </html>

@@ -4,12 +4,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import "@xterm/xterm/css/xterm.css";
-import { call, connOf, onPty, st } from "../state.ts";
+import { call, callOn, connOf, listenOn, onPty, st } from "../state.ts";
 import { combo, isAppShortcut, keyOf } from "../keys.ts";
 import { termTheme } from "../theme.ts";
 import { openLink } from "../browser.ts";
 
-export function Terminal(p: { id: string; visible: boolean }) {
+export function Terminal(p: { id: string; visible: boolean; focused:boolean; via?: {hub:string|null; name:string} }) {
   let el!: HTMLDivElement;
 
   onMount(() => {
@@ -35,19 +35,28 @@ export function Terminal(p: { id: string; visible: boolean }) {
 
     let ready = false;
     let queue: string[] = [];
-    const off = onPty(
+    const route = p.via;
+    const remote = (method: "pty.attach"|"pty.resize"|"pty.input"|"pty.detach", args = {}) =>
+      callOn(route!.hub,"hub.pty",{name:route!.name,method,params:{id:p.id,...args}});
+    const write = (data:string) => ready ? term.write(data) : queue.push(data);
+    const off = route ? listenOn(route.hub,"hub.pty.data", event => {
+      if (event.name === route.name && event.id === p.id) write(event.data);
+    }) : onPty(
       p.id,
-      (d) => (ready ? term.write(d) : queue.push(d)),
+      write,
       () => {},
     );
 
     const attach = async (reset: boolean): Promise<void> => {
       ready = false;
+      el.setAttribute("aria-busy","true");
       queue = [];
       try {
         fit.fit();
       } catch {}
-      const r = await call("pty.attach", { id: p.id, cols: term.cols, rows: term.rows }).catch(() => null);
+      const size = {cols:term.cols, rows:term.rows};
+      const r = await (route ? remote("pty.attach",size) : call("pty.attach",{id:p.id,...size}))
+        .catch((e:Error) => {if(route) term.writeln("Unable to connect: " + e.message); return null;});
       if (!r) return;
       if (reset) term.reset();
       term.write(r.scrollback);
@@ -61,6 +70,7 @@ export function Terminal(p: { id: string; visible: boolean }) {
       );
       queue = [];
       ready = true;
+      el.setAttribute("aria-busy","false");
     };
 
     term.attachCustomKeyEventHandler((e) => {
@@ -77,8 +87,16 @@ export function Terminal(p: { id: string; visible: boolean }) {
       }
       return !isAppShortcut(e);
     });
-    term.onData((data) => void call("pty.input", { id: p.id, data }).catch(() => {}));
-    term.onResize(({ cols, rows }) => void call("pty.resize", { id: p.id, cols, rows }).catch(() => {}));
+    term.onData((data) => {
+      if (route && !ready) return;
+      void (route ? remote("pty.input",{data}) : call("pty.input",{id:p.id,data})).catch(() => {
+        if (route && ready) { ready=false; term.writeln("\r\nConnection lost. Reopen this terminal."); }
+      });
+    });
+    term.onResize(({ cols, rows }) => {
+      if (route && !ready) return;
+      void (route ? remote("pty.resize",{cols,rows}) : call("pty.resize",{id:p.id,cols,rows})).catch(() => {});
+    });
 
     const ro = new ResizeObserver(() => {
       if (!p.visible || !el.offsetWidth) return;
@@ -92,7 +110,10 @@ export function Terminal(p: { id: string; visible: boolean }) {
 
     let first = true;
     createEffect(() => {
-      if (connOf(p.id) !== "open") return;
+      if ((route ? (route.hub ? st.machines[route.hub]?.conn : st.conn) : connOf(p.id)) !== "open") {
+        if (route && ready) { ready=false; term.writeln("\r\nHub disconnected. Waiting to reconnect…"); }
+        return;
+      }
       void attach(!first);
       first = false;
     });
@@ -102,15 +123,16 @@ export function Terminal(p: { id: string; visible: boolean }) {
         try {
           fit.fit();
         } catch {}
-        if (!st.palette && !st.composer) term.focus();
+        if (p.focused && !st.palette && !st.composer && !document.activeElement?.matches(".pane-divider")) term.focus();
       });
     });
     createEffect(() => {
-      if (p.visible && !st.palette && !st.composer && !st.suggest) requestAnimationFrame(() => term.focus());
+      if (p.focused && !st.palette && !st.composer && !st.suggest) requestAnimationFrame(() => {if(p.focused && !document.activeElement?.matches(".pane-divider"))term.focus();});
     });
 
     onCleanup(() => {
       off();
+      void (route ? remote("pty.detach") : call("pty.detach",{id:p.id})).catch(()=>{});
       ro.disconnect();
       term.dispose();
     });
