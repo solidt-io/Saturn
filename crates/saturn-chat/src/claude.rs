@@ -7,7 +7,7 @@ use regex::Regex;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatDriver, ChatItem, ChatQuestion, Tone,
-    ToolStatus,
+    ToolStatus, ToolTime,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -297,6 +297,7 @@ impl ClaudeReader {
                                 output: Some(result_text(c.val("content"), !images.is_empty())),
                                 status,
                                 images,
+                                time: ToolTime::default(),
                             });
                         }
                     }
@@ -364,6 +365,7 @@ impl ClaudeReader {
                         output,
                         status,
                         images,
+                        time: ToolTime::default(),
                     });
                 }
                 _ => {}
@@ -433,6 +435,9 @@ pub fn claude_history(file: &Path, cwd: &str, images: Option<&ImageStore>) -> Ve
             continue;
         }
         if let Ok(Value::Object(m)) = serde_json::from_str::<Value>(line) {
+            buf.clock = chrono::DateTime::parse_from_rfc3339(m.str("timestamp"))
+                .ok()
+                .map(|t| t.timestamp_millis());
             reader.message(&mut buf, &m);
         }
     }
@@ -1069,6 +1074,22 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn times_tool_calls_by_the_transcript() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("s.jsonl");
+        let lines = [
+            json!({ "type": "assistant", "timestamp": "1970-01-01T00:00:01.000Z", "message": { "id": "m1", "content": [{ "type": "tool_use", "id": "t1", "name": "Bash", "input": { "command": "ls" } }] } }),
+            json!({ "type": "user", "timestamp": "1970-01-01T00:00:03.500Z", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "ok" }] } }),
+        ];
+        std::fs::write(&f, lines.map(|l| l.to_string()).join("\n")).unwrap();
+        let items = claude_history(&f, "/repo", None);
+        let [ChatItem::Tool { time, .. }] = items.as_slice() else {
+            panic!("no tool")
+        };
+        assert_eq!((time.started_at, time.ended_at), (Some(1000), Some(3500)));
     }
 
     #[test]

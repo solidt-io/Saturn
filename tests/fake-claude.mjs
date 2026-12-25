@@ -44,6 +44,17 @@ if (!args.includes("--input-format")) {
     out({ type: "result", subtype: "success", is_error: false, result: text, model_usage_since_last_result: { [flag("--model") || "fake-model"]: used } });
     if (args.includes("--prompt-suggestions")) out({ type: "prompt_suggestion", suggestion: "Run the tests" });
   };
+  // Three tool calls, the second failing, with a message after them; the last call takes a while.
+  const steps = async () => {
+    for (const [i, command] of ["ls src", "cat missing", "sleep 1"].entries()) {
+      const tid = `tool${process.pid}-${n}-${i}`;
+      const say = (m) => (out(m), log({ ...m, timestamp: new Date().toISOString() }));
+      say({ type: "assistant", uuid: `${tid}-a`, message: { id: `${tid}-m`, role: "assistant", content: [{ type: "tool_use", id: tid, name: "Bash", input: { command } }] } });
+      await new Promise((r) => setTimeout(r, i === 2 ? 1500 : 50));
+      say({ type: "user", uuid: `${tid}-r`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: tid, is_error: i === 1, content: `output of ${command}` }] } });
+    }
+    reply("all steps done");
+  };
   createInterface({ input: process.stdin }).on("line", (line) => {
     const m = JSON.parse(line);
     if (m.type === "user") {
@@ -54,6 +65,7 @@ if (!args.includes("--input-format")) {
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
+      else if (text.includes("steps")) void steps();
       else if (text.startsWith("picture")) {
         // Reads an image, links to a file, and leaves a command running.
         const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";

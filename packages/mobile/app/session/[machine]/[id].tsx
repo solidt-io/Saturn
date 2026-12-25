@@ -6,16 +6,16 @@ import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useHeaderHeight } from "expo-router/react-navigation";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { delegations } from "@saturn/protocol";
-import type { ChatItem, Result, Session } from "@saturn/protocol";
+import { chatRows, delegations } from "@saturn/protocol";
+import type { ChatRow, ChatRowOptions, Result, Session } from "@saturn/protocol";
 import { call, loadChat, useStore } from "../../../src/store.ts";
 import type { Machine } from "../../../src/store.ts";
-import { Approval, Assistant, Notice, Reasoning, TaskRow, ToolRow, UserBubble } from "../../../src/chat.tsx";
+import { Approval, Assistant, Notice, Reasoning, TaskRow, ToolRow, UserBubble, Work } from "../../../src/chat.tsx";
 import { describe } from "../../../src/status.ts";
 import { useColors } from "../../../src/theme.ts";
 import { HeaderButton, Banner, Button } from "../../../src/ui.tsx";
 
-type Row = { key: string; item: ChatItem; task: string | null } | { key: string; working: boolean };
+type Row = ChatRow | { key: string; working: boolean };
 
 /** ACP agents can only be opened in their CLI, or back, when their config says how. */
 function canSwitch(s: Session, m: Machine): boolean {
@@ -158,8 +158,8 @@ function ChatView({ machine, id, draft }: { machine: string; id: string; draft: 
   const chat = useStore((st) => st.machines[machine]!.chats[id]!);
   const sessions = useStore((st) => st.machines[machine]!.sessions);
   const app = useStore((st) => st.machines[machine]!.app);
-  const tools = (app.tool_calls as string | undefined) ?? "collapsed";
-  const reasoning = (app.reasoning as string | undefined) ?? "collapsed";
+  const tools = (app.tool_calls as ChatRowOptions["tools"] | undefined) ?? "collapsed";
+  const reasoning = (app.reasoning as ChatRowOptions["reasoning"] | undefined) ?? "collapsed";
   const steer = app.while_busy === "steer";
 
   const tasks = useMemo(() => {
@@ -170,17 +170,14 @@ function ChatView({ machine, id, draft }: { machine: string; id: string; draft: 
     return delegations(chat.items, kids);
   }, [chat.items, sessions, id]);
 
-  const lastId = chat.items.length ? chat.items[chat.items.length - 1].id : null;
+  const live = chat.busy && chat.items.length ? chat.items[chat.items.length - 1].id : null;
   const rows = useMemo(() => {
-    const out: Row[] = [];
-    for (const it of chat.items) {
-      if (it.kind === "tool" && tools === "hidden" && it.status === "done" && !tasks.has(it.id)) continue;
-      if (it.kind === "reasoning" && (reasoning === "hidden" || !it.text) && !(chat.busy && it.id === lastId)) continue;
-      out.push({ key: it.id, item: it, task: tasks.get(it.id) ?? null });
-    }
-    if (!chat.approvals.length && (chat.busy || chat.background)) out.push({ key: "working", working: chat.busy });
+    const out: Row[] = chatRows(chat.items, { tools, reasoning, tasks, live });
+    const last = out.at(-1);
+    const working = !!last && "work" in last && last.work.some((it) => it.id === live);
+    if (!chat.approvals.length && !working && (chat.busy || chat.background)) out.push({ key: "working", working: chat.busy });
     return out.reverse();
-  }, [chat.items, chat.busy, chat.background, chat.approvals.length, tools, reasoning, tasks, lastId]);
+  }, [chat.items, chat.busy, chat.background, chat.approvals.length, tools, reasoning, tasks, live]);
 
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={header} style={{ flex: 1 }}>
@@ -200,15 +197,17 @@ function ChatView({ machine, id, draft }: { machine: string; id: string; draft: 
                 <Text style={{ color: c.sec }}>{r.working ? "Working…" : `${chat.background} running in the background`}</Text>
               </View>
             );
+          if ("work" in r) return <Work items={r.work} machine={machine} live={live} expanded={tools === "expanded"} />;
           const it = r.item;
-          if (r.task) return <TaskRow machine={machine} id={r.task} />;
+          const task = tasks.get(it.id);
+          if (task) return <TaskRow machine={machine} id={task} />;
           switch (it.kind) {
             case "user":
               return <UserBubble item={it} machine={machine} />;
             case "assistant":
               return <Assistant text={it.text} from={{ machine, session: id, item: it.id }} />;
             case "reasoning":
-              return <Reasoning text={it.text} live={chat.busy && it.id === lastId} expanded={reasoning === "expanded"} />;
+              return <Reasoning text={it.text} live={it.id === live} expanded={reasoning === "expanded"} />;
             case "tool":
               return <ToolRow item={it} machine={machine} expanded={tools === "expanded"} />;
             case "notice":

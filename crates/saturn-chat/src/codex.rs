@@ -10,7 +10,7 @@ use saturn_base::agents::shared_codex_home;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, Tone,
-    ToolStatus,
+    ToolStatus, ToolTime,
 };
 use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -165,6 +165,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                     exit.is_null() || exit.as_f64() == Some(0.0),
                 ),
                 images: vec![],
+                time: ToolTime::default(),
             }
         }
         "fileChange" => {
@@ -185,6 +186,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                 output: None,
                 status: tool_status(it.val("status"), true),
                 images: vec![],
+                time: ToolTime::default(),
             }
         }
         "mcpToolCall" => {
@@ -198,6 +200,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                 output: mcp_output(it),
                 status: tool_status(it.val("status"), !truthy(it.val("error"))),
                 images: images.map_or_else(Vec::new, |s| mcp_images(it, s)),
+                time: ToolTime::default(),
             }
         }
         "dynamicToolCall" => ChatItem::Tool {
@@ -208,6 +211,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
             output: None,
             status: tool_status(it.val("status"), it.val("success") != &Value::Bool(false)),
             images: vec![],
+            time: ToolTime::default(),
         },
         "webSearch" => ChatItem::Tool {
             id,
@@ -217,6 +221,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
             output: None,
             status: ToolStatus::Done,
             images: vec![],
+            time: ToolTime::default(),
         },
         "imageView" => ChatItem::Tool {
             id,
@@ -226,6 +231,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
             output: None,
             status: ToolStatus::Done,
             images: picture(images, it.str("path")),
+            time: ToolTime::default(),
         },
         "imageGeneration" => ChatItem::Tool {
             id,
@@ -241,6 +247,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                 ToolStatus::Done
             },
             images: picture(images, it.str("savedPath")),
+            time: ToolTime::default(),
         },
         "contextCompaction" => ChatItem::Notice {
             id,
@@ -1137,6 +1144,7 @@ mod tests {
             output: output.map(String::from),
             status,
             images: vec![],
+            time: ToolTime::default(),
         }
     }
 
