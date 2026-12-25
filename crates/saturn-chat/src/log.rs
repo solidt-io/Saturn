@@ -210,9 +210,93 @@ impl Items for ItemBuffer {
     }
 }
 
+/// The shared timeline at the last switch. Native threads only contain their own turns.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Handoff {
+    items: Vec<ChatItem>,
+    seen: HashMap<String, usize>,
+    marker: String,
+    from: usize,
+}
+
+impl Handoff {
+    pub fn new(
+        mut items: Vec<ChatItem>,
+        previous: Option<Self>,
+        old: &str,
+        target: &str,
+        resume: bool,
+    ) -> Self {
+        // Merely visiting an agent does not deliver its pending context.
+        let received = previous.as_ref().is_none_or(|h| {
+            items
+                .iter()
+                .skip(h.items.len())
+                .any(|it| matches!(it, ChatItem::User { .. }))
+        });
+        let mut seen = previous.map(|h| h.seen).unwrap_or_default();
+        if received {
+            seen.insert(old.into(), items.len());
+        }
+        let from = if resume {
+            seen.get(target)
+                .copied()
+                .unwrap_or_default()
+                .min(items.len())
+        } else {
+            0
+        };
+        // Provider item IDs (especially ACP sequence numbers) can collide across threads.
+        for (index, item) in items.iter_mut().enumerate() {
+            let (ChatItem::User { id, .. }
+            | ChatItem::Assistant { id, .. }
+            | ChatItem::Reasoning { id, .. }
+            | ChatItem::Tool { id, .. }
+            | ChatItem::Notice { id, .. }) = item;
+            *id = format!("history-{index}");
+        }
+        Self {
+            items,
+            seen,
+            from,
+            marker: uuid::Uuid::new_v4().to_string(),
+        }
+    }
+
+    fn prefix(&self) -> String {
+        let mut context = ChatLog::detached("");
+        context.reset(self.items[self.from..].to_vec());
+        format!(
+            "Earlier conversation for context only. Continue directly with the new user message below.\n<context-{}>\n{}\n</context-{}>\n\n",
+            self.marker,
+            context.text(),
+            self.marker
+        )
+    }
+
+    fn message<'a>(&self, item: &'a ChatItem) -> Option<&'a str> {
+        let ChatItem::User { text, .. } = item else {
+            return None;
+        };
+        text.split_once(&format!("</context-{}>", self.marker))
+            .map(|(_, msg)| msg.strip_prefix("\n\n").unwrap_or(msg))
+    }
+
+    fn display(&self, item: &mut ChatItem) {
+        if let Some(msg) = self.message(item) {
+            let msg = msg.to_owned();
+            if let ChatItem::User { text, .. } = item {
+                *text = msg;
+            }
+        }
+    }
+}
+
 pub struct ChatLog {
     pub suggestions: bool,
     suggestion: Option<String>,
+    pub(crate) handoff: Option<Handoff>,
+    pending: bool,
     buf: ItemBuffer,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
@@ -270,6 +354,8 @@ impl ChatLog {
         Self {
             suggestions: false,
             suggestion: None,
+            handoff: None,
+            pending: false,
             buf: ItemBuffer::new(),
             busy: false,
             approvals: Vec::new(),
@@ -313,6 +399,30 @@ impl ChatLog {
             approvals: self.approvals.clone(),
             background: self.background,
             ready: self.ready,
+        }
+    }
+
+    /// Ignore the resumed thread's older turns, already represented in the shared timeline.
+    pub fn reset_history(&mut self, mut items: Vec<ChatItem>) {
+        if let Some(h) = &self.handoff {
+            let mut merged = h.items.clone();
+            let start = items.iter().position(|item| h.message(item).is_some());
+            self.pending = start.is_none();
+            if let Some(start) = start {
+                h.display(&mut items[start]);
+                merged.extend(items.into_iter().skip(start));
+            }
+            items = merged;
+        }
+        self.reset(items);
+    }
+
+    pub(crate) fn prepare(&mut self, text: &mut String) {
+        if self.pending
+            && let Some(h) = &self.handoff
+        {
+            text.insert_str(0, &h.prefix());
+            self.pending = false;
         }
     }
 
@@ -454,7 +564,10 @@ impl Items for ChatLog {
         self.buf.get(id)
     }
 
-    fn upsert(&mut self, item: ChatItem) {
+    fn upsert(&mut self, mut item: ChatItem) {
+        if let Some(h) = &self.handoff {
+            h.display(&mut item);
+        }
         let id = item.id().to_string();
         self.buf.upsert(mask_item(item, &self.secrets));
         if let Some(it) = self.buf.get(&id) {
@@ -484,6 +597,29 @@ impl Items for ChatLog {
 mod tests {
     use super::*;
     use saturn_base::protocol::ToolStatus;
+
+    #[test]
+    fn switching_without_sending_preserves_missing_context() {
+        let user = |text: &str| ChatItem::User {
+            id: "1".into(),
+            text: text.into(),
+            images: None,
+        };
+        let first = Handoff::new(vec![user("first")], None, "a", "b", false);
+        let items = vec![user("first"), user("second")];
+        let back = Handoff::new(items.clone(), Some(first), "b", "a", true);
+        let away = Handoff::new(items.clone(), Some(back), "a", "c", false);
+        let again = Handoff::new(items, Some(away), "c", "a", true);
+        assert!(again.prefix().contains("second"));
+        assert!(!again.prefix().contains("first"));
+        let mut log = ChatLog::detached("test");
+        let wire = user(&format!("{}third", again.prefix()));
+        log.handoff = Some(again);
+        log.reset_history(vec![user("first"), wire.clone()]);
+        assert_eq!(log.text(), "> first\n\n> second\n\n> third");
+        log.upsert(wire);
+        assert_eq!(log.text(), "> first\n\n> second\n\n> third");
+    }
 
     #[test]
     fn keeps_the_end_of_long_output() {

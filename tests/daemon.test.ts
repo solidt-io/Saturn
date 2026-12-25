@@ -376,28 +376,41 @@ describe("saturnd", () => {
     const claudeRef = (await session()).ref!;
     expect(claudeRef).toMatch(/^[0-9a-f-]{36}$/);
 
-    // The ACP agent has no thread yet, so it gets the conversation so far as its first message.
-    const second = idle();
+    const before = await texts();
     const switched = await client.call("chat.switch", { id: sid, agent: "acpfake" });
     expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, effort: null, refs: { fake: claudeRef } });
+    expect(await texts()).toEqual(before);
+    expect((await client.call("chat.get", { id: sid })).busy).toBe(false);
+
+    const second = idle();
+    await client.call("chat.send", { id: sid, text: "what next?" });
     await second;
     const after = await texts();
-    expect(after[0]).toContain("transcript with fake");
-    expect(after[0]).toContain("echo: hello");
-    expect(after[1].startsWith("echo: Continue the conversation")).toBe(true);
+    expect(after.slice(0, -1)).toEqual([...before, "what next?"]);
+    // The fake agent echoes the wire prompt, including the private context.
+    expect(after.at(-1)).toContain("echo: hello");
+    expect(after.at(-1)).toEndWith("what next? (m1)");
     const acpRef = (await session()).ref!;
     expect(acpRef).toMatch(/^[0-9a-f-]{36}$/);
 
-    // Back to the first agent: its own thread resumes, with the history it already had.
     const back = await client.call("chat.switch", { id: sid, agent: "fake", model: "m" });
     expect(back).toMatchObject({ agent: "fake", driver: "claude", ref: claudeRef, refs: { acpfake: acpRef } });
+    expect(await texts()).toEqual(after);
+    const third = idle();
+    await client.call("chat.send", { id: sid, text: "and more" });
+    await third;
     const resumed = await texts();
-    expect(resumed[0]).toBe("hello");
-    expect(resumed.at(-1)).toBe("echo: hello");
+    expect(resumed.slice(0, -1)).toEqual([...after, "and more"]);
+    expect(resumed.at(-1)).toContain("> what next?");
+    expect(resumed.at(-1)).toEndWith("and more");
     const fourth = idle();
-    await client.call("chat.send", { id: s.id, text: "and more" });
+    await client.call("chat.send", { id: sid, text: "again" });
     await fourth;
-    expect((await texts()).at(-1)).toBe("echo: and more");
+    const all = await texts();
+    expect(all.at(-1)).toBe("echo: again");
+    await client.call("sessions.archive", { id: sid, archived: true });
+    await client.call("sessions.archive", { id: sid, archived: false });
+    expect(await texts()).toEqual(all);
     await expect(client.call("chat.switch", { id: sid, agent: "echo" })).rejects.toThrow(/no chat view/);
   });
 

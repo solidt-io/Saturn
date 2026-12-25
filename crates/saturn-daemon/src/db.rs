@@ -12,6 +12,7 @@ use saturn_base::protocol::{
 pub const SAMPLE_DAYS: i64 = 30;
 
 const SCHEMA: &str = "
+create table if not exists chat_handoffs (session_id text primary key, history text not null);
 create table if not exists projects (
   id text primary key,
   name text not null,
@@ -309,6 +310,30 @@ impl Store {
             .optional()
             .ok()
             .flatten()
+    }
+
+    pub fn handoff(&self, sid: &str) -> Option<saturn_chat::log::Handoff> {
+        let json: String = self
+            .conn()
+            .query_row(
+                "select history from chat_handoffs where session_id = ?",
+                [sid],
+                |r| r.get(0),
+            )
+            .ok()?;
+        serde_json::from_str(&json).ok()
+    }
+
+    pub fn save_handoff(
+        &self,
+        sid: &str,
+        history: &saturn_chat::log::Handoff,
+    ) -> anyhow::Result<()> {
+        self.conn().execute(
+            "insert or replace into chat_handoffs values (?, ?)",
+            params![sid, serde_json::to_string(history)?],
+        )?;
+        Ok(())
     }
 
     pub fn save_session(&self, x: &Session) {

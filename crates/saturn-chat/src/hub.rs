@@ -37,6 +37,7 @@ pub struct HubHost {
     pub images: ImageStore,
     /// Conversations brought in from elsewhere, one JSON file per session, shown before what the agent has itself.
     pub saved: PathBuf,
+    pub handoff: Arc<dyn Fn(&str) -> Option<crate::log::Handoff> + Send + Sync>,
 }
 
 /// The CLI command that opens a session's conversation; ACP agents need a resume template from their config.
@@ -143,7 +144,9 @@ impl ChatHub {
                 let sink: Sink = Arc::new(move |e| {
                     let _ = tx.send(e);
                 });
-                Arc::new(Mutex::new(ChatLog::new(sid, sink)))
+                let mut log = ChatLog::new(sid, sink);
+                log.handoff = (self.inner.host.handoff)(sid);
+                Arc::new(Mutex::new(log))
             })
             .clone()
     }
@@ -224,7 +227,7 @@ impl ChatHub {
             if let Some(Err(msg)) = ready.wait().await {
                 if let Ok(mut l) = log.lock() {
                     if !l.ready {
-                        l.reset(Vec::new());
+                        l.reset_history(Vec::new());
                     }
                     l.notice(&msg, Tone::Error);
                     l.set_busy(false);
@@ -273,16 +276,10 @@ impl ChatHub {
         if self.lock().logs.contains_key(&s.id) {
             return self.cached(&s.id);
         }
-        Some(ChatState {
-            suggestions: false,
-            suggestion: None,
-            session_id: s.id.clone(),
-            items,
-            ready: true,
-            busy: false,
-            approvals: vec![],
-            background: 0,
-        })
+        let mut log = ChatLog::detached(&s.id);
+        log.handoff = (self.inner.host.handoff)(&s.id);
+        log.reset_history(items);
+        Some(log.state())
     }
 
     /// The conversation so far. Claude's is read from its transcript; Codex, Pi and ACP agents have to be asked, so their process starts.
@@ -308,7 +305,7 @@ impl ChatHub {
                         .unwrap_or_default(),
                 );
                 if let Ok(mut l) = log.lock() {
-                    l.reset(items);
+                    l.reset_history(items);
                 }
             }
         }
@@ -316,6 +313,33 @@ impl ChatHub {
         log.lock()
             .map(|l| l.state())
             .unwrap_or_else(|e| e.into_inner().state())
+    }
+
+    /// When a thread is replayed, only its history can tell us whether the
+    /// context was already sent before the daemon restarted.
+    pub async fn prepare_send(&self, s: &Session) -> anyhow::Result<()> {
+        let log = self.log_in(&mut self.lock(), &s.id);
+        let needs_history = log.lock().is_ok_and(|l| !l.ready && l.handoff.is_some());
+        if needs_history {
+            self.loaded(s).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn loaded(&self, s: &Session) -> anyhow::Result<ChatState> {
+        let state = self.state(s);
+        if state.ready {
+            return Ok(state);
+        }
+        let ready = self.lock().drivers.get(&s.id).map(|d| d.driver.ready());
+        if let Some(ready) = ready {
+            match tokio::time::timeout(Duration::from_secs(30), ready.wait()).await? {
+                Some(Ok(_)) => return Ok(self.state(s)),
+                Some(Err(e)) => anyhow::bail!("{e}"),
+                None => {}
+            }
+        }
+        anyhow::bail!("could not load chat history")
     }
 
     /// The chats that are working or waiting on someone, read without loading any conversation.
@@ -343,13 +367,17 @@ impl ChatHub {
     }
 
     pub fn send(&self, s: &Session, p: impl Into<Prompt>) -> anyhow::Result<()> {
+        let mut p = p.into();
         let driver = {
             let mut st = self.lock();
             let d = self.start_in(&mut st, s)?;
+            if let Ok(mut log) = self.log_in(&mut st, &s.id).lock() {
+                log.prepare(&mut p.text);
+            }
             st.used.insert(s.id.clone(), Instant::now());
             d
         };
-        driver.send(p.into())
+        driver.send(p)
     }
 
     pub fn approve(&self, sid: &str, approval: &str, decision: ApprovalDecision) {
@@ -462,7 +490,8 @@ impl ChatHub {
         let mut items = self.saved(&s.id);
         items.extend(own.unwrap_or_default());
         let mut tmp = ChatLog::detached(&s.id);
-        tmp.reset(items);
+        tmp.handoff = (self.inner.host.handoff)(&s.id);
+        tmp.reset_history(items);
         tmp.text()
     }
 

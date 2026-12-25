@@ -703,7 +703,7 @@ impl Shared {
                     st.session = ref_.clone();
                     let mut items = scratch.map(|sc| sc.items().to_vec()).unwrap_or_default();
                     items.extend(st.early.iter().cloned());
-                    log.reset(items);
+                    log.reset_history(items);
                 }
             }
             match res {

@@ -12,6 +12,7 @@ use crate::util::now;
 
 /// The hub reports to the clients and keeps the session row in step: busy shows as running, and the agent's own id is saved as the ref.
 pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub> {
+    let history = core.clone();
     let w = core.clone();
     let sink = Arc::new(move |ev: ChatEvent| {
         let Some(c) = w.upgrade() else { return };
@@ -121,6 +122,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
     });
     Arc::new(ChatHub::new(HubHost {
         emit: sink,
+        handoff: Arc::new(move |sid| history.upgrade()?.store.handoff(sid)),
         opts,
         images,
         saved,
