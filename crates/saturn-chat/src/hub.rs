@@ -276,16 +276,10 @@ impl ChatHub {
         if self.lock().logs.contains_key(&s.id) {
             return self.cached(&s.id);
         }
-        Some(ChatState {
-            suggestions: false,
-            suggestion: None,
-            session_id: s.id.clone(),
-            items,
-            ready: true,
-            busy: false,
-            approvals: vec![],
-            background: 0,
-        })
+        let mut log = ChatLog::detached(&s.id);
+        log.handoff = (self.inner.host.handoff)(&s.id);
+        log.reset_history(items);
+        Some(log.state())
     }
 
     /// The conversation so far. Claude's is read from its transcript; Codex, Pi and ACP agents have to be asked, so their process starts.
