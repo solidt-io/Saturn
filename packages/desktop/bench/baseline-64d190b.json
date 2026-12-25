@@ -1,0 +1,713 @@
+{
+ "100": [
+  {
+   "startMs": 429,
+   "openMs": 59,
+   "nodes": 856,
+   "idle": {
+    "fps": 62.22961730449251,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 20
+   },
+   "scroll": {
+    "fps": 60.63023534104507,
+    "p50": 16,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 12712,
+   "height": 13413,
+   "typing": {
+    "fps": 61.63328197226502,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 303.4560546875,
+    "gpu": 183.75390625,
+    "saturn-desktop": 95.52734375,
+    "WebKitNetworkProcess": 32.5,
+    "WebKitWebProcess": 175.4287109375
+   },
+   "mbDone": {
+    "total": 300.1552734375,
+    "gpu": 212.40625,
+    "saturn-desktop": 94.8828125,
+    "WebKitNetworkProcess": 32.5341796875,
+    "WebKitWebProcess": 172.73828125
+   },
+   "daemonMb": {
+    "total": 20.056640625,
+    "gpu": 0,
+    "saturnd": 20.056640625
+   }
+  },
+  {
+   "startMs": 441,
+   "openMs": 84,
+   "nodes": 856,
+   "idle": {
+    "fps": 62.023217247097854,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 25
+   },
+   "scroll": {
+    "fps": 60.800000000000004,
+    "p50": 16,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 12712,
+   "height": 13413,
+   "typing": {
+    "fps": 61.25574272588055,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 303.51171875,
+    "gpu": 183.75390625,
+    "saturn-desktop": 95.5888671875,
+    "WebKitNetworkProcess": 32.53125,
+    "WebKitWebProcess": 175.3916015625
+   },
+   "mbDone": {
+    "total": 300.166015625,
+    "gpu": 212.40625,
+    "saturn-desktop": 94.9375,
+    "WebKitNetworkProcess": 32.58984375,
+    "WebKitWebProcess": 172.638671875
+   },
+   "daemonMb": {
+    "total": 19.7646484375,
+    "gpu": 0,
+    "saturnd": 19.7646484375
+   }
+  },
+  {
+   "startMs": 438,
+   "openMs": 76,
+   "nodes": 856,
+   "idle": {
+    "fps": 62.22961730449251,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 24
+   },
+   "scroll": {
+    "fps": 60.853950518754985,
+    "p50": 16,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 12712,
+   "height": 13413,
+   "typing": {
+    "fps": 62.11180124223602,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 304.107421875,
+    "gpu": 183.75390625,
+    "saturn-desktop": 95.1689453125,
+    "WebKitNetworkProcess": 32.9345703125,
+    "WebKitWebProcess": 176.00390625
+   },
+   "mbDone": {
+    "total": 300.8857421875,
+    "gpu": 212.40625,
+    "saturn-desktop": 94.5078125,
+    "WebKitNetworkProcess": 32.953125,
+    "WebKitWebProcess": 173.4248046875
+   },
+   "daemonMb": {
+    "total": 19.658203125,
+    "gpu": 0,
+    "saturnd": 19.658203125
+   }
+  },
+  {
+   "startMs": 435,
+   "openMs": 67,
+   "nodes": 856,
+   "idle": {
+    "fps": 62.10561275323813,
+    "p50": 16,
+    "p95": 17,
+    "p99": 19,
+    "max": 20
+   },
+   "scroll": {
+    "fps": 60.739260739260736,
+    "p50": 16,
+    "p95": 18,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 12712,
+   "height": 13413,
+   "typing": {
+    "fps": 61.7283950617284,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 302.7255859375,
+    "gpu": 183.75390625,
+    "saturn-desktop": 95.1689453125,
+    "WebKitNetworkProcess": 32.919921875,
+    "WebKitWebProcess": 174.63671875
+   },
+   "mbDone": {
+    "total": 299.19140625,
+    "gpu": 212.40625,
+    "saturn-desktop": 94.494140625,
+    "WebKitNetworkProcess": 32.970703125,
+    "WebKitWebProcess": 171.7265625
+   },
+   "daemonMb": {
+    "total": 19.955078125,
+    "gpu": 0,
+    "saturnd": 19.955078125
+   }
+  },
+  {
+   "startMs": 440,
+   "openMs": 77,
+   "nodes": 856,
+   "idle": {
+    "fps": 62.023217247097854,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.75139888089529,
+    "p50": 16,
+    "p95": 18,
+    "p99": 18,
+    "max": 19
+   },
+   "travelled": 12712,
+   "height": 13413,
+   "typing": {
+    "fps": 62.01550387596899,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 303.361328125,
+    "gpu": 183.75390625,
+    "saturn-desktop": 95.49609375,
+    "WebKitNetworkProcess": 32.67578125,
+    "WebKitWebProcess": 175.189453125
+   },
+   "mbDone": {
+    "total": 299.4794921875,
+    "gpu": 212.40625,
+    "saturn-desktop": 94.8330078125,
+    "WebKitNetworkProcess": 32.7099609375,
+    "WebKitWebProcess": 171.9365234375
+   },
+   "daemonMb": {
+    "total": 20.068359375,
+    "gpu": 0,
+    "saturnd": 20.068359375
+   }
+  }
+ ],
+ "1000": [
+  {
+   "startMs": 3707,
+   "openMs": 232,
+   "nodes": 6556,
+   "idle": {
+    "fps": 62.22961730449251,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 23
+   },
+   "scroll": {
+    "fps": 60.4066985645933,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 19
+   },
+   "travelled": 14997,
+   "height": 133659,
+   "typing": {
+    "fps": 61.63328197226502,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 358.4150390625,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.2353515625,
+    "WebKitNetworkProcess": 33.197265625,
+    "WebKitWebProcess": 229.982421875
+   },
+   "mbDone": {
+    "total": 348.0927734375,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.5595703125,
+    "WebKitNetworkProcess": 33.2705078125,
+    "WebKitWebProcess": 220.2626953125
+   },
+   "daemonMb": {
+    "total": 23.705078125,
+    "gpu": 0,
+    "saturnd": 23.705078125
+   }
+  },
+  {
+   "startMs": 594,
+   "openMs": 194,
+   "nodes": 6556,
+   "idle": {
+    "fps": 53.41738553417386,
+    "p50": 16,
+    "p95": 18,
+    "p99": 91,
+    "max": 342
+   },
+   "scroll": {
+    "fps": 60.37584966013594,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 19
+   },
+   "travelled": 14955,
+   "height": 133659,
+   "typing": {
+    "fps": 61.53846153846154,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 359.1416015625,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.5595703125,
+    "WebKitNetworkProcess": 33.0576171875,
+    "WebKitWebProcess": 230.5244140625
+   },
+   "mbDone": {
+    "total": 348.6708984375,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.8837890625,
+    "WebKitNetworkProcess": 33.099609375,
+    "WebKitWebProcess": 220.6875
+   },
+   "daemonMb": {
+    "total": 23.583984375,
+    "gpu": 0,
+    "saturnd": 23.583984375
+   }
+  },
+  {
+   "startMs": 542,
+   "openMs": 172,
+   "nodes": 6556,
+   "idle": {
+    "fps": 62.22961730449251,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 26
+   },
+   "scroll": {
+    "fps": 60.36378173096141,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 14955,
+   "height": 133659,
+   "typing": {
+    "fps": 45.300113250283125,
+    "p50": 16,
+    "p95": 90,
+    "p99": 110,
+    "max": 110
+   },
+   "mbSettled": {
+    "total": 358.9501953125,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.16796875,
+    "WebKitNetworkProcess": 33.361328125,
+    "WebKitWebProcess": 230.4208984375
+   },
+   "mbDone": {
+    "total": 348.2607421875,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.46875,
+    "WebKitNetworkProcess": 33.3916015625,
+    "WebKitWebProcess": 220.400390625
+   },
+   "daemonMb": {
+    "total": 23.869140625,
+    "gpu": 0,
+    "saturnd": 23.869140625
+   }
+  },
+  {
+   "startMs": 529,
+   "openMs": 169,
+   "nodes": 6556,
+   "idle": {
+    "fps": 62.250332889480696,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 23
+   },
+   "scroll": {
+    "fps": 60.387922415516904,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 19
+   },
+   "travelled": 14952,
+   "height": 133659,
+   "typing": {
+    "fps": 61.53846153846154,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 359.1376953125,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.1064453125,
+    "WebKitNetworkProcess": 33.392578125,
+    "WebKitWebProcess": 230.638671875
+   },
+   "mbDone": {
+    "total": 348.6162109375,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.435546875,
+    "WebKitNetworkProcess": 33.4228515625,
+    "WebKitWebProcess": 220.7578125
+   },
+   "daemonMb": {
+    "total": 23.439453125,
+    "gpu": 0,
+    "saturnd": 23.439453125
+   }
+  },
+  {
+   "startMs": 556,
+   "openMs": 191,
+   "nodes": 6556,
+   "idle": {
+    "fps": 62.250332889480696,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.315558218494104,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 14970,
+   "height": 133659,
+   "typing": {
+    "fps": 61.63328197226502,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "mbSettled": {
+    "total": 359.4365234375,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.462890625,
+    "WebKitNetworkProcess": 33.083984375,
+    "WebKitWebProcess": 230.8896484375
+   },
+   "mbDone": {
+    "total": 349.1318359375,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.794921875,
+    "WebKitNetworkProcess": 33.142578125,
+    "WebKitWebProcess": 221.1943359375
+   },
+   "daemonMb": {
+    "total": 23.4404296875,
+    "gpu": 0,
+    "saturnd": 23.4404296875
+   }
+  }
+ ],
+ "10000": [
+  {
+   "startMs": 468,
+   "openMs": 950,
+   "nodes": 63556,
+   "idle": {
+    "fps": 62.20891550232868,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 18
+   },
+   "scroll": {
+    "fps": 60.27944111776447,
+    "p50": 17,
+    "p95": 18,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 14979,
+   "height": 1336120,
+   "typing": {
+    "fps": 59.084194977843424,
+    "p50": 16,
+    "p95": 22,
+    "p99": 30,
+    "max": 30
+   },
+   "mbSettled": {
+    "total": 815.3623046875,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.0869140625,
+    "WebKitNetworkProcess": 37.8056640625,
+    "WebKitWebProcess": 682.4697265625
+   },
+   "mbDone": {
+    "total": 806.216796875,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.4248046875,
+    "WebKitNetworkProcess": 37.86328125,
+    "WebKitWebProcess": 673.9287109375
+   },
+   "daemonMb": {
+    "total": 51.8359375,
+    "gpu": 0,
+    "saturnd": 51.8359375
+   }
+  },
+  {
+   "startMs": 401,
+   "openMs": 946,
+   "nodes": 63556,
+   "idle": {
+    "fps": 61.91744340878827,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.32760687175389,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 19
+   },
+   "travelled": 14967,
+   "height": 1336120,
+   "typing": {
+    "fps": 60.150375939849624,
+    "p50": 16,
+    "p95": 20,
+    "p99": 26,
+    "max": 26
+   },
+   "mbSettled": {
+    "total": 821.3623046875,
+    "gpu": 185.75390625,
+    "saturn-desktop": 100.98828125,
+    "WebKitNetworkProcess": 37.611328125,
+    "WebKitWebProcess": 682.7626953125
+   },
+   "mbDone": {
+    "total": 812.0732421875,
+    "gpu": 222.390625,
+    "saturn-desktop": 100.3212890625,
+    "WebKitNetworkProcess": 37.5830078125,
+    "WebKitWebProcess": 674.1689453125
+   },
+   "daemonMb": {
+    "total": 52.291015625,
+    "gpu": 0,
+    "saturnd": 52.291015625
+   }
+  },
+  {
+   "startMs": 416,
+   "openMs": 940,
+   "nodes": 63556,
+   "idle": {
+    "fps": 62.250332889480696,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.387922415516904,
+    "p50": 17,
+    "p95": 17,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 14955,
+   "height": 1336120,
+   "typing": {
+    "fps": 59.79073243647234,
+    "p50": 16,
+    "p95": 21,
+    "p99": 26,
+    "max": 26
+   },
+   "mbSettled": {
+    "total": 808.1123046875,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.0009765625,
+    "WebKitNetworkProcess": 37.7822265625,
+    "WebKitWebProcess": 675.3291015625
+   },
+   "mbDone": {
+    "total": 800.0673828125,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.326171875,
+    "WebKitNetworkProcess": 37.744140625,
+    "WebKitWebProcess": 667.9970703125
+   },
+   "daemonMb": {
+    "total": 51.9970703125,
+    "gpu": 0,
+    "saturnd": 51.9970703125
+   }
+  },
+  {
+   "startMs": 438,
+   "openMs": 983,
+   "nodes": 63556,
+   "idle": {
+    "fps": 61.85567010309278,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.243367245162574,
+    "p50": 17,
+    "p95": 18,
+    "p99": 18,
+    "max": 18
+   },
+   "travelled": 14988,
+   "height": 1336120,
+   "typing": {
+    "fps": 59.084194977843424,
+    "p50": 16,
+    "p95": 22,
+    "p99": 30,
+    "max": 30
+   },
+   "mbSettled": {
+    "total": 816.2841796875,
+    "gpu": 185.75390625,
+    "saturn-desktop": 94.9833984375,
+    "WebKitNetworkProcess": 37.767578125,
+    "WebKitWebProcess": 683.533203125
+   },
+   "mbDone": {
+    "total": 806.5087890625,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.306640625,
+    "WebKitNetworkProcess": 37.740234375,
+    "WebKitWebProcess": 674.4619140625
+   },
+   "daemonMb": {
+    "total": 52.2236328125,
+    "gpu": 0,
+    "saturnd": 52.2236328125
+   }
+  },
+  {
+   "startMs": 498,
+   "openMs": 978,
+   "nodes": 63556,
+   "idle": {
+    "fps": 62.22961730449251,
+    "p50": 16,
+    "p95": 17,
+    "p99": 17,
+    "max": 17
+   },
+   "scroll": {
+    "fps": 60.267411694272596,
+    "p50": 17,
+    "p95": 17,
+    "p99": 19,
+    "max": 19
+   },
+   "travelled": 14982,
+   "height": 1336120,
+   "typing": {
+    "fps": 59.79073243647234,
+    "p50": 16,
+    "p95": 19,
+    "p99": 32,
+    "max": 32
+   },
+   "mbSettled": {
+    "total": 809.314453125,
+    "gpu": 185.75390625,
+    "saturn-desktop": 95.349609375,
+    "WebKitNetworkProcess": 37.435546875,
+    "WebKitWebProcess": 676.529296875
+   },
+   "mbDone": {
+    "total": 801.54296875,
+    "gpu": 222.390625,
+    "saturn-desktop": 94.6806640625,
+    "WebKitNetworkProcess": 37.4228515625,
+    "WebKitWebProcess": 669.439453125
+   },
+   "daemonMb": {
+    "total": 49.8447265625,
+    "gpu": 0,
+    "saturnd": 49.8447265625
+   }
+  }
+ ]
+}
