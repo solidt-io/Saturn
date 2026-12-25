@@ -4,7 +4,7 @@ import { focusPane, visibleLayout } from "../editors.ts";
 import { pins, pinBot, pinRevision, selectBot, type Pin } from "../botPins.ts";
 import { members, ownerOf } from "../workspaceStore.ts";
 import { For, Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
-import type { Project, Session, UsageWindow } from "@saturn/protocol";
+import type { Project, Session } from "@saturn/protocol";
 import {
   addProject,
   callOn,
@@ -27,12 +27,12 @@ import type { View } from "../state.ts";
 import { ago } from "../format.ts";
 import { forgeBadge } from "./ForgeView.tsx";
 import { boardBadge } from "./BoardView.tsx";
-import { level } from "./UsageView.tsx";
 import { keyOf, pretty, title } from "../keys.ts";
 import { machineIcon } from "../machines.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
+import { SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
 import { groupProjects } from "../groups.ts";
 
@@ -136,31 +136,8 @@ function storedCollapsed(): Record<string, boolean> {
 }
 
 function Footer() {
-  const plans = createMemo(() =>
-    (st.usage?.plans ?? []).flatMap((p) => {
-      const w = p.windows.reduce<UsageWindow | null>((a, b) => (a && a.used >= b.used ? a : b), null);
-      return w ? [{ label: p.label, w }] : [];
-    }),
-  );
   return (
     <div class="sidebar-foot">
-      <NavLink view="settled" icon="settle" label="Settled" />
-      <NavLink view="usage" icon="usage" label="Usage" key="view.usage" />
-      <Show when={plans().length}>
-        <button class="meters" onClick={() => setSt("view", "usage")} title={title("Usage", "view.usage")}>
-          <For each={plans()}>
-            {(t) => (
-              <span class="meter-row" title={`${t.label} ${t.w.label}: ${Math.round(t.w.used)}% used`}>
-                <span class="meter-label">{t.label}</span>
-                <span class="meter-bar">
-                  <span class={`tone-${level(t.w).tone}`} style={{ width: `${Math.min(100, t.w.used)}%` }} />
-                </span>
-                <span class="meter-pct">{Math.round(t.w.used)}%</span>
-              </span>
-            )}
-          </For>
-        </button>
-      </Show>
       <div class="foot-row">
         <button class="machine" onClick={() => setSt("machinesOpen", true)} title="Machines">
           <span class="srow-ic machine-here">
@@ -190,6 +167,14 @@ function Footer() {
           <Show when={updatesAvailable() || st.uiStale}>
             <span class="update-badge" aria-hidden="true" />
           </Show>
+        </button>
+        <button
+          classList={{ "icon-btn": true, on: st.view === "usage" }}
+          onClick={() => setSt("view", "usage")}
+          title={title("Usage", "view.usage")}
+          aria-label="Usage"
+        >
+          <Icon name="usage" />
         </button>
         <button
           classList={{ "icon-btn": true, on: st.view === "settings" }}
@@ -477,6 +462,7 @@ export function Sidebar() {
         <Show when={!st.projects.length && st.conn === "open"}>
           <div class="hint">Add a folder to start. A project can hold several repos.</div>
         </Show>
+        <SettledThreads />
       </div>
 
       <Slot name="sidebar.bottom" />
