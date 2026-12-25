@@ -34,6 +34,9 @@ usage:
   saturn test [name]                     run a test from saturn.toml (inside a session)
   saturn config suggest [-p project]     print a suggested saturn.toml
   saturn usage                           plan limits and machine stats
+  saturn usage limits                    JSON plan windows and remaining percentages
+  saturn usage tokens|cost [--since YYYY-MM-DD] [--until YYYY-MM-DD]
+                                         daily JSON by provider and model (UTC)
   saturn wiki status|sync|maintain
   saturn wiki setup <dir> [--remote URL] [--sync-at HH:MM] [--maintainer CMD] [--maintainer-at HH:MM]
   saturn token                           print the URL and token for remote clients
@@ -760,6 +763,9 @@ async fn command(
             let u: Usage = c.call_as("usage.get", json!({})).await?;
             say_all(out, usage_lines(&u, now));
         }
+        "usage" if !args.0.is_empty() && args.0[0] != "--refresh" => {
+            say!(out, "{}", crate::usage::query(c, &args.0).await?);
+        }
         "usage" => {
             let u: Usage = c
                 .call_as("usage.get", json!({ "refresh": args.has("--refresh") }))
@@ -1033,6 +1039,7 @@ mod tests {
             "config.suggest" => Reply::ok(json!({ "path": "/x/app/saturn.toml", "content": "[commands]" })),
             "wiki.status" | "wiki.sync" | "wiki.setup" => Reply::ok(wiki_status()),
             "hello" => Reply::ok(json!({ "protocol": 1, "version": "0.1.0", "machine": "box", "home": "/home/u", "editor": "nvim" })),
+            "usage.spend" => Reply::ok(json!([{"agent":"codex","model":"gpt-6.2-sol","hour":0,"turns":1,"input":100,"output":50,"cacheRead":800,"cacheWrite":100,"cost":null,"unpriced":1}])),
             "usage.get" => Reply::ok(json!({
                 "plans": [
                     { "provider": "claude", "label": "Claude", "source": "api", "windows": [{ "label": "5h", "used": 12.5, "resetsAt": null }], "error": null, "fetchedAt": 0 },
@@ -1355,6 +1362,12 @@ mod tests {
             out,
             "saturnd 0.1.0 on box · editor: nvim\nClaude  5h           ███░░░░░░░░░░░░░░░░░  13%\nCodex   not signed in\nbox: cpu 13% · ram 4.0 GB / 16.0 GB · load 0.50 · 2 agents, 5 sessions\nRTX 3090: 41% · 2.0 GB / 24.0 GB · 124 W\npower: 266 W\n"
         );
+        let (res, out) = saturn(&ctx, &["usage", "limits"]).await;
+        res.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["plans"][0]["windows"][0]["remaining"], 87.5);
+        let (res, out) = saturn(&ctx, &["usage", "tokens", "--until", "1970-01-01"]).await;
+        res.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["total"]["processed"], 1050);
         saturn(&ctx, &["usage", "--refresh"]).await.0.unwrap();
         assert_eq!(
             fake.calls()

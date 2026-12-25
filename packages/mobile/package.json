@@ -4,6 +4,7 @@
   "private": true,
   "license": "MIT",
   "main": "expo-router/entry",
+  "expo": { "autolinking": { "android": { "exclude": ["expo-notifications", "expo-application"] } } },
   "scripts": {
     "start": "expo start --dev-client",
     "android": "expo run:android",
@@ -14,15 +15,19 @@
   "dependencies": {
     "@saturn/protocol": "workspace:*",
     "expo": "~58.1.0",
+    "expo-audio": "~58.0.12",
     "expo-build-properties": "~58.0.12",
     "expo-camera": "~58.0.14",
     "expo-clipboard": "~58.0.4",
     "expo-constants": "~58.0.16",
     "expo-dev-client": "~58.0.22",
+    "expo-file-system": "~58.0.15",
     "expo-haptics": "~58.0.8",
     "expo-linking": "~58.0.17",
+    "expo-notifications": "~58.1.10",
     "expo-router": "~58.0.33",
     "expo-secure-store": "~58.0.3",
+    "expo-speech-recognition": "58.2.0",
     "expo-status-bar": "~58.0.5",
     "expo-system-ui": "~58.0.7",
     "react": "19.3.1",
@@ -31,6 +36,8 @@
     "react-native-reanimated": "4.7.1",
     "react-native-safe-area-context": "~5.11.1",
     "react-native-screens": "~4.30.1",
+    "react-native-svg": "15.16.0",
+    "react-native-webview": "14.0.1",
     "react-native-worklets": "0.13.0"
   },
   "devDependencies": {

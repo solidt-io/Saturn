@@ -58,11 +58,13 @@ pub async fn start_daemon(p: Paths, host: &str, port: u16) -> anyhow::Result<Dae
     let actual = listener.local_addr()?.port();
     let core = Core::new(p, Arc::new(Emitter::default()))?;
     core.listening(host, actual);
+    core.sync_relay();
     let app = App {
         core: core.clone(),
         token: Arc::new(token),
     };
     let router = Router::new()
+        .route("/hub/issues", axum::routing::post(issues))
         .route("/health", get(health))
         .route("/", get(root))
         .fallback(|| async { StatusCode::NOT_FOUND })
@@ -116,6 +118,7 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         tx,
         attached: Default::default(),
+        relay: Default::default(),
     });
     core.emitter().add(client.clone());
     let writer = tokio::spawn(async move {
@@ -126,6 +129,7 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
         }
         let _ = sink.close().await;
     });
+    let mut terminals = crate::terminal_link::Terminals::default();
     while let Some(Ok(msg)) = stream.next().await {
         let raw = match msg {
             Message::Text(t) => t.to_string(),
@@ -136,7 +140,14 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
         let Ok(req) = serde_json::from_str::<RpcRequest>(&raw) else {
             continue;
         };
-        if in_order(&req.method) {
+        if req.method == "hub.pty" {
+            let result = terminals.call(&core, &client, req.params.unwrap_or_default()).await;
+            let reply = match result {
+                Ok(value) => json!({"id": req.id, "result": value}),
+                Err(error) => json!({"id": req.id, "error": {"message": error.to_string()}}),
+            };
+            let _ = client.tx.send(reply.to_string());
+        } else if in_order(&req.method) {
             handle(&core, &client, req).await;
         } else {
             let (core, client) = (core.clone(), client.clone());
@@ -155,6 +166,9 @@ async fn handle(core: &Arc<Core>, c: &Arc<Client>, req: RpcRequest) {
         .filter(|v| !v.is_null())
         .unwrap_or_else(|| json!({}));
     let id_param = params.get("id").and_then(Value::as_str).map(str::to_string);
+    if req.method == "hub.environments" {
+        c.relay.store(true, Ordering::Relaxed);
+    }
     let reply = match core.clone().handle(&req.method, params).await {
         Ok(result) => {
             if let Some(id) = id_param {
@@ -170,5 +184,33 @@ async fn handle(core: &Arc<Core>, c: &Arc<Client>, req: RpcRequest) {
     };
     if let Ok(s) = serde_json::to_string(&reply) {
         let _ = c.tx.send(s);
+    }
+}
+
+// Member tokens never enter the machine RPC dispatcher. Hold the lock through
+// the operation so revocation cannot race a previously authorized write.
+async fn issues(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    axum::Json(request): axum::Json<saturn_hub::issues::Request>,
+) -> Response {
+    let Some(token) = headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+    else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let mut hub = app.core.hub.lock().unwrap();
+    let Ok(Some(member)) = hub.member(token) else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    match hub.board(request, Some(&member)) {
+        Ok(board) => axum::Json(board).into_response(),
+        Err(_) => (
+            StatusCode::CONFLICT,
+            "Check the issue fields or refresh the board",
+        )
+            .into_response(),
     }
 }

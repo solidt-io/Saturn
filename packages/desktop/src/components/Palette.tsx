@@ -1,13 +1,14 @@
+import { openPluginPane } from "../editors.ts";
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { activeSession, addProject, attempt, call, newShell, openSession, runCommand, runTest, setSt, st } from "../state.ts";
 import { bindings, pretty } from "../keys.ts";
 import { Icon } from "../ui/Icon.tsx";
-import { pluginCommands } from "../plugins.ts";
+import { pluginCommands, pluginPanes } from "../plugins.ts";
 
 const HEADS: Record<string, string> = {
   Test: "Tests",
   Command: "Commands",
-  Session: "Sessions",
+  Session: "Threads",
   Shell: "New shell",
   Action: "Actions",
   Shortcut: "Shortcuts",
@@ -94,6 +95,8 @@ export function Palette() {
           keys: pretty(k.keys),
           run: k.run,
         });
+    if (st.view === "terminal" && st.active)
+      for (const p of pluginPanes()) out.push({group:"Plugin",label:"Open "+p.title+" pane",detail:p.owner,run:()=>openPluginPane(p.key)});
     for (const c of pluginCommands())
       out.push({
         group: "Plugin",
@@ -158,7 +161,7 @@ export function Palette() {
           <input
             ref={input}
             class="palette-input"
-            placeholder="Search tests, commands, sessions and actions"
+            placeholder="Search threads, commands, tests and actions"
             value={q()}
             onInput={(e) => {
               setQ(e.currentTarget.value);

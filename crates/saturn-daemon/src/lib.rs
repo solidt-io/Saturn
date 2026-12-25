@@ -1,16 +1,26 @@
+mod apns;
+mod design;
 pub mod board;
 pub mod chat;
 pub mod core;
 pub mod db;
 pub mod device;
+mod editor;
 pub mod emit;
 pub mod handlers;
 pub mod ops;
 pub mod pty;
 pub mod push;
+mod relay;
+mod android;
+mod recording;
 pub mod server;
 pub mod shell_env;
 pub mod updates;
 pub mod util;
 pub mod webpush;
 pub mod worktrees;
+
+mod terminal_link;
+mod transfer;
+mod workers;

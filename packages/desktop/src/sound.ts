@@ -1,6 +1,6 @@
 import { createEffect, createRoot } from "solid-js";
 import { type Phase, type Sound, cue } from "./phase.ts";
-import { phase, st } from "./state.ts";
+import { onScreen, phase, st } from "./state.ts";
 import { prefs } from "./prefs.ts";
 
 /** Notes as [hertz, start in seconds]: a repeated knock asks for you, a rising chord says it is over. */
@@ -57,7 +57,7 @@ export function watchSounds(): void {
   const last: Record<Sound, number> = { input: 0, done: 0 };
   createRoot(() =>
     createEffect(() => {
-      const shown = st.view === "terminal" ? st.active : null;
+      const shown = onScreen();
       const ids = new Set<string>();
       let want: Sound | null = null;
       for (const s of Object.values(st.sessions)) {
@@ -65,7 +65,7 @@ export function watchSounds(): void {
         const now = phase(s);
         const was = prev.get(s.id);
         prev.set(s.id, now);
-        if (was === undefined || was === now || (s.id === shown && document.hasFocus())) continue;
+        if (was === undefined || was === now || (shown.has(s.id) && document.hasFocus())) continue;
         const c = cue(was, now, s.kind === "agent");
         if (c === "input" || (c && !want)) want = c;
       }

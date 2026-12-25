@@ -9,6 +9,7 @@
     "ios": {
       "bundleIdentifier": "dev.saturn.mobile",
       "supportsTablet": true,
+      "entitlements": { "aps-environment": "development" },
       "infoPlist": {
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
@@ -28,9 +29,24 @@
         "expo-camera",
         {
           "cameraPermission": "Saturn uses the camera to scan the pairing code that `saturn pair` shows.",
-          "microphonePermission": false,
+          "microphonePermission": "Saturn records your voice to transcribe a draft on the machine you choose.",
           "recordAudioAndroid": false,
           "barcodeScannerEnabled": true
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Saturn records your voice to transcribe a draft on the machine you choose.",
+          "enableBackgroundPlayback": false,
+          "enableBackgroundRecording": false
+        }
+      ],
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Saturn uses the microphone for dictation when you choose to record.",
+          "speechRecognitionPermission": "Saturn turns your speech into an editable chat draft."
         }
       ],
       [

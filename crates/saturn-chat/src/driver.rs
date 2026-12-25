@@ -26,6 +26,7 @@ pub struct McpServer {
 /// How to start the agent for a session, as the daemon knows it; the hub adds the ref and the image store.
 #[derive(Clone, Debug, Default)]
 pub struct AgentOpts {
+    pub suggestions: bool,
     pub bin: String,
     /// Arguments after bin, for drivers whose command is configured whole.
     pub args: Vec<String>,
@@ -43,6 +44,7 @@ pub struct AgentOpts {
 impl AgentOpts {
     pub fn into_driver(self, ref_: Option<String>, images: ImageStore) -> DriverOpts {
         DriverOpts {
+            suggestions: self.suggestions,
             bin: self.bin,
             args: self.args,
             label: self.label,
@@ -60,6 +62,7 @@ impl AgentOpts {
 
 #[derive(Clone, Debug)]
 pub struct DriverOpts {
+    pub suggestions: bool,
     pub bin: String,
     /// Arguments after bin, for drivers whose command is configured whole.
     pub args: Vec<String>,

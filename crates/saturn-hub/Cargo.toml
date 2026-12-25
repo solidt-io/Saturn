@@ -1,0 +1,18 @@
+[package]
+name = "saturn-hub"
+description = "Storage for Saturn's shared server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+rusqlite.workspace = true
+saturn-base.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

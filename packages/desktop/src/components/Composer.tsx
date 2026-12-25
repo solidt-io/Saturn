@@ -1,7 +1,9 @@
+import { chooseDestination, placement, recordPlacement } from "../chatPlacement.ts";
+import { attach } from "../editors.ts";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, Effort, Project, SessionView } from "@saturn/protocol";
-import { activeSession, agentsOf, attempt, call, callOn, currentProject, machineName, machineOf, openSession, setSt, st } from "../state.ts";
+import { activeSession, agentsOf, attempt, call, callOn, connOf, currentProject, machineName, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
 import { IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
 import { FileChips, usePendingFiles } from "./Files.tsx";
@@ -85,8 +87,9 @@ export function Composer() {
   const cur = activeSession();
   const last = remembered();
   const seed: ComposerSeed | null = st.seed ? JSON.parse(JSON.stringify(st.seed)) : null;
+  const sideChat = !!seed?.workspaceId && st.sessions[seed.workspaceId]?.view === "chat";
   const [projectId, setProjectId] = createSignal(seed?.projectId ?? currentProject()?.id ?? "");
-  const [workspace, setWorkspace] = createSignal<Workspace>(seed?.branch ? "branch" : "new");
+  const [workspace, setWorkspace] = createSignal<Workspace>(seed?.workspaceId || seed?.branch ? "branch" : "new");
   const [branch, setBranch] = createSignal(seed?.branch ?? "");
   const [base, setBase] = createSignal("");
   const [current, setCurrent] = createSignal<string | null>(null);
@@ -96,12 +99,12 @@ export function Composer() {
   const [branches, setBranches] = createSignal<string[]>([]);
   const [bq, setBq] = createSignal("");
   // Uninstalled agents stay pickable: the binary may live on a PATH the daemon does not see.
-  const agents = createMemo(() => [...agentsOf(projectId())].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
+  const agents = createMemo(() => agentsOf(projectId()).filter(a=>!sideChat || a.chat).sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
   const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [selectedEffort, setEffort] = createSignal<Effort | null>(seed?.agent ? null : (last?.effort ?? null));
   const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
-  const [view, setView] = createSignal<SessionView>(last?.view ?? "chat");
+  const [view, setView] = createSignal<SessionView>(seed?.workspaceId || prefs().new_session !== "fixed" ? "chat" : last?.view ?? "chat");
   const [access, setAccess] = createSignal<Access>(DEFAULT_ACCESS);
   const images = usePending();
   const docs = usePendingFiles();
@@ -124,7 +127,7 @@ export function Composer() {
   const envs = createMemo(() => {
     const seen = new Map<string, Project>();
     for (const p of group()?.projects ?? []) {
-      const m = machineName(p.id);
+      const m = machineOf(p.id) ?? "";
       if (!seen.has(m) || p.id === projectId()) seen.set(m, p);
     }
     return [...seen.values()];
@@ -136,6 +139,29 @@ export function Composer() {
     setProjectId((g.projects.find((p) => machineOf(p.id) === here) ?? g.projects[0]).id);
   };
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
+  const remember = !seed || seed.useProjectPlacement;
+  const preference = () => "saturn.autoChat." + group()?.key;
+  const modes = [
+    {id:"online", label:"Automatic", hint:"Balance across available online machines"},
+    {id:"always", label:"Always on only", hint:"Balance only across machines that normally stay on"},
+  ] as const;
+  const [auto, setAuto] = createSignal<"online" | "always" | null>(null);
+  const modeName = () => modes.find(m => m.id === auto())?.label;
+  createEffect(on(() => group()?.key, () => {
+    try {
+      const mode = remember && localStorage.getItem(preference());
+      setAuto(mode === "online" || mode === "always" ? mode : null);
+    }
+    catch { setAuto(null); }
+  }));
+  const canBalance = () => !seed?.workspaceId && asChat() && workspace() === "new" && !legacy();
+  const automatic = () => auto() !== null && canBalance();
+  const hosts = () => envs().filter(p => {
+    const policy = placement(machineOf(p.id));
+    return policy.enabled && connOf(p.id) === "open" && (auto() !== "always" || policy.alwaysOn);
+  });
+  let disposed = false;
+  onCleanup(() => { disposed = true; });
   const close = () => setSt("composer", false);
 
   // The chat view shows images to the agent itself; anything else, or any file for a CLI, goes as a path.
@@ -192,6 +218,8 @@ export function Composer() {
   createEffect(
     on(projectId, async (pid) => {
       if (!pid) return;
+      setBranches([]);
+      setBase("");
       const r = await call("projects.branches", { id: pid }).catch(() => null);
       if (!r || pid !== projectId()) return;
       setBranches(r.branches);
@@ -279,40 +307,57 @@ export function Composer() {
   );
   onCleanup(() => setSt("seed", null));
 
-  const ready = () => !busy() && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
+  const ready = () => !busy() && (!automatic() || (!!base() && hosts().length > 0)) && !!agentDef() && (!sideChat || asChat()) && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
   const start = async () => {
     const imgs = asChat() ? images.uploads() : [];
     const fs = docs.uploads();
-    if (busy() || (!prompt().trim() && !imgs.length && !fs.length) || !projectId()) return;
+    if (!ready() || (!prompt().trim() && !imgs.length && !fs.length)) return;
     setBusy(true);
     const chosen = { agent: agent(), model: model(), effort: effort(), view: view() };
-    const s = await attempt(
-      call("compose.start", {
-        projectId: projectId(),
-        ...(workspace() !== "new"
-          ? { branch: branch().trim() || undefined }
-          : legacy()
-            ? { branch: legacyBranch() }
-            : { worktree: true, base: base() || undefined }),
-        agent: chosen.agent,
-        model: chosen.model,
-        effort: chosen.effort ?? undefined,
-        prompt: prompt(),
-        attachments: attachments(),
-        ...(imgs.length ? { images: imgs } : {}),
-        ...(fs.length ? { files: fs } : {}),
-        view: asChat() ? "chat" : "terminal",
-        access: agentDef()?.chat ? access() : undefined,
-      }),
-    );
+    const balance = automatic();
+    const pref = preference();
+    const request = {
+      projectId: projectId(),
+      ...(workspace() !== "new"
+        ? { branch: branch().trim() || undefined }
+        : legacy()
+          ? { branch: legacyBranch() }
+          : { worktree: true, base: base() || undefined }),
+      agent: chosen.agent,
+      model: chosen.model,
+      effort: chosen.effort ?? undefined,
+      prompt: prompt(),
+      attachments: attachments(),
+      ...(imgs.length ? { images: imgs } : {}),
+      ...(fs.length ? { files: fs } : {}),
+      view: asChat() ? "chat" as const : "terminal" as const,
+      access: agentDef()?.chat ? access() : undefined,
+    };
+    if (balance) {
+      const destination = await attempt(chooseDestination(hosts(), chosen.agent, chosen.model, agentDef()!.chat!, base()));
+      if (disposed || !destination) { setBusy(false); return; }
+      request.projectId = destination;
+    }
+    const s = await attempt(call("compose.start", request));
     setBusy(false);
     if (!s) return;
+    if (balance) {
+      recordPlacement(request.projectId);
+      toast("Chat started on " + machineName(request.projectId));
+    }
+    if (remember && canBalance()) {
+      try {
+        if (balance) localStorage.setItem(pref, auto()!);
+        else localStorage.removeItem(pref);
+      } catch {}
+    }
     try {
       localStorage.setItem(LAST_KEY, JSON.stringify(chosen));
     } catch {}
     setSt("sessions", s.id, s);
     setSt("composer", false);
-    openSession(s.id);
+    if (seed?.workspaceId) attach(seed.workspaceId, s.id);
+    else openSession(s.id);
   };
 
   const files = (e: DragEvent) => [...(e.dataTransfer?.files ?? [])];
@@ -321,13 +366,13 @@ export function Composer() {
     <div class="overlay top" onPointerDown={(e) => e.target === e.currentTarget && close()}>
       <section class="sheet new-session" aria-labelledby="composer-h">
         <div class="sheet-head">
-          <h1 id="composer-h">New session</h1>
-          <p class="muted small">{asChat() ? "A chat with the agent. Its own CLI is one switch away." : `Starts ${agent()}'s own CLI in a terminal.`}</p>
+          <h1 id="composer-h">{seed?.workspaceId && seed.projectId === projectId() ? sideChat ? "New side chat" : "New chat tab" : "New thread"}</h1>
+          <p class="muted small">{sideChat ? "A separate conversation. Use Handoff to share selected messages with the main chat." : asChat() ? "A chat with the agent. Its own CLI is one switch away." : `Starts ${agent()}'s own CLI in a terminal.`}</p>
           <button class="icon-btn sheet-close" onClick={close} aria-label="Close" title="Close (Esc)">
             <Icon d={ICONS.close} size={14} />
           </button>
         </div>
-        <div class="ns-inner">
+        <div class="ns-inner" inert={busy()}>
           <div
             classList={{ "ns-card": true, dragging: dragging() }}
             onDragOver={(e) => {
@@ -394,6 +439,7 @@ export function Composer() {
             <div class="ns-toolbar">
               <div class="ns-tools">
                 <Show when={agentDef()?.chat}>
+                  <Show when={!sideChat}>
                   <Segmented<SessionView>
                     label="Show as"
                     value={view()}
@@ -403,6 +449,7 @@ export function Composer() {
                       { id: "terminal", label: "Terminal" },
                     ]}
                   />
+                  </Show>
                   <Popover
                     label="Access"
                     class={access() === "full" ? "warn" : ""}
@@ -456,7 +503,7 @@ export function Composer() {
                   }}
                 />
                 <ModelPicker agents={agents()} agent={agent()} model={model()} effort={effort()} pickModel={pick} pickEffort={setEffort} />
-                <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start session" title="Start (Enter)">
+                <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start thread" title="Start (Enter)">
                   <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
                     <span class="ns-spin" aria-hidden="true" />
                   </Show>
@@ -465,10 +512,15 @@ export function Composer() {
             </div>
           </div>
 
+          <Show when={automatic()}>
+            <p class="hint">
+              {hosts().length ? modeName() + " · " + hosts().map(p => machineName(p.id)).join(", ") + ". Uses the destination’s copy of this branch." + (remember ? " Remembered for this project." : "") : "No matching machine online. Check Settings → Environments or choose a machine manually."}
+            </p>
+          </Show>
           <div class="ns-context">
             <label class="ns-tool ns-select" title="Project">
               <Icon d={ICONS.folder} />
-              <select value={group()?.key ?? ""} onChange={(e) => pickGroup(e.currentTarget.value)} aria-label="Project">
+              <select disabled={sideChat} value={group()?.key ?? ""} onChange={(e) => pickGroup(e.currentTarget.value)} aria-label="Project">
                 <Show when={!groups().length}>
                   <option value="">No projects yet</option>
                 </Show>
@@ -477,49 +529,63 @@ export function Composer() {
               <Icon d={ICONS.chevron} size={12} />
             </label>
 
-            <Show when={group()}>
+            <Show when={group() && !sideChat}>
               <Popover
                 label="Environment"
                 title="The machine the session runs on"
                 face={
                   <>
-                    <span aria-hidden="true">{machineIcon(machineName(projectId()))}</span>
-                    <span>{machineName(projectId())}</span>
+                    <Show when={!automatic()} fallback={<span>{modeName()}</span>}>
+                      <span aria-hidden="true">{machineIcon(machineName(projectId()))}</span>
+                      <span>{machineName(projectId())}</span>
+                    </Show>
                   </>
                 }
               >
                 {(done) => (
-                  <For each={envs()}>
-                    {(p) => (
-                      <button
-                        role="menuitemradio"
-                        aria-checked={p.id === projectId()}
-                        classList={{ "ns-item": true, "ns-desc": true, on: p.id === projectId() }}
-                        onClick={() => {
-                          setProjectId(p.id);
-                          done();
-                          ta.focus();
-                        }}
-                      >
-                        <span>
-                          <b>
-                            {machineIcon(machineName(p.id))} {machineName(p.id)}
-                          </b>
-                          <span class="muted small mono">{p.repos[0]?.path}</span>
-                        </span>
-                        <Show when={p.id === projectId()}>
-                          <Icon d={ICONS.check} />
-                        </Show>
-                      </button>
-                    )}
-                  </For>
+                  <>
+                    <For each={envs()}>
+                      {(p) => (
+                        <button
+                          role="menuitemradio"
+                          aria-checked={!automatic() && p.id === projectId()}
+                          classList={{ "ns-item": true, "ns-desc": true, on: !automatic() && p.id === projectId() }}
+                          onClick={() => {
+                            setAuto(null);
+                            setProjectId(p.id);
+                            done();
+                            ta.focus();
+                          }}
+                        >
+                          <span>
+                            <b>
+                              {machineIcon(machineName(p.id))} {machineName(p.id)}
+                            </b>
+                            <span class="muted small mono">{p.repos[0]?.path}</span>
+                          </span>
+                          <Show when={!automatic() && p.id === projectId()}>
+                            <Icon d={ICONS.check} />
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                    <Show when={canBalance()}>
+                      <For each={modes}>{mode => (
+                        <button class="ns-item ns-desc" classList={{on:auto() === mode.id}} role="menuitemradio"
+                          aria-checked={auto() === mode.id} onClick={() => {setAuto(mode.id); done(); ta.focus();}}>
+                          <span><b>{mode.label}</b><span class="muted small">{mode.hint}</span></span>
+                          <Show when={auto() === mode.id}><Icon d={ICONS.check} /></Show>
+                        </button>
+                      )}</For>
+                    </Show>
+                  </>
                 )}
               </Popover>
             </Show>
 
             <Show when={project()}>
               <Popover
-                label="Workspace"
+                label="Working directory"
                 title={place().hint}
                 onOpen={() => setBq("")}
                 face={
@@ -682,7 +748,7 @@ export function Composer() {
                     .map((x) => x.title)
                     .join("\n")}
                 >
-                  {sharing().length === 1 ? `“${sharing()[0].title}” works in this folder too` : `${sharing().length} sessions work in this folder too`}
+                  {sharing().length === 1 ? `“${sharing()[0].title}” works in this folder too` : `${sharing().length} threads work in this folder too`}
                 </span>
               </Show>
               <Show

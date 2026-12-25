@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 saturn-base.workspace = true
 anyhow.workspace = true
+chrono.workspace = true
 futures-util.workspace = true
 qrcode.workspace = true
 regex.workspace = true

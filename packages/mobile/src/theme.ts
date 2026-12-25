@@ -1,22 +1,24 @@
+import { useSyncExternalStore } from "react";
+import * as SecureStore from "expo-secure-store";
 import { Platform, useColorScheme } from "react-native";
 
 // The desktop's colours (packages/desktop/src/styles.css), so both apps look like one.
 const dark = {
-  bg: "#1c1c1e",
-  card: "#2c2c2f",
-  card2: "#3a3a3d",
-  text: "#f5f5f7",
-  sec: "rgba(235, 235, 245, 0.62)",
-  ter: "rgba(235, 235, 245, 0.34)",
-  sep: "rgba(255, 255, 255, 0.085)",
-  fill: "rgba(120, 120, 128, 0.24)",
-  code: "#161618",
-  green: "#32d74b",
-  red: "#ff453a",
-  orange: "#ff9f0a",
-  acc: "#0a84ff",
-  onAcc: "#ffffff",
-  userBubble: "#0a84ff",
+  bg: "#0e0f11",
+  card: "#181a1d",
+  card2: "#22252a",
+  text: "#f3f5f7",
+  sec: "#b7bdc6",
+  ter: "#9099a5",
+  sep: "#ffffff20",
+  fill: "#ffffff14",
+  code: "#090a0b",
+  green: "#63deb0",
+  red: "#ff8598",
+  orange: "#ffb678",
+  acc: "#69adff",
+  onAcc: "#041628",
+  userBubble: "#193453",
 };
 
 export type Colors = typeof dark;
@@ -34,13 +36,44 @@ const light: Colors = {
   green: "#28b446",
   red: "#ff3b30",
   orange: "#ff9500",
-  acc: "#007aff",
+  acc: "#1463c6",
   onAcc: "#ffffff",
-  userBubble: "#007aff",
+  userBubble: "#deedff",
 };
 
 export function useColors(): Colors {
-  return useColorScheme() === "light" ? light : dark;
+  return useScheme() === "light" ? light : dark;
 }
 
 export const mono = Platform.OS === "ios" ? "Menlo" : "monospace";
+
+export type ThemePreference = "dark" | "light" | "system";
+
+let preference: ThemePreference = "dark";
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+export function usePreference() {
+  return useSyncExternalStore(subscribe, () => preference);
+}
+export function useScheme() {
+  const selected = usePreference();
+  const system = useColorScheme();
+  return selected === "system" ? (system ?? "dark") : selected;
+}
+function apply(value: ThemePreference) {
+  preference = value;
+  for (const listener of listeners) listener();
+}
+export async function restoreTheme() {
+  const saved = await SecureStore.getItemAsync("saturn.theme");
+  if (saved === "system" || saved === "light" || saved === "dark") apply(saved);
+}
+export async function chooseTheme(value: ThemePreference) {
+  await SecureStore.setItemAsync("saturn.theme", value);
+  apply(value);
+}

@@ -215,6 +215,16 @@ pub fn claude_windows(v: &Value) -> Vec<UsageWindow> {
             time(&w["resets_at"]),
         );
     }
+    for w in arr(&v["model_scoped"]) {
+        if let Some(model) = str_of(&w["display_name"]) {
+            push(
+                &mut out,
+                format!("week {}", model.to_lowercase()),
+                num(&w["utilization"]),
+                time(&w["resets_at"]),
+            );
+        }
+    }
     for l in arr(&v["limits"]) {
         let Some(model) = str_of(&l["scope"]["model"]["display_name"]) else {
             continue;
@@ -437,61 +447,140 @@ fn bearer(token: &str) -> String {
     format!("Bearer {token}")
 }
 
-async fn claude() -> Result<Option<Probe>> {
-    let file = join(&home("CLAUDE_CONFIG_DIR", ".claude"), ".credentials.json");
-    let Some(raw) = read_text(&file) else {
-        return Ok(None);
-    };
-    let creds = parse(&raw)?["claudeAiOauth"].clone();
-    let Some(token) = str_of(&creds["accessToken"]) else {
-        return Ok(None);
-    };
-    let windows = Box::pin(async move {
-        if let Some(at) = creds["expiresAt"].as_f64()
-            && at < now() as f64
-        {
-            return Err(anyhow!(expired("claude")));
+/// Ask each CLI for account metadata only. The CLI owns its authentication.
+/// Never log raw replies, which can include account identifiers.
+async fn cli_limits(cli: &'static str) -> Result<Vec<UsageWindow>> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let temp = tempfile::tempdir()?;
+    let mut cmd = tokio::process::Command::new(cli);
+    if cli == "claude" {
+        cmd.args([
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+            "--tools",
+            "",
+            "--settings",
+            r#"{"disableAllHooks":true}"#,
+            "--setting-sources",
+            "user",
+        ]);
+    } else {
+        cmd.arg("app-server");
+    }
+    let mut child = cmd
+        .current_dir(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    if cli == "claude" {
+        input.write_all(b"{\"type\":\"control_request\",\"request_id\":\"limits\",\"request\":{\"subtype\":\"get_usage\",\"skip_behaviors\":true}}\n").await?;
+        input.shutdown().await?;
+    } else {
+        input.write_all(b"{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"saturn\",\"version\":\"0.1.0\"}}}\n").await?;
+    }
+    while let Some(line) = lines.next_line().await? {
+        let Ok(m) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if cli == "codex" && m["id"] == 1 && m["result"].is_object() {
+            input.write_all(b"{\"method\":\"initialized\"}\n{\"method\":\"account/rateLimits/read\",\"id\":2}\n").await?;
+            continue;
         }
-        let auth = bearer(&token);
-        let headers = [
-            ("Authorization", auth.as_str()),
-            ("anthropic-beta", "oauth-2025-04-20"),
-        ];
-        Ok(claude_windows(&json_of(
-            &send("https://api.anthropic.com/api/oauth/usage", &headers, None).await?,
-            &expired("claude"),
-        )?))
-    });
-    Ok(Some(Probe {
-        source: tilde(&file),
-        windows,
-    }))
+        let windows = if cli == "claude" && m["response"]["request_id"] == "limits" {
+            claude_windows(&m["response"]["response"]["rate_limits"])
+        } else if cli == "codex" && m["id"] == 2 {
+            codex_app_windows(&m["result"])
+        } else {
+            continue;
+        };
+        drop(input);
+        if tokio::time::timeout(Duration::from_millis(300), child.wait())
+            .await
+            .is_err()
+        {
+            let _ = child.kill().await;
+        }
+        if !windows.is_empty() {
+            return Ok(windows);
+        }
+        break;
+    }
+    Err(anyhow!(
+        "{cli} did not report plan limits. Check your login in the CLI."
+    ))
 }
 
-async fn codex() -> Result<Option<Probe>> {
-    let file = join(&home("CODEX_HOME", ".codex"), "auth.json");
-    let Some(raw) = read_text(&file) else {
+pub fn codex_app_windows(v: &Value) -> Vec<UsageWindow> {
+    let limits = v
+        .pointer("/rateLimitsByLimitId/codex")
+        .filter(|l| l.is_object())
+        .unwrap_or(&v["rateLimits"]);
+    let mut out = Vec::new();
+    for key in ["primary", "secondary"] {
+        let w = &limits[key];
+        let Some(minutes) = num(&w["windowDurationMins"]) else {
+            continue;
+        };
+        push(
+            &mut out,
+            span_label(minutes * 60.0),
+            num(&w["usedPercent"]),
+            num(&w["resetsAt"]).map(|t| (t * 1000.0) as i64),
+        );
+    }
+    out
+}
+
+/// Stream events use fractions, while get_usage already returns percentages.
+pub fn claude_live_windows(info: &Value) -> Vec<UsageWindow> {
+    let mut out = Vec::new();
+    for (key, label) in [
+        ("five_hour", "5h"),
+        ("seven_day", "week"),
+        ("seven_day_opus", "week opus"),
+        ("seven_day_sonnet", "week sonnet"),
+    ] {
+        let nested = &info["unifiedWindows"][key];
+        let w = if nested["utilization"].is_number() {
+            nested
+        } else if info["rateLimitType"] == key {
+            info
+        } else {
+            continue;
+        };
+        push(
+            &mut out,
+            label.into(),
+            num(&w["utilization"]).map(|x| x * 100.0),
+            num(&w["resetsAt"]).map(|t| (t * 1000.0) as i64),
+        );
+    }
+    out
+}
+
+async fn cli_probe(cli: &'static str) -> Result<Option<Probe>> {
+    if !saturn_base::agents::on_path(cli, None) {
         return Ok(None);
-    };
-    let tokens = parse(&raw)?["tokens"].clone();
-    let Some(token) = str_of(&tokens["access_token"]) else {
-        return Ok(None);
-    };
-    let windows = Box::pin(async move {
-        let auth = bearer(&token);
-        let account = str_of(&tokens["account_id"]);
-        let mut headers = vec![("Authorization", auth.as_str())];
-        if let Some(a) = account.as_deref() {
-            headers.push(("chatgpt-account-id", a));
-        }
-        Ok(codex_windows(&json_of(
-            &send("https://chatgpt.com/backend-api/wham/usage", &headers, None).await?,
-            &expired("codex"),
-        )?))
-    });
+    }
     Ok(Some(Probe {
-        source: tilde(&file),
-        windows,
+        source: if cli == "claude" {
+            "Claude Code"
+        } else {
+            "Codex app-server"
+        }
+        .into(),
+        windows: Box::pin(cli_limits(cli)),
     }))
 }
 
@@ -722,12 +811,12 @@ const PROVIDERS: [Provider; 7] = [
     Provider {
         id: "claude",
         label: "Claude",
-        probe: || probe(claude()),
+        probe: || probe(cli_probe("claude")),
     },
     Provider {
         id: "codex",
         label: "Codex",
-        probe: || probe(codex()),
+        probe: || probe(cli_probe("codex")),
     },
     Provider {
         id: "antigravity",
@@ -876,6 +965,32 @@ fn platform() -> &'static str {
         "windows" => "win32",
         other => other,
     }
+}
+
+pub fn worker_resources() -> (Option<f64>, Option<u64>) {
+    // Separate sampling window keeps scheduler traffic from perturbing Usage.
+    static PREV: Mutex<Option<(CpuTimes, std::time::Instant, Option<f64>)>> = Mutex::new(None);
+    let mut previous = PREV.lock().unwrap_or_else(|e| e.into_inner());
+    let current = cpu_times();
+    let cpu = match *previous {
+        Some((_, at, value)) if at.elapsed() < std::time::Duration::from_secs(1) => value,
+        last => {
+            let percent = last.and_then(|(old, _, _)| {
+                let elapsed = current.total.checked_sub(old.total)?;
+                let idle = current.idle.checked_sub(old.idle)?;
+                (elapsed > 0 && idle <= elapsed)
+                    .then(|| 100.0 * (elapsed - idle) as f64 / elapsed as f64)
+            });
+            *previous = Some((current, std::time::Instant::now(), percent));
+            percent
+        }
+    };
+    (
+        cpu,
+        meminfo("MemAvailable")
+            .or_else(|| meminfo("MemFree"))
+            .map(|bytes| bytes / 1048576),
+    )
 }
 
 pub fn machine(name: &str, agents: u32, sessions: u32) -> MachineStats {
@@ -1103,5 +1218,21 @@ mod sensor_tests {
         assert_eq!(battery(&d.path().join("ps")), None);
         std::fs::write(b.join("status"), "Discharging\n").unwrap();
         assert_eq!(battery(&d.path().join("ps")), Some(9.5));
+    }
+}
+
+#[tokio::test]
+#[ignore = "queries the locally signed-in CLIs without sending a prompt"]
+async fn installed_cli_limits() {
+    for id in ["codex", "claude"] {
+        let windows = tokio::time::timeout(Duration::from_secs(10), cli_limits(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!windows.is_empty());
+        println!(
+            "{id}: {:?}",
+            windows.iter().map(|w| &w.label).collect::<Vec<_>>()
+        );
     }
 }

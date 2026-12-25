@@ -1,6 +1,6 @@
 import { createStore } from "solid-js/store";
 import type { DeviceApps, DeviceList, Emulator, Snapshot } from "@saturn/protocol";
-import { callOn, listen, machineOf, st, toast } from "./state.ts";
+import { callOn, listen, machineOf, focusedId, st, toast } from "./state.ts";
 import { attach, refreshList, setHandoff, snap } from "./snapshots.ts";
 
 interface DeviceStore {
@@ -41,7 +41,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const current = (): Emulator | null => device.list?.running.find((e) => e.serial === device.serial) ?? null;
 
 /** The session that gets marked screenshots: the one in front of you. */
-const target = (): string | null => (st.active && st.sessions[st.active] && !st.sessions[st.active]!.archived ? st.active : null);
+const target = (): string | null => focusedId();
 
 let unlisten: (() => void) | null = null;
 let ticker: ReturnType<typeof setInterval> | undefined;

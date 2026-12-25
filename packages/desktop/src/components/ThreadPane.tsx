@@ -107,7 +107,7 @@ export function ThreadPane() {
           />
         </Row>
       </div>
-      <h2 class="label">New sessions</h2>
+      <h2 class="label">New threads</h2>
       <div class="group">
         <Row label="Start with" hint={prefs().new_session === "last" ? "The agent, model, effort and view you used last." : "The same agent every time."}>
           <Segmented<NewSession>

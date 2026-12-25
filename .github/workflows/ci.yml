@@ -17,7 +17,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev ffmpeg
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: bun install --frozen-lockfile
@@ -38,7 +38,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev ffmpeg
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: bun install --frozen-lockfile
@@ -49,6 +49,12 @@ jobs:
         env:
           SATURN_E2E_BROWSER: ${{ matrix.browser }}
           SATURN_E2E_TRACE: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
+      - name: Launch native Linux app and check the renderer connection
+        if: matrix.browser == 'webkit'
+        run: |
+          sudo apt-get install -y xvfb xauth x11-utils dbus-daemon
+          cargo build -p saturn-desktop
+          timeout 60s scripts/test-desktop.sh
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

@@ -1,7 +1,14 @@
+import { SendToMachine } from "./components/SendToMachine.tsx";
+import { BotsView } from "./components/BotsView.tsx";
+import {Workers,workerParent,setWorkerParent} from "./components/Workers.tsx";
+import { Welcome } from "./components/Welcome.tsx";
+import {Workspace} from "./components/Workspace.tsx";
+import { focusPane, layout as paneLayout, openPluginPane, toggleEditor, splitShell } from "./editors.ts";
 import { For, Match, Show, Switch, createEffect, onCleanup, onMount } from "solid-js";
 import type { SessionView } from "@saturn/protocol";
 import {
   activeSession,
+  focusedId,
   attempt,
   call,
   canSwitch,
@@ -20,14 +27,11 @@ import {
 } from "./state.ts";
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
 import { Sidebar, sessionMenu, statusDot, statusLabel } from "./components/Sidebar.tsx";
-import { Terminal } from "./components/Terminal.tsx";
-import { Chat } from "./components/Chat.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Palette } from "./components/Palette.tsx";
 import { UsageView } from "./components/UsageView.tsx";
 import { WikiView } from "./components/WikiView.tsx";
-import { Welcome } from "./components/Welcome.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
 import { AddProject } from "./components/AddProject.tsx";
@@ -45,15 +49,16 @@ import { MenuHost, showMenu } from "./ui/Menu.tsx";
 import { ConfirmHost } from "./ui/Confirm.tsx";
 import { Segmented } from "./ui/Segmented.tsx";
 import { PluginPage, Slot } from "./components/PluginHost.tsx";
-import { layout, startPlugins } from "./plugins.ts";
+import { layout, pluginPanes, startPlugins } from "./plugins.ts";
 import { startSync } from "./sync.ts";
 import { watchSounds } from "./sound.ts";
 import { canCapture, snap, toggleSnapshots } from "./snapshots.ts";
-import { SnapBar } from "./components/SnapBar.tsx";
+import { RecordingStatus, SnapBar } from "./components/SnapBar.tsx";
 import { BrowserPane } from "./components/BrowserPane.tsx";
 import { browser, canBrowse, toggleBrowser } from "./browser.ts";
 import { DevicePane } from "./components/DevicePane.tsx";
 import { device, toggleDevice } from "./device.ts";
+
 
 function TitleBar() {
   const s = () => activeSession();
@@ -76,7 +81,7 @@ function TitleBar() {
     if (!cur) return;
     showMenu(
       e.currentTarget as HTMLElement,
-      [...sessionMenu(cur), "sep", { label: st.inspector ? "Hide Inspector" : "Show Inspector", hint: pretty(keyOf("inspector")), run: toggleInspector }],
+      [...sessionMenu(cur), "sep", ...pluginPanes().map(p=>({label:"Open "+p.title+" pane",run:()=>openPluginPane(p.key)})), ...(cur.view==="chat" && !cur.parentId && !machineOf(cur.id)?[{label:"Personal workers…",run:()=>setWorkerParent(cur.id)}]:[]), { label: st.inspector ? "Hide Inspector" : "Show Inspector", hint: pretty(keyOf("inspector")), run: toggleInspector }],
       "Session",
     );
   };
@@ -84,6 +89,10 @@ function TitleBar() {
     <header class="titlebar">
       <Show when={s()} fallback={<div class="tb-title muted">{currentProject()?.name ?? "Saturn"}</div>}>
         <div class="tb-title">
+          <Show when={st.active && st.active !== s()!.id}>
+            <button class="tb-parent" onClick={() => focusPane("main")}>{st.sessions[st.active!]?.title}</button>
+            <Icon name="chev-r" size={13} />
+          </Show>
           <Show
             when={editing()}
             fallback={
@@ -111,6 +120,11 @@ function TitleBar() {
         </div>
       </Show>
       <div class="tb-tools">
+        <Show when={singleChat()}>
+          <button class="icon-btn" title="Close session tab (keeps running)" aria-label="Close session tab" onClick={() => closeTab(st.active!)}>
+            <Icon name="x" />
+          </button>
+        </Show>
         <Slot name="titlebar" />
         <Show when={canSwitch(s() ?? undefined)}>
           <Segmented<SessionView>
@@ -128,6 +142,11 @@ function TitleBar() {
             <Icon name="more" />
           </button>
         </Show>
+        <button class="icon-btn" disabled={!s()} onClick={()=>void splitShell()} aria-label="Split terminal" title={title("Split terminal","pane.shell")}><Icon name="terminal"/></button>
+        <button classList={{ "icon-btn": true, on: paneLayout().panes.includes("editor") }} disabled={!s()} onClick={toggleEditor}
+          title={title("Editor", "editor")} aria-label="Editor" aria-pressed={paneLayout().panes.includes("editor")}>
+          <Icon name="pencil" />
+        </button>
         <Show when={canBrowse()}>
           <button
             classList={{ "icon-btn": true, on: browser.open }}
@@ -175,6 +194,10 @@ function TitleBar() {
   );
 }
 
+function singleChat() {
+  return st.view === "terminal" && st.tabs.length === 1 && st.active && st.sessions[st.active]?.view === "chat";
+}
+
 function TabBar() {
   return (
     <div class="tabbar" role="tablist" aria-label="Open sessions">
@@ -194,7 +217,7 @@ function TabBar() {
                     class="tab-close"
                     onClick={() => closeTab(id)}
                     aria-label={`Close ${s()!.title}`}
-                    title={title("Close tab (keeps running)", "tab.close")}
+                    title="Close session tab (keeps running)"
                   >
                     <Icon name="x" size={11} />
                   </button>
@@ -204,10 +227,10 @@ function TabBar() {
           }}
         </For>
       </div>
-      <button class="icon-btn small" onClick={() => void newShell()} title={title("New shell", "shell.new")} aria-label="New shell">
+      <button class="icon-btn small" onClick={() => void newShell()} title="New standalone terminal" aria-label="New shell">
         <Icon name="terminal" size={14} />
       </button>
-      <button class="icon-btn small" onClick={() => setSt("composer", true)} title={title("New agent session", "composer")} aria-label="New agent session">
+      <button class="icon-btn small" onClick={() => setSt("composer", true)} title={title("New thread", "composer")} aria-label="New thread">
         <Icon name="plus" size={14} />
       </button>
     </div>
@@ -230,7 +253,7 @@ export function App() {
   });
   onCleanup(() => window.removeEventListener("keydown", onKey, true));
   createEffect(() => {
-    const id = st.active;
+    const id = focusedId();
     if (connOf(id) === "open" && id && st.sessions[id] && !st.repoCfg[id]) void loadSessionInfo(id);
   });
 
@@ -238,6 +261,7 @@ export function App() {
     <div class="app" data-sidebar={layout().sidebar} data-inspector={layout().inspector} data-tabs={layout().tabs}>
       <Sidebar />
       <div class="main">
+        <RecordingStatus />
         <Show when={st.error}>
           <div class="banner error">{st.error}</div>
         </Show>
@@ -245,6 +269,10 @@ export function App() {
           <div class="banner">{st.conn === "connecting" ? "Connecting to saturnd…" : "Lost connection to saturnd. Retrying…"}</div>
         </Show>
         <Switch>
+          <Match when={st.view === "project"}>
+            <Welcome />
+          </Match>
+          <Match when={st.view === "bots"}><BotsView /></Match>
           <Match when={st.view === "board"}>
             <BoardView />
           </Match>
@@ -274,21 +302,7 @@ export function App() {
           <TitleBar />
           <SnapBar />
           <div class="ws-body">
-            <div class="terms">
-              <For each={st.tabs}>
-                {(id) => {
-                  const visible = () => st.view === "terminal" && st.active === id;
-                  return (
-                    <Show when={st.sessions[id]?.view === "chat"} fallback={<Terminal id={id} visible={visible()} />}>
-                      <Chat id={id} visible={visible()} />
-                    </Show>
-                  );
-                }}
-              </For>
-              <Show when={!st.tabs.length && st.conn === "open"}>
-                <Welcome />
-              </Show>
-            </div>
+            <Workspace />
             <Show when={browser.open}>
               <BrowserPane />
             </Show>
@@ -299,15 +313,17 @@ export function App() {
               <Inspector session={activeSession()!} />
             </Show>
           </div>
-          <Show when={st.tabs.length}>
-            <TabBar />
-          </Show>
         </div>
+        <Show when={st.tabs.length && !singleChat()}>
+          <TabBar />
+        </Show>
         <Show when={st.composer}>
           <Composer />
         </Show>
         <Slot name="statusbar" />
       </div>
+      <SendToMachine />
+      <Show when={workerParent()}>{id=><Workers parent={id()}/>}</Show>
       <Show when={st.palette}>
         <Palette />
       </Show>

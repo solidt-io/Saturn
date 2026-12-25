@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
-import { Stack, router } from "expo-router";
+import { Stack, router, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
-import type { Access } from "@saturn/protocol";
+import type { Access, Session } from "@saturn/protocol";
 import { call, useStore } from "../src/store.ts";
 import { useColors } from "../src/theme.ts";
 import { Banner, Choice, HeaderButton, Label } from "../src/ui.tsx";
@@ -26,9 +26,11 @@ interface Last {
 /** Starts a chat; a CLI in a terminal is the desktop's, since the app has no terminal. */
 export default function NewSession() {
   const c = useColors();
+  const params = useLocalSearchParams<{ machine?: string; settled?: string }>();
+  const [previous, setPrevious] = useState<Session>();
   const machines = useStore((s) => s.machines);
   const online = Object.values(machines).filter((m) => m.conn === "open");
-  const [machine, setMachine] = useState(online[0]?.pairing.name ?? "");
+  const [machine, setMachine] = useState(params.machine ?? online[0]?.pairing.name ?? "");
   const m = machines[machine];
   const [projectId, setProjectId] = useState("");
   const [agent, setAgent] = useState("");
@@ -44,6 +46,30 @@ export default function NewSession() {
 
   // The last choices, or the agent and model fixed in the desktop's Settings › Thread.
   useEffect(() => {
+    if (params.settled) {
+      let active = true;
+      void call(machine, "sessions.list", { archived: true }).then(
+        (list) => {
+          if (!active) return;
+          const s = list.find((x) => x.id === params.settled);
+          if (!s?.summaryPath || !m?.projects.some((p) => p.id === s.projectId)) {
+            setError("This summary or project is no longer available.");
+            return;
+          }
+          setPrevious(s);
+          setProjectId(s.projectId);
+          setPrompt("Continue from the attached summary of " + s.title + ". ");
+          if (agents.some((a) => a.name === s.agent)) {
+            setAgent(s.agent!);
+            setModel(s.model ?? "");
+          }
+        },
+        (e) => active && setError(String(e)),
+      );
+      return () => {
+        active = false;
+      };
+    }
     void SecureStore.getItemAsync(LAST).then((raw) => {
       let last: Last | null = null;
       try {
@@ -72,13 +98,31 @@ export default function NewSession() {
     if (def && model && def.models.length && !def.models.includes(model)) setModel("");
   }, [agent]);
 
-  const ready = !busy && !!m && m.conn === "open" && !!projectId && !!agent && !!prompt.trim();
+  const ready =
+    (!params.settled || (previous?.projectId === projectId && !!previous?.summaryPath)) &&
+    !busy &&
+    !!m &&
+    m.conn === "open" &&
+    !!projectId &&
+    !!agent &&
+    !!prompt.trim();
   const go = async () => {
     if (!ready) return;
     setBusy(true);
     setError(null);
     try {
-      const s = await call(machine, "compose.start", { projectId, agent, model, prompt, view: "chat", access });
+      const s = await call(machine, "compose.start", {
+        projectId,
+        agent,
+        model,
+        prompt,
+        view: "chat",
+        access,
+        branch: previous?.branch ?? undefined,
+        attachments: previous?.summaryPath
+          ? [{ kind: "file", label: "Settled: " + previous.title, value: previous.summaryPath }]
+          : undefined,
+      });
       void SecureStore.setItemAsync(LAST, JSON.stringify({ machine, projectId, agent, model } satisfies Last));
       router.dismiss();
       router.push({ pathname: "/session/[machine]/[id]", params: { machine, id: s.id } });
@@ -99,6 +143,7 @@ export default function NewSession() {
       {error && <Banner tone="error" text={error} />}
       <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: 48 }} keyboardShouldPersistTaps="handled">
         <TextInput
+          editable={!params.settled || !!previous}
           value={prompt}
           onChangeText={setPrompt}
           multiline
@@ -108,14 +153,18 @@ export default function NewSession() {
           style={[s.prompt, { color: c.text, backgroundColor: c.card, borderColor: c.sep }]}
           accessibilityLabel="Prompt"
         />
-        {online.length > 1 && (
+        {!params.settled && online.length > 1 && (
           <>
             <Label text="Machine" />
             <Choice options={online.map((x) => ({ value: x.pairing.name, label: x.pairing.name }))} value={machine} onChange={setMachine} />
           </>
         )}
         <Label text="Project" />
-        {m?.projects.length ? (
+        {params.settled ? (
+          <Text style={{ color: c.sec }}>
+            {previous ? machine + " · " + m?.projects.find((p) => p.id === projectId)?.name + " · Summary attached" : "Loading summary…"}
+          </Text>
+        ) : m?.projects.length ? (
           <Choice options={m.projects.map((p) => ({ value: p.id, label: p.name }))} value={projectId} onChange={setProjectId} />
         ) : (
           <Text style={{ color: c.sec }}>No projects on {machine || "this machine"} yet. Add one on the desktop.</Text>
@@ -129,7 +178,11 @@ export default function NewSession() {
         {!!def?.models.length && (
           <>
             <Label text="Model" />
-            <Choice options={[{ value: "", label: "Default" }, ...def.models.map((x) => ({ value: x, label: x }))]} value={model} onChange={setModel} />
+            <Choice
+              options={[{ value: "", label: "Default" }, ...def.models.map((x) => ({ value: x, label: x }))]}
+              value={model}
+              onChange={setModel}
+            />
           </>
         )}
         <Label text="Access" />

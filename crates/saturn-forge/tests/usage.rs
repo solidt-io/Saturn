@@ -226,3 +226,27 @@ fn reports_machine_stats() {
         assert!(m.mem_total > 0 && m.uptime > 0.0);
     }
 }
+
+#[test]
+fn cli_limits_keep_units_zeroes_and_scoped_windows() {
+    assert_eq!(
+        claude_live_windows(
+            &json!({"unifiedWindows":{"five_hour":{"utilization":0.12,"resetsAt":123},"seven_day":{"utilization":0}}})
+        ),
+        vec![win("5h", 12., Some(123000)), win("week", 0., None)]
+    );
+    assert_eq!(
+        claude_live_windows(&json!({"rateLimitType":"seven_day","utilization":0.5})),
+        vec![win("week", 50., None)]
+    );
+    assert_eq!(
+        claude_windows(&json!({"model_scoped":[{"display_name":"Sonnet","utilization":12}]})),
+        vec![win("week sonnet", 12., None)]
+    );
+    assert_eq!(
+        codex_app_windows(
+            &json!({"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":123},"secondary":{"usedPercent":0,"windowDurationMins":10080}}}})
+        ),
+        vec![win("5h", 12., Some(123000)), win("week", 0., None)]
+    );
+}

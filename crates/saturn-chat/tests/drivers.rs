@@ -827,3 +827,18 @@ async fn chats_with_pi_asks_through_its_dialogs_and_resumes_the_session() {
     assert_eq!(st.items.len(), before.len() + 2);
     h.hub.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prediction_is_scoped_to_the_current_codex_turn_and_never_sent() {
+    let h = Harness::new();
+    let mut opts = codex_opts(&env().codex);
+    opts.suggestions = true;
+    let s = h.add("predict", ChatDriver::Codex, Some("gpt"), opts);
+    h.hub.send(&s, "hello").unwrap();
+    let st = h
+        .until(&s, "prediction", |st| st.suggestion.is_some())
+        .await;
+    assert_eq!(st.suggestion.as_deref(), Some("Run the tests"));
+    assert_eq!(users(&st), [("hello".to_string(), None)]);
+    h.hub.shutdown();
+}

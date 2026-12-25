@@ -1,11 +1,12 @@
+import { focusPane,visibleLayout,openTerminalHere,toggleEditor,splitShell,navigate,zoom,arrange,closePane } from "./editors.ts";
 import type { CustomBinding } from "@saturn/protocol";
 import {
   activeSession,
+  focusedId,
   attempt,
   call,
   closeTab,
   cycleTab,
-  newShell,
   openSession,
   runCommand,
   runTest,
@@ -16,9 +17,15 @@ import {
   toggleInspector,
 } from "./state.ts";
 import type { View } from "./state.ts";
-import { toggleSnapshots } from "./snapshots.ts";
+import { stopRecording, toggleSnapshots } from "./snapshots.ts";
 import { toggleBrowser } from "./browser.ts";
 import { toggleDevice } from "./device.ts";
+
+function cycleWorkspaceTab(step: 1 | -1) {
+  const { panes, active } = visibleLayout();
+  if (st.view !== "terminal" || panes.length < 2) return cycleTab(step);
+  focusPane(panes[(panes.indexOf(active) + step + panes.length) % panes.length]);
+}
 
 export interface Action {
   id: string;
@@ -41,10 +48,10 @@ const view = (v: View) => (): void => {
 };
 
 export const VIEWS: { id: View; label: string }[] = [
-  { id: "terminal", label: "Workspace" },
-  { id: "sessions", label: "Sessions" },
+  { id: "terminal", label: "Current session" },
+  { id: "sessions", label: "Threads" },
   { id: "forge", label: "Forge" },
-  { id: "services", label: "Services" },
+  { id: "services", label: "Docker Compose" },
   { id: "usage", label: "Usage" },
   { id: "wiki", label: "Wiki" },
   { id: "settings", label: "Settings" },
@@ -61,7 +68,7 @@ export const ACTIONS: Action[] = [
   {
     id: "composer",
     group: "General",
-    label: "New agent session",
+    label: "New thread",
     keys: "Ctrl+Shift+N",
     run: () => setSt({ composer: !st.composer, palette: false, keysHelp: false, seed: null }),
   },
@@ -73,14 +80,15 @@ export const ACTIONS: Action[] = [
     run: () => setSt({ keysHelp: !st.keysHelp, palette: false, composer: false }),
   },
   { id: "view.settings", group: "General", label: "Settings", keys: "Ctrl+,", run: view("settings") },
-  { id: "shell.new", group: "Tabs", label: "New shell here", keys: "Ctrl+`", run: () => void newShell() },
-  { id: "tab.close", group: "Tabs", label: "Close tab (session keeps running)", keys: "Ctrl+Shift+W", run: () => st.active && closeTab(st.active) },
-  { id: "tab.next", group: "Tabs", label: "Next tab", keys: "Ctrl+Tab", run: () => cycleTab(1) },
-  { id: "tab.prev", group: "Tabs", label: "Previous tab", keys: "Ctrl+Shift+Tab", run: () => cycleTab(-1) },
-  { id: "view.board", group: "Views", label: "Board: tasks per project", keys: "Ctrl+Shift+B", run: view("board") },
-  { id: "view.sessions", group: "Views", label: "Sessions: search all", keys: "Ctrl+Shift+S", run: view("sessions") },
-  { id: "view.forge", group: "Views", label: "Forge: reviews, PRs and issues", keys: "Ctrl+Shift+G", run: view("forge") },
-  { id: "view.services", group: "Views", label: "Services for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
+  { id: "shell.new", group: "Tabs", label: "New terminal here", keys: "Ctrl+`", run: () => void openTerminalHere() },
+  { id: "tab.close", group: "Tabs", label: "Close tab (session keeps running)", keys: "Ctrl+Shift+W", run: () => { if (st.view === "terminal" && visibleLayout().active !== "main") closePane(); else if (st.active) closeTab(st.active); } },
+  { id: "tab.next", group: "Tabs", label: "Next tab", keys: "Ctrl+Tab", run: () => cycleWorkspaceTab(1) },
+  { id: "tab.prev", group: "Tabs", label: "Previous tab", keys: "Ctrl+Shift+Tab", run: () => cycleWorkspaceTab(-1) },
+  { id: "view.board", group: "Views", label: "Tasks", keys: "Ctrl+Shift+B", run: view("board") },
+  { id: "view.bots", group: "Views", label: "Bots", keys: "", run: view("bots") },
+  { id: "view.sessions", group: "Views", label: "Search threads and archives", keys: "Ctrl+Shift+S", run: view("sessions") },
+  { id: "view.forge", group: "Views", label: "Code review and assigned issues", keys: "Ctrl+Shift+G", run: view("forge") },
+  { id: "view.services", group: "Views", label: "Docker Compose for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
   { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Shift+U", run: view("usage") },
   { id: "view.wiki", group: "Views", label: "Wiki", keys: "", run: view("wiki") },
   {
@@ -89,7 +97,7 @@ export const ACTIONS: Action[] = [
     label: "Settle this session",
     keys: "Ctrl+Shift+E",
     run: () => {
-      if (st.active && st.view === "terminal") setSt("settle", st.active);
+      if (st.active && st.view === "terminal") setSt("settle", focusedId());
     },
   },
   {
@@ -98,13 +106,31 @@ export const ACTIONS: Action[] = [
     label: "Switch between chat and terminal",
     keys: "Ctrl+Shift+M",
     run: () => {
-      if (st.active && st.view === "terminal") void switchView(st.active);
+      if (st.active && st.view === "terminal") void switchView(focusedId()!);
     },
   },
+  {id:"pane.shell",group:"Session",label:"Split terminal",keys:"Ctrl+Alt+T",run:()=>void splitShell()},
+  {id:"pane.mode",group:"Session",label:"Cycle pane layout",keys:"Ctrl+Alt+L",run:()=>arrange()},
+  {id:"pane.zoom",group:"Session",label:"Toggle pane zoom",keys:"Ctrl+Alt+Enter",run:zoom},
+  {id:"pane.hide",group:"Session",label:"Hide focused pane",keys:"Ctrl+Alt+W",run:()=>closePane()},
+  ...["Left","Right","Up","Down"].flatMap(dir=>[false,true].map(move=>({
+    id:"pane."+(move?"move":"focus")+dir,group:"Session",label:(move?"Move":"Focus")+" pane "+dir.toLowerCase(),keys:"Ctrl+Alt+"+(move?"Shift+":"")+"Arrow"+dir,run:()=>navigate(dir,move)
+  }))),
+  { id: "editor", group: "Session", label: "Show or hide the editor", keys: "Ctrl+Alt+E", run: toggleEditor },
   { id: "inspector", group: "Session", label: "Show or hide the inspector", keys: "Ctrl+Alt+I", run: toggleInspector },
   { id: "browser", group: "Session", label: "Browser: open or close", keys: "Ctrl+Shift+O", run: toggleBrowser },
   { id: "device", group: "Session", label: "Emulator: open or close", keys: "Ctrl+Alt+D", run: toggleDevice },
-  { id: "snapshots", group: "Session", label: "Snapshots: capture a window", keys: "Ctrl+Alt+S", run: () => void toggleSnapshots(st.active) },
+  { id: "snapshots", group: "Session", label: "Snapshots: capture a window or screen", keys: "Ctrl+Alt+S", run: () => void toggleSnapshots(focusedId()) },
+  {
+    id: "dictation",
+    group: "Session",
+    label: "Start or stop dictation",
+    keys: "Ctrl+Alt+V",
+    run: () => {
+      window.dispatchEvent(new Event("saturn-dictate"));
+    },
+  },
+  { id: "recording.stop", group: "Session", label: "Stop recording", keys: "Ctrl+Alt+R", run: () => void stopRecording() },
   {
     id: "test.first",
     group: "Session",
@@ -121,7 +147,7 @@ export const ACTIONS: Action[] = [
 ];
 
 export const FIXED: { group: string; label: string; keys: string }[] = [
-  { group: "General", label: "Close a dialog, or go back to the workspace", keys: "Escape" },
+  { group: "General", label: "Close a dialog or return to the current session", keys: "Escape" },
   { group: "Tabs", label: "Go to tab 1–9", keys: "Alt+1…9" },
 ];
 
@@ -268,6 +294,7 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
+  if (document.querySelector("dialog.chat-handoff[open],dialog.running-terminals[open]")) return false;
   if (st.capturing) return false;
   const c = combo(e);
   // An open menu inside a dialog, or a dialog that handles Escape itself, closes itself first.

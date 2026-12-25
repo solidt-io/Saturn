@@ -368,6 +368,10 @@ pub enum ApprovalDecision {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatState {
+    #[serde(default)]
+    pub suggestions: bool,
+    #[serde(default)]
+    pub suggestion: Option<String>,
     pub session_id: String,
     pub items: Vec<ChatItem>,
     pub busy: bool,
@@ -645,6 +649,10 @@ pub struct TokenUse {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Spend {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub unpriced: u32,
     pub agent: String,
     pub model: String,
     pub hour: i64,

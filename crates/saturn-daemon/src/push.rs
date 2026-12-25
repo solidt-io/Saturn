@@ -33,6 +33,10 @@ pub struct Device {
     pub approvals: bool,
     #[serde(default = "yes")]
     pub done: bool,
+    #[serde(default)]
+    pub relay: bool,
+    #[serde(default = "yes")]
+    pub previews: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -41,7 +45,7 @@ struct Saved {
     devices: Vec<Device>,
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Approval,
@@ -52,12 +56,100 @@ pub enum Kind {
 }
 
 /// What the phone shows. It builds the link to the session itself, from the name it paired this machine as.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Note {
     pub kind: Kind,
     pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     pub title: String,
     pub body: String,
+}
+
+impl Note {
+    pub fn generic(&self) -> Self {
+        Self {
+            title: "Saturn".into(),
+            body: match self.kind {
+                Kind::Approval => "A chat is waiting for you.",
+                Kind::Done => "A chat finished a turn.",
+                Kind::Dismiss | Kind::Test => "",
+            }
+            .into(),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Cursor {
+    pub epoch: String,
+    pub seq: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Replay {
+    pub cursor: Cursor,
+    pub notes: Vec<Note>,
+    // On first contact only pending approvals are replayed. A matching live
+    // packet may already be queued while the Hub awaits this snapshot.
+    #[serde(default)]
+    pub live_only: HashSet<u64>,
+}
+
+// Never retain a command, title or response for catch-up. Each session only
+// needs its most recent state, so an answered approval cannot resurface.
+struct Journal {
+    head: Cursor,
+    recent: std::collections::VecDeque<(u64, i64, Note)>,
+}
+impl Journal {
+    fn new() -> Self {
+        Self {
+            head: Cursor {
+                epoch: uuid::Uuid::new_v4().to_string(),
+                seq: 0,
+            },
+            recent: Default::default(),
+        }
+    }
+    fn record(&mut self, note: &Note, at: i64) -> Cursor {
+        self.head.seq += 1;
+        self.recent
+            .retain(|(_, _, old)| old.session != note.session);
+        self.recent.push_back((self.head.seq, at, note.generic()));
+        if self.recent.len() > 256 {
+            self.recent.pop_front();
+        }
+        self.head.clone()
+    }
+    fn replay(&self, after: Option<Cursor>, at: i64) -> Replay {
+        let start = after.filter(|c| c.epoch == self.head.epoch && c.seq <= self.head.seq);
+        let notes = self
+            .recent
+            .iter()
+            .filter(|(seq, time, note)| {
+                *time >= at - 86_400_000
+                    && start
+                        .as_ref()
+                        .map_or(note.kind == Kind::Approval, |c| *seq > c.seq)
+            })
+            .map(|(_, _, n)| n.clone())
+            .collect();
+        let live_only = self
+            .recent
+            .iter()
+            .filter(|(_, time, n)| {
+                start.is_none() && *time >= at - 86_400_000 && n.kind != Kind::Approval
+            })
+            .map(|(seq, _, _)| *seq)
+            .collect();
+        Replay {
+            live_only,
+            cursor: self.head.clone(),
+            notes,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,10 +166,12 @@ struct Seen {
 }
 
 pub struct Push {
+    pub(crate) apple: crate::apns::Apple,
     file: PathBuf,
     key: SecretKey,
     devices: Mutex<Vec<Device>>,
     seen: Mutex<HashMap<String, Seen>>,
+    journal: Mutex<Journal>,
     tx: mpsc::UnboundedSender<(String, Change)>,
     http: reqwest::Client,
 }
@@ -122,10 +216,13 @@ impl Push {
         let push = Arc::new(Push {
             file,
             key,
+            apple: crate::apns::Apple::open(),
             devices: Mutex::new(saved.devices),
             seen: Mutex::default(),
+            journal: Mutex::new(Journal::new()),
             tx,
             http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(20))
                 .build()
                 .unwrap_or_default(),
@@ -141,11 +238,21 @@ impl Push {
                     return;
                 };
                 if let Some(note) = p.note(&c, &sid, change) {
+                    // Only locally produced notes enter the relay. Forwarded notes
+                    // go straight to devices, even with reciprocal pairings.
+                    let cursor = lock(&p.journal).record(&note, now());
+                    let mut event = serde_json::to_value(&note).unwrap();
+                    event["cursor"] = serde_json::json!(cursor);
+                    c.emitter().emit("push.note", &event);
                     p.send_all(note).await;
                 }
             }
         });
         push
+    }
+
+    pub fn missed(&self, after: Option<Cursor>) -> Replay {
+        lock(&self.journal).replay(after, now())
     }
 
     pub fn public_key(&self) -> String {
@@ -157,8 +264,12 @@ impl Push {
     }
 
     pub fn register(&self, d: Device) -> R<()> {
-        webpush::encrypt(&d.p256dh, &d.auth, b"")?;
-        url::Url::parse(&d.endpoint)?;
+        if let Some(token) = d.endpoint.strip_prefix("apns:") {
+            self.apple.validate(token)?;
+        } else {
+            webpush::encrypt(&d.p256dh, &d.auth, b"")?;
+            url::Url::parse(&d.endpoint)?;
+        }
         {
             let mut list = lock(&self.devices);
             list.retain(|x| x.endpoint != d.endpoint);
@@ -265,23 +376,46 @@ impl Push {
         };
         Some(Note {
             kind,
+            environment: None,
             session: sid.to_string(),
             title,
             body,
         })
     }
 
-    async fn send_all(&self, note: Note) {
-        let wants = |d: &Device| match note.kind {
-            Kind::Approval | Kind::Dismiss => d.approvals,
-            Kind::Done => d.done,
-            Kind::Test => true,
+    pub(crate) async fn send_all(&self, note: Note) {
+        let wants = |d: &Device| {
+            (note.environment.is_none() || d.relay)
+                && match note.kind {
+                    Kind::Approval | Kind::Dismiss => d.approvals,
+                    Kind::Done => d.done || d.approvals,
+                    Kind::Test => true,
+                }
         };
-        for d in self.devices().into_iter().filter(wants) {
-            if let Err(e) = self.send(&d, &note).await {
-                eprintln!("saturnd: push to {}: {e}", d.name);
-            }
-        }
+        use futures_util::StreamExt;
+        // A slow endpoint must not delay the same notification on other
+        // phones. Finish this batch before processing the next change.
+        let note = &note;
+        futures_util::stream::iter(self.devices().into_iter().filter(wants))
+            .for_each_concurrent(8, |d| async move {
+                // With completion alerts disabled, still clear a pending approval.
+                let clear;
+                let outgoing = if note.kind == Kind::Done && !d.done {
+                    clear = Note {
+                        kind: Kind::Dismiss,
+                        body: String::new(),
+                        title: "Saturn".into(),
+                        ..note.clone()
+                    };
+                    &clear
+                } else {
+                    note
+                };
+                if let Err(e) = self.send(&d, outgoing).await {
+                    eprintln!("saturnd: push to {}: {e}", d.name);
+                }
+            })
+            .await;
     }
 
     pub async fn test(&self, endpoint: &str) -> R<()> {
@@ -292,6 +426,7 @@ impl Push {
             .ok_or_else(|| anyhow::anyhow!("this phone is not registered for notifications"))?;
         let note = Note {
             kind: Kind::Test,
+            environment: None,
             session: String::new(),
             title: "Saturn".into(),
             body: "Notifications from this machine work.".into(),
@@ -300,6 +435,20 @@ impl Push {
     }
 
     async fn send(&self, d: &Device, note: &Note) -> R<()> {
+        if let Some(token) = d.endpoint.strip_prefix("apns:") {
+            if !self.apple.send(&self.http, token, note).await? {
+                self.unregister(&d.endpoint);
+                anyhow::bail!("Apple invalidated this device registration");
+            }
+            return Ok(());
+        }
+        let redacted;
+        let note = if !d.previews && note.kind != Kind::Test {
+            redacted = note.generic();
+            &redacted
+        } else {
+            note
+        };
         let body = webpush::encrypt(&d.p256dh, &d.auth, &serde_json::to_vec(note)?)?;
         let urgency = if note.kind == Kind::Done {
             "normal"
@@ -381,6 +530,8 @@ mod tests {
             auth: webpush::b64(&[7u8; 16]),
             name: "Pixel".into(),
             approvals: true,
+            relay: false,
+            previews: true,
             done: false,
         })
         .unwrap();
@@ -391,6 +542,8 @@ mod tests {
                 auth: "x".into(),
                 name: "bad".into(),
                 approvals: true,
+                relay: false,
+                previews: true,
                 done: true,
             })
             .is_err()
@@ -407,6 +560,40 @@ mod tests {
         assert!(!again.devices()[0].done);
         again.unregister("https://ntfy.example.net/upX?up=1");
         assert!(again.devices().is_empty());
+    }
+
+    #[test]
+    fn replay_is_bounded_private_and_only_returns_the_latest_state() {
+        let mut j = Journal::new();
+        let mut n = Note {
+            session: "s".into(),
+            kind: Kind::Approval,
+            environment: None,
+            title: "private".into(),
+            body: "command".into(),
+        };
+        let initial = j.head.clone();
+        let pending = j.record(&n, 0);
+        let fresh = j.replay(None, 1);
+        assert_eq!(fresh.notes, vec![n.generic()]);
+        n.kind = Kind::Dismiss;
+        j.record(&n, 2);
+        n.kind = Kind::Done;
+        j.record(&n, 3);
+        assert_eq!(j.replay(Some(initial), 4).notes, vec![n.generic()]);
+        assert!(j.replay(Some(pending), 86_400_004).notes.is_empty());
+        assert!(j.replay(Some(j.head.clone()), 4).notes.is_empty());
+        let first = j.replay(None, 4);
+        assert!(first.notes.is_empty());
+        assert_eq!(first.live_only, HashSet::from([3]));
+        assert!(j.replay(Some(j.head.clone()), 4).live_only.is_empty());
+        assert!(j.replay(None, 86_400_004).live_only.is_empty());
+        assert!(j.replay(Some(Journal::new().head), 4).notes.is_empty());
+        for i in 0..300 {
+            n.session = i.to_string();
+            j.record(&n, 5);
+        }
+        assert_eq!(j.recent.len(), 256);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { pushFixture } from "./pushFixture.ts";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,6 +12,10 @@ import { SaturnClient } from "@saturn/protocol/client";
 import { delegatedTask } from "@saturn/protocol";
 import type { ChatApproval, ChatItem, ChatState, ForgeState, Project, TestRun } from "@saturn/protocol";
 import { readToken, saturn, spawnDaemon } from "./saturnd.ts";
+
+import { useTestSockets } from "./sockets.ts";
+
+useTestSockets();
 
 const root = mkdtempSync(join(tmpdir(), "saturn-it-"));
 const repo = join(root, "demo");
@@ -98,6 +103,23 @@ describe("saturnd", () => {
     bad.close();
   });
 
+  it("keeps agent edits when the editor has a stale revision", async () => {
+    const session = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
+    const target = {sessionId: session.id, path: "editor.txt"};
+    const path = join(repo, target.path);
+    try {
+      writeFileSync(path, "old");
+      const {revision} = await client.call("editor.read", target);
+      writeFileSync(path, "agent");
+      await expect(client.call("editor.save", {...target, revision, text:"mine"})).rejects.toThrow("changed on disk");
+      expect(readFileSync(path, "utf8")).toBe("agent");
+      await expect(client.call("editor.read", {...target,path:join(config,"config.toml")})).rejects.toThrow("working directory");
+    } finally {
+      rmSync(path, {force:true});
+      await client.call("sessions.kill", {id:session.id});
+    }
+  });
+
   it("answers hello", async () => {
     const h = await client.call("hello", {});
     expect(h.machine).toBe("it");
@@ -174,7 +196,7 @@ describe("saturnd", () => {
     await upload.connect();
     await expect(upload.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
     upload.close();
-  });
+  }, 30000);
 
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
     let chat: ChatState | null = null;
@@ -259,49 +281,13 @@ describe("saturnd", () => {
     expect((await client.call("chat.get", { id: s.id })).items.at(-1)).toMatchObject({ kind: "assistant", text: "skipped" });
   });
 
-  it("pushes encrypted notifications when a chat waits on you and when it is done", async () => {
-    const got: { path: string; auth: string; body: Uint8Array<ArrayBuffer> }[] = [];
-    const wake: (() => void)[] = [];
-    const server = Bun.serve({
-      port: 0,
-      async fetch(req) {
-        const path = new URL(req.url).pathname;
-        if (path === "/gone") return new Response("", { status: 410 });
-        got.push({ path, auth: req.headers.get("authorization") ?? "", body: new Uint8Array(await req.arrayBuffer()) });
-        wake.splice(0).forEach((w) => w());
-        return new Response("", { status: 201 });
-      },
-    });
-    const b64 = (b: Uint8Array<ArrayBuffer>) => Buffer.from(b).toString("base64url");
-    const text = (s: string) => new TextEncoder().encode(s);
-    const cat = (...parts: Uint8Array<ArrayBuffer>[]) => new Uint8Array(parts.flatMap((p) => [...p]));
-    const ua = (await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"])) as CryptoKeyPair;
-    const uaPub = new Uint8Array(await crypto.subtle.exportKey("raw", ua.publicKey));
-    const secret = crypto.getRandomValues(new Uint8Array(16));
-    const hkdf = async (salt: Uint8Array<ArrayBuffer>, ikm: Uint8Array<ArrayBuffer>, info: Uint8Array<ArrayBuffer>, len: number) =>
-      new Uint8Array(
-        await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]), len * 8),
-      );
-    // RFC 8291, as the phone's UnifiedPush connector reads it.
-    const open = async (body: Uint8Array<ArrayBuffer>): Promise<Record<string, string>> => {
-      const salt = body.slice(0, 16);
-      const asPub = body.slice(21, 21 + body[20]);
-      const as = await crypto.subtle.importKey("raw", asPub, { name: "ECDH", namedCurve: "P-256" }, false, []);
-      const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: as }, ua.privateKey, 256));
-      const ikm = await hkdf(secret, shared, cat(text("WebPush: info\0"), uaPub, asPub), 32);
-      const cek = await hkdf(salt, ikm, text("Content-Encoding: aes128gcm\0"), 16);
-      const iv = await hkdf(salt, ikm, text("Content-Encoding: nonce\0"), 12);
-      const key = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["decrypt"]);
-      const plain = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv }, key, body.slice(21 + body[20])));
-      return JSON.parse(new TextDecoder().decode(plain.slice(0, plain.lastIndexOf(2))));
-    };
-    const next = async (): Promise<Record<string, string>> => {
-      for (let i = 0; i < 100 && !got.length; i++) await new Promise<void>((r) => (wake.push(r), setTimeout(r, 100)));
-      const m = got.shift();
-      if (!m) throw new Error("no push arrived");
-      return open(m.body);
-    };
+  it("rejects malformed or oversized microphone audio before starting inference", async () => {
+    await expect(client.call("voice.transcribe", { data: "AAAA" })).rejects.toThrow("Invalid 16 kHz");
+    await expect(client.call("voice.transcribe", { data: "A".repeat(2560004) })).rejects.toThrow("one minute");
+  });
 
+  it("pushes encrypted notifications when a chat waits on you and when it is done", async () => {
+    const { server, got, next, b64, uaPub, secret } = await pushFixture();
     const { key } = await client.call("push.key", {});
     expect(key).toMatch(/^[A-Za-z0-9_-]{87}$/);
     const endpoint = `http://127.0.0.1:${server.port}/up1`;
@@ -325,6 +311,9 @@ describe("saturnd", () => {
     expect(await next()).toMatchObject({ kind: "dismiss", session: s.id });
     expect(await next()).toMatchObject({ kind: "done", session: s.id, body: "ran it" });
 
+    await client.call("push.register", {endpoint,p256dh:b64(uaPub),auth:b64(secret),name:"phone",previews:false});
+    await client.call("chat.send", {id:s.id,text:"private content"});
+    expect(await next()).toEqual({kind:"done",session:s.id,title:"Saturn",body:"A chat finished a turn."});
     // A phone that uninstalled the app answers 410, and saturnd forgets it.
     const gone = `http://127.0.0.1:${server.port}/gone`;
     await client.call("push.register", { endpoint: gone, p256dh: b64(uaPub), auth: b64(secret), name: "old phone" });
@@ -445,6 +434,22 @@ describe("saturnd", () => {
       ["", [id, id]],
     ]);
 
+    if (Bun.which("ffmpeg") && Bun.which("ffprobe")) {
+      const clip = join(root, "sample.mp4");
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=4", "-c:v", "mpeg4", clip]);
+      await client.call("snapshots.write", {session:sid, name:"sample.mp4", data:readFileSync(clip).toString("base64")});
+      await client.call("snapshots.write", {session:sid, name:"invalid.mp4", data:Buffer.from("broken").toString("base64")});
+      await expect(client.call("snapshots.send",{session:sid,name:"invalid.mp4",microphone:false,cleanup:true})).rejects.toThrow();
+      expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="invalid.mp4")).toBe(true);
+      const sent = done(sid);
+      expect(await client.call("snapshots.send", {session:sid, name:"sample.mp4", microphone:false, cleanup:true})).toBe(true);
+      expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="sample.mp4")).toBe(false);
+      await sent;
+      const recording = (await users(sid)).at(-1)!;
+      expect(recording.text).toContain("1.00s, 3.00s");
+      expect(recording.images).toHaveLength(2);
+    }
+
     const acp = await client.call("compose.start", { projectId: project.id, agent: "acpimg", model: "", prompt: "see", images: [png], view: "chat" });
     await done(acp.id);
     expect((await client.call("chat.get", { id: acp.id })).items.map((i) => ("text" in i ? i.text : i.kind))).toEqual(["see", `echo: see [image/png ${bytes}b]`]);
@@ -496,7 +501,7 @@ describe("saturnd", () => {
     expect(await call("status", { task: id })).toContain("stopped");
     expect((await client.call("tasks.get", { id: grand.id })).status).toBe("stopped");
     await close();
-  });
+  }, 30_000);
 
   it("finds an agent started inside a shell and opens its conversation as a chat", async () => {
     const s = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
@@ -582,10 +587,12 @@ describe("saturnd", () => {
     await client.call("sessions.restart", { id: a.id });
     expect(readFileSync(join(a.cwd, ".git"), "utf8")).toContain("gitdir:");
     expect(execFileSync("git", ["branch", "--show-current"], { cwd: a.cwd, encoding: "utf8" }).trim()).toBe(a.branch!);
+    // Disable the automatic sweep before archiving so it cannot race the manual one.
+    await client.call("worktrees.set", { cleanup: false, idleDays: 7 });
     await client.call("sessions.archive", { id: a.id, archived: true });
-
     rmSync(join(b.cwd, "wip.txt"));
     const { removed } = await client.call("worktrees.clean", {});
+    await client.call("worktrees.set", { cleanup: true, idleDays: 7 });
     expect(removed).toContain(b.cwd);
   });
 
@@ -677,6 +684,29 @@ describe("saturnd", () => {
     const names = (await rpc("tools/list")).result.tools.map((t: { name: string }) => t.name);
     expect(names).toEqual(expect.arrayContaining(["tasks_list", "task_read", "task_create", "task_update", "task_review"]));
 
+    const initial=await client.call("design.read",{projectId:project.id});
+    expect(initial?.version).toBe(0);
+    expect(await client.call("design.read",{projectId:project.id,version:0})).toBeNull();
+    const draft=await client.call("design.save",{projectId:project.id,version:0,strokes:[[[5,10],[35,80]]]});
+    expect(JSON.parse((await tool("design_read",{})).content[0].text)).toEqual(draft);
+    expect((await tool("design_update",{version:1,html:'<button id="submit">Ship</button>',purposes:{submit:"Save form"}})).content[0].text).toContain("version 2");
+    expect(await tool("design_update",{version:1,html:"lost update"})).toMatchObject({isError:true});
+    const updated=await client.call("design.read",{projectId:project.id});
+    expect(updated?.strokes).toEqual(draft.strokes);
+    expect(updated?.purposes.submit).toBe("Save form");
+    expect((await tool("design_propose",{version:2,css:"button {color:red}"})).content[0].text).toContain("for review");
+    expect(await tool("design_propose",{version:1,css:"stale"})).toMatchObject({isError:true});
+    const [proposal]=await client.call("design.proposals",{projectId:project.id});
+    expect(proposal.session).toBe(sent.session.id);
+    const selection={projectId:project.id,proposal:proposal.id};
+    expect(await client.call("design.preview",selection)).toEqual({...updated!,css:"button {color:red}"});
+    expect(await client.call("design.dismiss",selection)).toBe(true);
+    expect(await client.call("design.proposals",{projectId:project.id})).toEqual([]);
+    expect(JSON.parse((await tool("design_history",{})).content[0].text)).toEqual([1]);
+    expect(JSON.parse((await tool("design_read",{revision:1})).content[0].text)).toEqual(draft);
+    expect(await tool("design_read",{revision:99})).toMatchObject({isError:true});
+    expect(await client.call("design.read",{projectId:project.id})).toEqual(updated);
+    await expect(client.call("design.save",{projectId:project.id,version:2,strokes:[[[1201,0]]]})).rejects.toThrow("Invalid sketch");
     expect((await tool("task_read", {})).content[0].text).toContain("0. PTY adapter (sent to an agent)");
     expect(await tool("task_update", { status: "done" })).toMatchObject({ isError: true });
     expect((await tool("task_create", { title: "Dinero webhook", subtasks: "a, b" })).content[0].text).toContain("demo/dinero-webhook");

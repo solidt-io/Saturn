@@ -29,7 +29,7 @@ export function SettleModal(p: { id: string }) {
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settle-h">
         <div>
           <h2 id="settle-h">Settle “{s()?.title}”</h2>
-          <p class="modal-sub">Writes a summary to the project wiki, stops the session and archives it.</p>
+          <p class="modal-sub">Writes a summary to the project wiki, stops the thread and archives it.</p>
         </div>
         <label class="field">
           <span>Notes (optional)</span>

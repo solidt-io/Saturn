@@ -1,3 +1,4 @@
+pub(crate) mod bots;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -187,6 +188,8 @@ struct View {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Search {
+    #[serde(default)]
+    settled_only: bool,
     query: String,
     project_id: Option<String>,
     limit: Option<f64>,
@@ -257,6 +260,7 @@ struct TasksStart {
 #[derive(Deserialize)]
 struct TasksGet {
     id: String,
+    checkout: Option<bool>,
     wait: Option<f64>,
 }
 
@@ -362,6 +366,8 @@ struct Refresh {
 
 #[derive(Deserialize)]
 struct Since {
+    #[serde(default, rename = "bySession")]
+    by_session: bool,
     since: i64,
     points: Option<i64>,
 }
@@ -417,6 +423,8 @@ struct SnapshotWrite {
     data: String,
     #[serde(default)]
     append: bool,
+    offset: Option<u64>,
+    eof: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -676,6 +684,25 @@ impl Core {
                 let a: Archived = p(params)?;
                 ok(c.store.sessions(a.archived.unwrap_or(false)))
             }
+            "design.history" | "design.read" | "design.save" | "design.propose"
+            | "design.proposals" | "design.preview" | "design.dismiss" => {
+                crate::design::handle(c, params, method)
+            }
+            "sessions.shellHere" => {
+                let a: Id = p(params)?;
+                let source = c.session(&a.id)?;
+                anyhow::ensure!(!source.archived, "Session is archived");
+                let project = c.project(&source.project_id)?;
+                ok(c.start(
+                    &project,
+                    StartInput {
+                        repo: Some(source.repo),
+                        cwd: Some(source.cwd),
+                        title: format!("Shell · {}", source.title),
+                        ..Default::default()
+                    },
+                )?)
+            }
             "sessions.create" => {
                 let a: SessionsCreate = p(params)?;
                 let project = c.project(&a.project_id)?;
@@ -716,6 +743,7 @@ impl Core {
             "sessions.archive" => {
                 let a: Archive = p(params)?;
                 if a.archived {
+                    c.workers.revoke(&a.id).await;
                     c.pty.kill(&a.id);
                     c.chat.forget(&a.id);
                     c.archive_tasks(&a.id);
@@ -765,7 +793,12 @@ impl Core {
             "sessions.search" => {
                 let a: Search = p(params)?;
                 let limit = a.limit.unwrap_or(100.0).clamp(1.0, 500.0) as i64;
-                ok(c.store.search(&a.query, a.project_id.as_deref(), limit))
+                ok(c.store.search(
+                    &a.query,
+                    a.project_id.as_deref(),
+                    limit,
+                    a.settled_only,
+                ))
             }
             "sessions.settle" => {
                 let a: Settle = p(params)?;
@@ -794,12 +827,76 @@ impl Core {
                 Ok(Value::Null)
             }
 
+            "chat.suggestions" => {
+                #[derive(Deserialize)]
+                struct Choice {
+                    id: String,
+                    enabled: bool,
+                }
+                let a: Choice = p(params)?;
+                let _guard = c.chat_lifecycle.lock().await;
+                let s = c.session(&a.id)?;
+                anyhow::ensure!(
+                    !s.archived
+                        && s.view == SessionView::Chat
+                        && matches!(s.driver, Some(ChatDriver::Claude | ChatDriver::Codex)),
+                    "Suggestions need Claude Code or Codex chat"
+                );
+                let key = format!("suggestions:{}", a.id);
+                if c.store.get(&key).is_some() != a.enabled {
+                    anyhow::ensure!(
+                        !c.worker_load().contains(&a.id),
+                        "Wait for this turn to finish"
+                    );
+                    c.chat.stop(&a.id).await;
+                    if a.enabled {
+                        c.store.set(&key, "1");
+                    } else {
+                        c.store.del(&key);
+                    }
+                    c.chat.set_suggestions(&a.id, a.enabled);
+                }
+                ok(a.enabled)
+            }
             "chat.get" => {
                 let a: Id = p(params)?;
                 let _guard = c.chat_lifecycle.lock().await;
-                ok(c.chat.state(&c.session(&a.id)?))
+                let session = c.session(&a.id)?;
+                c.chat.set_suggestions(
+                    &a.id,
+                    c.store.get(&format!("suggestions:{}", a.id)).is_some(),
+                );
+                ok(c.chat.state(&session))
+            }
+            "workers.receive" => crate::workers::receive(c, params).await,
+            "workers.capacity" => {
+                let (cpu, free) = saturn_forge::usage::worker_resources();
+                let available = if let Some(hash) = params["base"].as_str() {
+                    anyhow::ensure!(
+                        matches!(hash.len(), 40 | 64)
+                            && hash.bytes().all(|b| b.is_ascii_hexdigit()),
+                        "Invalid Git commit"
+                    );
+                    let project = c.project(params["projectId"].as_str().unwrap_or_default())?;
+                    let repo = c.repo_path(&project, None)?;
+                    Some(
+                        saturn_base::git::try_git(
+                            &repo.path,
+                            &["--no-lazy-fetch", "cat-file", "-t", hash],
+                        )
+                        .as_deref()
+                            == Some("commit"),
+                    )
+                } else {
+                    None
+                };
+                ok(
+                    json!({"active":c.worker_load().len(),"cpu":cpu,"freeMiB":free,"available":available}),
+                )
             }
             "chat.statuses" => ok(c.chat.statuses()),
+            "push.missed" => ok(c.push.missed(p(params["after"].clone())?)),
+            "push.resolve" => ok(c.push.apple.resolve(&p::<Id>(params)?.id)),
             "push.key" => ok(json!({ "key": c.push.public_key() })),
             "push.register" => {
                 c.push.register(p(params)?)?;
@@ -860,6 +957,7 @@ impl Core {
             }
             "chat.switch" => {
                 let a: ChatSwitch = p(params)?;
+                c.workers.revoke(&a.id).await;
                 ok(c.switch_chat(&a.id, &a.agent, a.model).await?)
             }
             "chat.approve" => {
@@ -878,6 +976,11 @@ impl Core {
                 Ok(Value::Null)
             }
 
+            "workers.queue" | "workers.pending" | "workers.enqueue" | "workers.dismiss"
+            | "workers.cancel" | "workers.resume" | "workers.start" | "workers.list"
+            | "workers.send" | "workers.jobs" | "workers.configure" | "workers.result" => {
+                c.workers.handle(c, method, params).await
+            }
             "tasks.start" => {
                 let a: TasksStart = p(params)?;
                 let parent = c.session(&a.parent)?;
@@ -940,10 +1043,19 @@ impl Core {
             }
             "tasks.get" => {
                 let a: TasksGet = p(params)?;
-                match a.wait.filter(|w| *w > 0.0) {
-                    Some(w) => ok(c.wait_task(&a.id, w.min(3600.0)).await?),
-                    None => ok(c.task(&c.session(&a.id)?)),
+                let task = match a.wait.filter(|w| *w > 0.0) {
+                    Some(w) => c.wait_task(&a.id, w.min(3600.0)).await?,
+                    None => c.task(&c.session(&a.id)?),
+                };
+                let mut value = ok(&task)?;
+                if a.checkout == Some(true)
+                    && matches!(task.status, TaskStatus::Done | TaskStatus::Failed)
+                    && let Ok(session) = c.session(&a.id)
+                    && let Some(info) = crate::workers::checkout(&session.cwd).await
+                {
+                    value["checkout"] = ok(info)?;
                 }
+                Ok(value)
             }
             "tasks.list" => {
                 let a: Parent = p(params)?;
@@ -1175,6 +1287,8 @@ impl Core {
                 let shown = display(&argv);
                 ok(json!({ "argv": argv, "display": shown }))
             }
+            "bots.list" | "bots.save" | "bots.run" | "bots.delete" => bots::handle(c, method, params),
+            "workspace.transfer" => tokio::task::spawn_blocking(move || crate::transfer::handle(&self, params)).await?,
             "compose.start" => {
                 let a: ComposeStart = p(params)?;
                 if a.prompt.trim().is_empty() && a.images.is_empty() && a.files.is_empty() {
@@ -1195,6 +1309,10 @@ impl Core {
                 r
             }
 
+            "editor.read" | "editor.save" => {
+                let a: crate::editor::FileRequest = p(params)?;
+                crate::editor::access(&c.session(&a.session_id)?.cwd, a, method == "editor.save")
+            }
             "editor.open" => {
                 let a: EditorOpen = p(params)?;
                 let s = c.session(&a.session_id)?;
@@ -1263,10 +1381,26 @@ impl Core {
                 )?)
             }
 
+            "android.latest" => ok(crate::android::latest(&c.paths.state.join("android")).await?),
+            "android.read" => {
+                #[derive(Deserialize)]
+                struct Chunk {
+                    sha256: String,
+                    offset: u64,
+                }
+                let a: Chunk = p(params)?;
+                ok(
+                    crate::android::read(&c.paths.state.join("android"), &a.sha256, a.offset)
+                        .await?,
+                )
+            }
             "update.status" => {
                 let a: UpdateCheck = p(params)?;
                 if let Some(ch) = &a.channel {
-                    saturn_base::update::save_channel(&c.paths, &saturn_base::update::Channel::parse(ch)?)?;
+                    saturn_base::update::save_channel(
+                        &c.paths,
+                        &saturn_base::update::Channel::parse(ch)?,
+                    )?;
                 }
                 if a.check.unwrap_or(false) || a.channel.is_some() {
                     self.check_updates().await;
@@ -1302,7 +1436,7 @@ impl Core {
             }
             "usage.spend" => {
                 let a: Since = p(params)?;
-                ok(c.store.spend(a.since))
+                ok(c.store.spend(a.since, a.by_session))
             }
             "usage.history" => {
                 let a: Since = p(params)?;
@@ -1380,6 +1514,198 @@ impl Core {
                 ok(c.wiki_status())
             }
             "wiki.maintain" => ok(c.maintain()?),
+            "chat.cacheIndex" => {
+                let loaded: std::collections::HashSet<_> =
+                    c.chat.loaded_ids().into_iter().collect();
+                let saved = params["includeSaved"] == true;
+                let sessions = c.store.sessions(false);
+                let mut candidates = Vec::new();
+                let mut active = Vec::new();
+                for s in sessions {
+                    if s.view != SessionView::Chat {
+                        active.push(s.id);
+                        continue;
+                    }
+                    if loaded.contains(&s.id)
+                        || (saved
+                            && s.ref_.is_some()
+                            && matches!(
+                                s.driver,
+                                Some(ChatDriver::Claude | ChatDriver::Codex | ChatDriver::Pi)
+                            ))
+                    {
+                        candidates.push(s.id.clone());
+                    }
+                    active.push(s.id);
+                }
+                ok((active, candidates))
+            }
+            "chat.cached" => {
+                let saved = params["includeSaved"] == true;
+                let a: Id = p(params)?;
+                let session = c.session(&a.id)?;
+                anyhow::ensure!(
+                    !session.archived && session.view == SessionView::Chat,
+                    "No active chat"
+                );
+                let chat = c.chat.clone();
+                let mut snapshot =
+                    tokio::task::spawn_blocking(move || chat.snapshot(&session, saved)).await?;
+                if let Some(state) = &mut snapshot {
+                    state.approvals.clear();
+                    state.items.retain_mut(|item| match item {
+                        ChatItem::User { images, .. } => {
+                            *images = None;
+                            true
+                        }
+                        ChatItem::Assistant { .. } => true,
+                        _ => false,
+                    });
+                }
+                ok(snapshot)
+            }
+            "hub.history.exclude" => {
+                #[derive(Deserialize)]
+                struct Change {
+                    name: String,
+                    session: String,
+                    excluded: bool,
+                }
+                let a: Change = p(params)?;
+                let key = c.relay.key(&a.name)?;
+                c.archive
+                    .lock()
+                    .unwrap()
+                    .set_excluded(&key, &a.session, a.excluded)?;
+                if !a.excluded {
+                    c.relay.reconcile();
+                }
+                ok(true)
+            }
+            "hub.history.read" | "hub.history.list" => {
+                #[derive(Deserialize)]
+                struct Query {
+                    name: String,
+                    session: Option<String>,
+                    #[serde(rename = "includeExcluded")]
+                    include_excluded: Option<bool>,
+                }
+                let a: Query = p(params)?;
+                let key = c.relay.key(&a.name)?;
+                let db = c.archive.lock().unwrap();
+                if method == "hub.history.read" {
+                    let id = a
+                        .session
+                        .ok_or_else(|| anyhow::anyhow!("Session required"))?;
+                    let t = db
+                        .read(saturn_hub::personal(&key), &id)?
+                        .ok_or_else(|| anyhow::anyhow!("No saved transcript"))?;
+                    return ok(json!({"at":t.revision,"items":t.items}));
+                }
+                let mut entries = db
+                    .recent(&key)?
+                    .into_iter()
+                    .map(|(id, at, title)| json!({"id":id,"at":at,"title":title}))
+                    .collect::<Vec<_>>();
+                if a.include_excluded == Some(true) {
+                    entries.extend(
+                        db.exclusions(&key)?
+                            .into_iter()
+                            .map(|id| json!({"id":id,"excluded":true,"title":"","at":0})),
+                    );
+                }
+                ok(entries)
+            }
+            "hub.historySaved" => {
+                #[derive(Deserialize)]
+                struct Options {
+                    enabled: Option<bool>,
+                }
+                let a: Options = p(params)?;
+                let db = c.archive.lock().unwrap();
+                if let Some(enabled) = a.enabled {
+                    db.set_include_saved(enabled)?;
+                }
+                let enabled = db.include_saved()?;
+                drop(db);
+                if a.enabled == Some(true) {
+                    c.relay.reconcile();
+                }
+                ok(enabled)
+            }
+            "hub.historySetting" => {
+                #[derive(Deserialize)]
+                struct Options {
+                    enabled: Option<bool>,
+                }
+                let a: Options = p(params)?;
+                let mut db = c.archive.lock().unwrap();
+                if let Some(enabled) = a.enabled {
+                    db.enable(enabled)?;
+                }
+                let enabled = db.enabled()?;
+                drop(db);
+                if a.enabled == Some(true) {
+                    c.relay.reconcile();
+                }
+                ok(enabled)
+            }
+            "hub.environments" => Ok(c.relay.list()),
+            "hub.call" => {
+                #[derive(Deserialize)]
+                struct Forward {
+                    name: String,
+                    method: String,
+                    params: Value,
+                }
+                let a: Forward = p(params)?;
+                c.relay.call(&a.name, &a.method, a.params).await
+            }
+            "hub.settings" => ok(c.hub.lock().unwrap().settings()?),
+            "hub.configure" => {
+                #[derive(Deserialize)]
+                struct Setup {
+                    enabled: bool,
+                    organization: String,
+                }
+                let a: Setup = p(params)?;
+                let settings = c
+                    .hub
+                    .lock()
+                    .unwrap()
+                    .configure(a.enabled, &a.organization)?;
+                self.sync_relay();
+                if !a.enabled {
+                    c.workers.clear().await;
+                }
+                ok(settings)
+            }
+            "hub.invite" => {
+                let a: Name = p(params)?;
+                ok(c.hub.lock().unwrap().invite(&a.name)?)
+            }
+            "hub.revoke" => {
+                let a: Name = p(params)?;
+                ok(c.hub.lock().unwrap().revoke(&a.name)?)
+            }
+            "hub.join" => {
+                #[derive(Deserialize)]
+                struct Join {
+                    url: String,
+                    token: String,
+                }
+                let a: Join = p(params)?;
+                remote_board(&a.url, &a.token, json!({"action":"list"})).await?;
+                ok(c.hub.lock().unwrap().join(&a.url, &a.token)?)
+            }
+            "hub.leave" => ok(c.hub.lock().unwrap().leave()?),
+            "hub.issues" => {
+                let joined = c.hub.lock().unwrap().joined()?;
+                if let Some((url, token)) = joined {
+                    return remote_board(&url, &token, params).await;
+                }
+                ok(c.hub.lock().unwrap().board(p(params)?, None)?)
+            }
             "machines.list" => ok(resolve_machines(&c.config().machines)),
             "machines.add" => {
                 let a: MachineAdd = p(params)?;
@@ -1422,6 +1748,7 @@ impl Core {
                     );
                     set_or_remove(t, "icon", a.icon);
                 })?;
+                self.sync_relay();
                 ok(machines_changed(c))
             }
             "machines.remove" => {
@@ -1431,13 +1758,32 @@ impl Core {
                     m.name == a.name && m.token_file.as_deref() == Some(&*file.to_string_lossy())
                 });
                 let mut found = false;
+                let mut changed = None;
                 update_config(&c.paths.config, |raw| {
                     found = sub_table(raw, &["machines"]).remove(&a.name).is_some();
+                    // A later machine with the same name must not inherit sync access.
+                    if found
+                        && let Some(targets) = raw
+                            .get_mut("app")
+                            .and_then(toml::Value::as_table_mut)
+                            .and_then(|app| app.get_mut("sync_to"))
+                            .and_then(toml::Value::as_array_mut)
+                    {
+                        let before = targets.len();
+                        targets.retain(|v| v.as_str() != Some(a.name.as_str()));
+                        if targets.len() != before {
+                            changed = Some(app_settings(raw));
+                        }
+                    }
                 })?;
+                if let Some(app) = changed {
+                    c.emit("app.changed", &app);
+                }
                 anyhow::ensure!(found, "no machine named {:?} in config.toml", a.name);
                 if ours {
                     let _ = std::fs::remove_file(file);
                 }
+                self.sync_relay();
                 ok(machines_changed(c))
             }
             "sync.export" => {
@@ -1482,15 +1828,67 @@ impl Core {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(a.data.as_bytes())
                     .map_err(|e| anyhow::anyhow!("the snapshot is not valid base64: {e}"))?;
-                let snap = saturn_tools::snapshots::write(
-                    &c.paths.state,
-                    &a.session,
-                    &a.name,
-                    &bytes,
-                    a.append,
-                )?;
-                c.emit("snapshots.changed", &json!({ "session": a.session }));
+                let snap = match (a.offset, a.eof) {
+                    (Some(offset), Some(eof)) => saturn_tools::snapshots::stage(
+                        &c.paths.state,
+                        &a.session,
+                        &a.name,
+                        &bytes,
+                        offset,
+                        eof,
+                    )?,
+                    (None, None) => saturn_tools::snapshots::write(
+                        &c.paths.state,
+                        &a.session,
+                        &a.name,
+                        &bytes,
+                        a.append,
+                    )?,
+                    _ => anyhow::bail!("Snapshot chunks require offset and eof"),
+                };
+                if a.eof != Some(false) {
+                    c.emit("snapshots.changed", &json!({ "session": a.session }));
+                }
                 ok(snap)
+            }
+            "voice.transcribe" => {
+                #[derive(Deserialize)]
+                struct Audio {
+                    data: String,
+                    #[serde(default)]
+                    m4a: bool,
+                    #[serde(default)]
+                    language: crate::recording::Language,
+                }
+                let audio: Audio = p(params)?;
+                ok(crate::recording::dictate(&audio.data, audio.m4a, audio.language).await?)
+            }
+            "snapshots.send" => {
+                #[derive(Deserialize)]
+                struct Recording {
+                    session: String,
+                    name: String,
+                    microphone: bool,
+                    #[serde(default)]
+                    cleanup: bool,
+                    #[serde(default)]
+                    marks: Vec<u32>,
+                    #[serde(default)]
+                    language: crate::recording::Language,
+                }
+                let a: Recording = p(params)?;
+                anyhow::ensure!(a.marks.len() <= 4096, "Too many drawing timestamps");
+                crate::recording::send(c, &a.session, &a.name, a.microphone, &a.marks, a.language)
+                    .await?;
+                if a.cleanup {
+                    // A cleanup error must never make the caller resend a delivered message.
+                    let removed =
+                        saturn_tools::snapshots::remove(&c.paths.state, &a.session, &a.name)
+                            .is_ok();
+                    c.emit("snapshots.changed", &json!({ "session": a.session }));
+                    return ok(removed);
+                }
+                Ok(Value::Null)
             }
             "snapshots.read" => {
                 use base64::Engine;
@@ -1738,4 +2136,42 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
             ..base
         },
     )?)
+}
+
+async fn remote_board(origin: &str, token: &str, request: Value) -> R<Value> {
+    let mut url = url::Url::parse(origin)?;
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
+    anyhow::ensure!(
+        url.scheme() == "https" || (local && url.scheme() == "http"),
+        "Use HTTPS for a remote Hub"
+    );
+    anyhow::ensure!(
+        url.path() == "/"
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "Enter only the Hub origin"
+    );
+    anyhow::ensure!(
+        token.starts_with("sat_") && token.len() == 68,
+        "Enter a Hub member key, never a machine token"
+    );
+    url.set_path("/hub/issues");
+    let response = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(12))
+        .build()?
+        .post(url)
+        .bearer_auth(token)
+        .json(&request)
+        .send()
+        .await?;
+    anyhow::ensure!(
+        response.status().is_success(),
+        "Hub returned {}. Check access or refresh the board.",
+        response.status()
+    );
+    let board: saturn_hub::issues::Board = response.json().await?;
+    ok(board)
 }

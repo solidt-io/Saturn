@@ -55,10 +55,12 @@ pub struct Loc {
 #[derive(Default)]
 pub struct Mutable {
     pub usage: Option<(Usage, i64)>,
+    live_limits: HashMap<(String, String), (UsageWindow, i64)>,
     pub forge: ForgeState,
     pub svc_busy: HashMap<String, String>,
     pub svc_error: HashMap<String, String>,
     pub stopped: HashSet<String>,
+    starting_chats: HashSet<String>,
     /// Where agents' MCP servers reach saturnd; set once it listens.
     pub url: String,
     /// The address and port saturnd listens on, as --host and --port or config.toml gave them.
@@ -69,7 +71,13 @@ pub struct Mutable {
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct Core {
+    pub(crate) bots_lock: Mutex<()>,
+    pub(crate) workers: crate::workers::Workers,
     pub store: Store,
+    pub(crate) archive: Mutex<saturn_hub::Archive>,
+    pub(crate) relay: crate::relay::Relay,
+    usage_poll: tokio::sync::Mutex<()>,
+    pub(crate) hub: Mutex<saturn_hub::issues::Hub>,
     pub pty: Arc<PtyManager>,
     pub chat: Arc<saturn_chat::hub::ChatHub>,
     pub push: Arc<crate::push::Push>,
@@ -83,6 +91,28 @@ pub struct Core {
     pub(crate) updates: Mutex<crate::updates::UpdateState>,
     closed: AtomicBool,
     me: Weak<Core>,
+}
+
+impl Mutable {
+    fn overlay_limits(&mut self, usage: &mut Usage, at: i64) {
+        self.live_limits
+            .retain(|_, (w, t)| at - *t < 300_000 && w.resets_at.is_none_or(|reset| reset > at));
+        for ((provider, label), (window, seen)) in &self.live_limits {
+            let Some(plan) = usage.plans.iter_mut().find(|p| p.provider == *provider) else {
+                continue;
+            };
+            if let Some(old) = plan.windows.iter_mut().find(|w| w.label == *label) {
+                *old = window.clone();
+            } else {
+                plan.windows.push(window.clone());
+            }
+            if plan.error.take().is_some() {
+                plan.fetched_at = *seen;
+            }
+            plan.source = "Last CLI update".into();
+            plan.fetched_at = plan.fetched_at.max(*seen);
+        }
+    }
 }
 
 struct PtyHooks(Weak<Core>);
@@ -127,13 +157,27 @@ impl Core {
         let store = Store::open(&paths.state.join("saturn.db"))?;
         let pty = PtyManager::new(paths.state.join("scrollback"));
         let images = ImageStore::new(paths.data.join("images"));
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = paths.state.join("hub");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
+        let archive = Mutex::new(saturn_hub::Archive::open(&dir.join("history.db"))?);
+        let hub = Mutex::new(saturn_hub::issues::Hub::open(&dir.join("issues.db"))?);
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
             let chat = crate::chat::hub(me.clone(), images.clone());
             let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());
             Core {
                 store,
+                bots_lock: Mutex::new(()),
+                relay: Default::default(),
+                archive,
+                usage_poll: Default::default(),
+                hub,
                 pty,
                 chat,
+                workers: Default::default(),
                 push,
                 chat_lifecycle: tokio::sync::Mutex::new(()),
                 images,
@@ -146,6 +190,7 @@ impl Core {
                 me: me.clone(),
             }
         });
+        crate::workers::start_queue(&core)?;
         let hooks: Arc<dyn PtyEvents> = Arc::new(PtyHooks(Arc::downgrade(&core)));
         core.pty.set_events(Arc::downgrade(&hooks));
         // The manager only holds a weak link, so the hooks live as long as the core does.
@@ -198,6 +243,7 @@ impl Core {
                 }
                 tokio::task::block_in_place(|| c.clean_worktrees_when_due());
                 c.schedule();
+                tokio::task::block_in_place(|| crate::handlers::bots::tick(&c));
             }
         });
         let weak = Arc::downgrade(&core);
@@ -301,6 +347,7 @@ impl Core {
 
     pub fn shutdown(&self) {
         self.closed.store(true, Ordering::Relaxed);
+        self.relay.clear();
         self.chat.shutdown();
         self.pty.shutdown();
     }
@@ -595,6 +642,47 @@ impl Core {
         self.send_chat_now(&self.session(sid)?, prompt)
     }
 
+    /// Setup starts before a chat has a live log. Include its reservation until
+    /// the first send returns, counting a session only once across the handoff.
+    pub(crate) fn worker_load(&self) -> HashSet<String> {
+        let mut ids = self.m().starting_chats.clone();
+        ids.extend(
+            self.chat
+                .statuses()
+                .into_iter()
+                .map(|status| status.session_id),
+        );
+        ids
+    }
+
+    pub(crate) async fn send_worker_followup(
+        &self,
+        id: &str,
+        project: &str,
+        agent: &str,
+        model: &str,
+        text: &str,
+        accepts: impl FnOnce(usize) -> bool,
+    ) -> R<()> {
+        let _guard = self.chat_lifecycle.lock().await;
+        let s = self.session(id)?;
+        anyhow::ensure!(
+            !s.archived
+                && s.settled_at.is_none()
+                && s.project_id == project
+                && s.view == SessionView::Chat
+                && s.parent_id.is_none()
+                && s.agent.as_deref() == Some(agent)
+                && (model.is_empty() || s.model.as_deref() == Some(model))
+                && s.access == Access::Ask,
+            "Worker session changed. Check the remote chat."
+        );
+        let live = self.worker_load();
+        anyhow::ensure!(!live.contains(id), "Worker is busy or waiting for approval");
+        anyhow::ensure!(accepts(live.len()), "Worker at capacity");
+        self.send_chat_now(&s, text.trim().into())
+    }
+
     /// The hub cannot report a bad agent command itself, so it is checked here first.
     fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
         if s.view != SessionView::Chat {
@@ -653,14 +741,18 @@ impl Core {
         )?;
         let me = self.arc();
         let first = s.clone();
+        self.m().starting_chats.insert(first.id.clone());
         tokio::spawn(async move {
             me.chat_setup(&first).await;
             if let Some(cur) = me.store.session(&first.id)
+                && !cur.archived
+                && cur.settled_at.is_none()
                 && !me.is_closed()
                 && let Err(e) = me.send_chat(&cur.id, prompt).await
             {
                 me.chat.notice(&cur, &e.to_string(), Tone::Error);
             }
+            me.m().starting_chats.remove(&first.id);
         });
         Ok(s)
     }
@@ -707,9 +799,7 @@ impl Core {
         self.chat.stop(sid).await;
         self.chat.forget(sid);
         let mut refs = s.refs.clone();
-        if !same
-            && let Some(r) = &s.ref_
-        {
+        if !same && let Some(r) = &s.ref_ {
             refs.insert(old.clone(), r.clone());
         }
         let ref_ = if same {
@@ -756,6 +846,9 @@ impl Core {
         };
         if s.archived {
             return base(TaskStatus::Stopped, None, vec![]);
+        }
+        if self.m().starting_chats.contains(&s.id) {
+            return base(TaskStatus::Running, None, vec![]);
         }
         let c = self.chat.state(s);
         if self.m().stopped.contains(&s.id) && !c.busy {
@@ -1157,7 +1250,28 @@ impl Core {
         Ok(next)
     }
 
+    pub(crate) fn update_limits(&self, provider: &str, windows: Vec<UsageWindow>) {
+        if windows.is_empty() {
+            return;
+        }
+        let mut state = self.m();
+        let at = now();
+        for window in windows {
+            state
+                .live_limits
+                .insert((provider.into(), window.label.clone()), (window, at));
+        }
+        let Some((mut usage, polled)) = state.usage.clone() else {
+            return;
+        };
+        state.overlay_limits(&mut usage, at);
+        state.usage = Some((usage.clone(), polled));
+        drop(state);
+        self.emit("usage.changed", &usage);
+    }
+
     pub async fn usage(&self, refresh: bool) -> Usage {
+        let _poll = self.usage_poll.lock().await;
         let live: Vec<Session> = self
             .store
             .sessions(false)
@@ -1175,9 +1289,21 @@ impl Core {
                 machine: m,
             };
         }
+        let started = now();
         let plans = saturn_forge::usage::plans().await;
-        let u = Usage { plans, machine: m };
-        self.m().usage = Some((u.clone(), now()));
+        let mut u = Usage { plans, machine: m };
+        let mut state = self.m();
+        // Keep newer stream updates and fill in missing windows after a failed poll.
+        state.live_limits.retain(|(id, label), (_, at)| {
+            *at >= started
+                || !u
+                    .plans
+                    .iter()
+                    .any(|p| p.provider == *id && p.windows.iter().any(|w| w.label == *label))
+        });
+        state.overlay_limits(&mut u, now());
+        state.usage = Some((u.clone(), now()));
+        drop(state);
         self.emit("usage.changed", &u);
         u
     }

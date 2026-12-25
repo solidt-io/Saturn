@@ -1,3 +1,6 @@
+import { configurePlacement, placement } from "../chatPlacement.ts";
+import { Resources } from "./Resources.tsx";
+import { HubSettingsPane } from "./Hub.tsx";
 import { For, Show, createSignal } from "solid-js";
 import type { Hello, SyncPart } from "@saturn/protocol";
 import type { Conn } from "../state.ts";
@@ -99,6 +102,44 @@ async function remove(name: string): Promise<void> {
 }
 
 /** Every machine with its state and icon, and how to add one. */
+function ChatPlacement(p: { machine: string | null; name: string }) {
+  const policy = () => placement(p.machine);
+  return (
+    <div class="chat-placement">
+      <label>
+        <Toggle label={p.name + " Always on"} checked={policy().alwaysOn} onChange={alwaysOn => configurePlacement(p.machine, {alwaysOn})} />
+        Always on
+      </label>
+      <label>
+        <Toggle label={p.name + " Auto chats"} checked={policy().enabled} onChange={enabled => configurePlacement(p.machine, {enabled})} />
+        Auto chats
+      </label>
+      <Show when={policy().enabled} fallback={<span class="muted">Manual selection only</span>}>
+        <label>Chats
+          <select aria-label={p.name + " automatic chat limit"} value={policy().limit}
+            onChange={e => configurePlacement(p.machine, {limit:Number(e.currentTarget.value)})}>
+            <For each={Array.from({length:32}, (_, i) => i + 1)}>{n => <option value={n}>{n}</option>}</For>
+          </select>
+        </label>
+        <label>CPU below
+          <select aria-label={p.name + " automatic CPU ceiling"} value={policy().maxCpu ?? 0}
+            onChange={e => configurePlacement(p.machine, {maxCpu:Number(e.currentTarget.value) || null})}>
+            <option value="0">Any</option>
+            <For each={[50,60,70,80,85,90,95,100]}>{n => <option value={n}>{n}%</option>}</For>
+          </select>
+        </label>
+        <label>Free RAM
+          <select aria-label={p.name + " automatic minimum memory"} value={policy().minFreeMiB}
+            onChange={e => configurePlacement(p.machine, {minFreeMiB:Number(e.currentTarget.value)})}>
+            <option value="0">Any</option>
+            <For each={[1,2,4,8,16,32,64]}>{n => <option value={n * 1024}>{n} GiB</option>}</For>
+          </select>
+        </label>
+      </Show>
+    </div>
+  );
+}
+
 export function MachineList(p: { manage?: boolean }) {
   const mine = () => versionOf(st.hello);
   const other = (v: string | null) => !!v && !!mine() && v !== mine();
@@ -141,6 +182,7 @@ export function MachineList(p: { manage?: boolean }) {
                   </button>
                 </Show>
               </div>
+              <Show when={p.manage}><ChatPlacement machine={r.here ? null : r.name} name={r.name} /></Show>
               <Show when={r.error && r.conn !== "open"}>
                 <div class="machine-error">{r.error}</div>
               </Show>
@@ -258,7 +300,10 @@ function SyncSection() {
 export function EnvironmentsPane() {
   return (
     <>
+      <p class="hint">Mark machines that normally stay powered on as Always on. Auto chats allows placement while connected. These desktop preferences do not control power.</p>
       <MachineList manage />
+      <Resources />
+      <HubSettingsPane />
       <h2 class="label">Add a machine</h2>
       <AddMachine />
       <SyncSection />

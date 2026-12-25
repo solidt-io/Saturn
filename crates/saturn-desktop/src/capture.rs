@@ -37,8 +37,45 @@ pub struct Client {
 #[serde(rename_all = "camelCase")]
 struct Monitor {
     id: i64,
+    name: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    scale: f64,
+    transform: i32,
     active_workspace: Workspace,
     special_workspace: Option<Workspace>,
+}
+
+impl Monitor {
+    fn screen(self) -> Option<Client> {
+        if self.width <= 0 || self.height <= 0 || self.scale <= 0.0 || !self.scale.is_finite() {
+            return None;
+        }
+        let mut size = [self.width, self.height].map(|v| (v as f64 / self.scale).round() as i32);
+        if self.transform % 2 != 0 {
+            size.swap(0, 1);
+        }
+        Some(Client {
+            address: format!("screen:{}", self.name),
+            at: [self.x, self.y],
+            size,
+            title: format!("Entire screen · {}", self.name),
+            class: "Display".into(),
+            pid: 0,
+            mapped: true,
+            hidden: false,
+            workspace: self.active_workspace,
+            monitor: self.id,
+        })
+    }
+}
+
+fn monitors() -> Result<Vec<Monitor>, String> {
+    let out = run(Command::new("hyprctl").args(["monitors", "-j"]))?;
+    serde_json::from_str(&out)
+        .map_err(|e| format!("hyprctl monitors gave something unexpected: {e}"))
 }
 
 fn yes() -> bool {
@@ -138,6 +175,13 @@ pub fn clients() -> Result<Vec<Client>, String> {
 }
 
 pub fn client(address: &str) -> Result<Client, String> {
+    if address.starts_with("screen:") {
+        return monitors()?
+            .into_iter()
+            .filter_map(Monitor::screen)
+            .find(|c| c.address == address)
+            .ok_or_else(|| "That display is disconnected. Pick another one.".into());
+    }
     clients()?
         .into_iter()
         .find(|c| c.address == address)
@@ -147,9 +191,7 @@ pub fn client(address: &str) -> Result<Client, String> {
 /// grim and wf-recorder take what is on screen in the window's place, so the window has to be on a workspace that
 /// shows, or the picture would be of whatever is there instead.
 fn showing(c: &Client) -> Result<(), String> {
-    let out = run(Command::new("hyprctl").args(["monitors", "-j"]))?;
-    let mons: Vec<Monitor> = serde_json::from_str(&out)
-        .map_err(|e| format!("hyprctl monitors gave something unexpected: {e}"))?;
+    let mons = monitors()?;
     let shown = mons.iter().any(|m| {
         m.id == c.monitor
             && (m.active_workspace.id == c.workspace.id
@@ -170,6 +212,12 @@ fn showing(c: &Client) -> Result<(), String> {
 pub fn windows() -> Result<Vec<Win>, String> {
     Ok(clients()?
         .into_iter()
+        .chain(
+            monitors()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(Monitor::screen),
+        )
         .filter(|c| c.mapped && !c.hidden && !c.is_overlay() && c.size[0] > 0)
         .map(|c| Win {
             saturn: c.ours(),
@@ -231,6 +279,17 @@ pub fn place(overlay: &str, target: &Client) -> Result<(), String> {
 }
 
 pub fn focus(address: &str) {
+    // A monitor has no window address. Give keyboard control back to Saturn.
+    if address.starts_with("screen:") {
+        if let Some(app) = clients()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|c| c.ours() && !c.is_overlay() && c.mapped && !c.hidden)
+        {
+            let _ = dispatch(&[format!("focuswindow address:{}", app.address)]);
+        }
+        return;
+    }
     let _ = dispatch(&[format!("focuswindow address:{address}")]);
 }
 
@@ -246,8 +305,22 @@ pub fn find_overlay(wait: Duration) -> Option<String> {
     None
 }
 
-pub fn dir() -> PathBuf {
-    std::env::temp_dir().join(format!("saturn-capture-{}", std::process::id()))
+static CAPTURES: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+
+pub fn dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut slot = CAPTURES.lock().unwrap();
+    if let Some(dir) = slot.as_ref() {
+        return Ok(dir.path().to_owned());
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("saturn-capture-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .map_err(|e| format!("Cannot create private capture directory: {e}"))?;
+    let path = dir.path().to_owned();
+    *slot = Some(dir);
+    Ok(path)
 }
 
 pub fn stamp() -> String {
@@ -275,8 +348,7 @@ pub fn captured(path: &std::path::Path, kind: &'static str) -> Result<Captured, 
 pub fn shoot(target: &Client) -> Result<Captured, String> {
     need(on_path("grim"), "grim")?;
     showing(target)?;
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let path = dir().join(format!("shot-{}.png", stamp()));
+    let path = dir()?.join(format!("shot-{}.png", stamp()));
     run(Command::new("grim")
         .args(["-t", "png", "-g", &target.geometry()])
         .arg(&path))?;
@@ -293,18 +365,22 @@ static REC: Mutex<Option<Recording>> = Mutex::new(None);
 /// Set when libx264 prints its summary, which it does once the recording's file is complete.
 static FINISHED: AtomicBool = AtomicBool::new(false);
 
-pub fn record(target: &Client, fps: u32) -> Result<(), String> {
+pub fn record(target: &Client, fps: u32, microphone: bool) -> Result<(), String> {
     need(on_path("wf-recorder"), "wf-recorder")?;
     let mut rec = REC.lock().unwrap();
     if rec.is_some() {
         return Err("A recording is already running.".into());
     }
     showing(target)?;
-    std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
-    let path = dir().join(format!("rec-{}.mp4", stamp()));
-    let mut child = Command::new("wf-recorder")
+    let path = dir()?.join(format!("rec-{}.mp4", stamp()));
+    let mut recorder = Command::new("wf-recorder");
+    if microphone {
+        recorder.args(["--audio-backend=pulse", "--audio=@DEFAULT_SOURCE@"]);
+    }
+    let mut child = recorder
         .args([
             "-y",
+            "--no-damage",
             "-g",
             &target.geometry(),
             "-r",
@@ -379,7 +455,7 @@ pub fn stop() -> Result<Captured, String> {
     }
     if !FINISHED.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&r.path);
-        return Err("The recording is empty: wf-recorder got no frames. Hyprland sends one only when something on the screen changes.".into());
+        return Err("The recording is empty. Check that the selected target is visible and try again.".into());
     }
     captured(&r.path, "video")
 }
@@ -393,7 +469,7 @@ fn local(file: &str) -> Result<PathBuf, String> {
     if !ok {
         return Err(format!("not a capture: {file:?}"));
     }
-    Ok(dir().join(file))
+    Ok(dir()?.join(file))
 }
 
 /// A piece of a capture as base64, so a recording can go to the daemon in parts.
@@ -413,8 +489,11 @@ pub fn read(file: &str, offset: u64, len: u64) -> Result<Value, String> {
 }
 
 pub fn discard(file: &str) -> Result<(), String> {
-    let _ = std::fs::remove_file(local(file)?);
-    Ok(())
+    match std::fs::remove_file(local(file)?) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("Could not delete the local capture: {e}")),
+    }
 }
 
 /// Stops a recording that is still running and deletes what was never sent.
@@ -422,5 +501,36 @@ pub fn shutdown() {
     if REC.lock().unwrap().is_some() {
         let _ = stop();
     }
-    let _ = std::fs::remove_dir_all(dir());
+    drop(CAPTURES.lock().unwrap().take());
+}
+
+#[cfg(test)]
+mod screen_tests {
+    use super::*;
+
+    #[test]
+    fn private_capture_files_are_removed_on_shutdown() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = dir().unwrap();
+        assert_eq!(root.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        let path = local("shot-1.png").unwrap();
+        std::fs::write(&path, "pixels").unwrap();
+        assert!(local("../other").is_err());
+        shutdown();
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn screen_target_uses_logical_coordinates_and_rotation() {
+        let monitor: Monitor = serde_json::from_value(json!({
+            "id": 2, "name": "DP-2", "width": 3840, "height": 2160,
+            "scale": 1.5, "transform": 1, "x": -1440, "y": -100,
+            "activeWorkspace": {"id": 5, "name": "5"}
+        }))
+        .unwrap();
+        let screen = monitor.screen().unwrap();
+        assert_eq!(screen.geometry(), "-1440,-100 1440x2560");
+        assert_eq!(screen.address, "screen:DP-2");
+        assert_eq!(screen.workspace.id, 5);
+    }
 }

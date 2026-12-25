@@ -20,6 +20,7 @@ declare class SaturnPushModule extends NativeModule<{ change: (e: { instance: st
   register(instance: string, vapid: string): void;
   unregister(instance: string): void;
   endpoints(): Record<string, Endpoint>;
+  setPreviews(on: boolean): void;
   setForeground(on: boolean): void;
 }
 

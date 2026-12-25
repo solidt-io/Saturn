@@ -3,12 +3,19 @@ import { st } from "../state.ts";
 import { type Mount, type SlotName, pluginViews, report, slotEntries, viewKey } from "../plugins.ts";
 
 /** A box a plugin fills with its own DOM. What mount returns runs when the box goes away. */
-function Mounted(p: { owner: string; mount: Mount; class?: string }) {
+export function Mounted(p: { owner: string; mount: Mount; class?: string }) {
   let el!: HTMLDivElement;
   onMount(() => {
     try {
       const d = p.mount(el);
-      if (typeof d === "function") onCleanup(d);
+      if (typeof d === "function")
+        onCleanup(() => {
+          try {
+            d();
+          } catch (e) {
+            report(p.owner, e);
+          }
+        });
     } catch (e) {
       report(p.owner, e);
     }

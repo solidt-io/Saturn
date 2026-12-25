@@ -67,7 +67,7 @@ function Tip(p: { left: number; value: string; sub: string }) {
 }
 
 /** One series over time as a 2px line on a faint wash; gaps where y is null. Hover or arrow keys read a point. */
-export function AreaChart(p: Frame & { points: Point[]; max?: number; from: number; to: number; time: (x: number) => string; ticks: (x: number) => string }) {
+export function AreaChart(p: Frame & { points: Point[]; max?: number; limit?: number | null; from: number; to: number; time: (x: number) => string; ticks: (x: number) => string }) {
   const [width, measure] = useWidth();
   const [at, setAt] = createSignal<number | null>(null);
   const max = createMemo(() => p.max ?? niceMax(Math.max(0, ...p.points.map((q) => q.y ?? 0))));
@@ -143,6 +143,9 @@ export function AreaChart(p: Frame & { points: Point[]; max?: number; from: numb
               </>
             )}
           </For>
+          <Show when={p.limit != null && p.limit <= max()}>
+            <line x1={LEFT} x2={width()} y1={sy(p.limit!)} y2={sy(p.limit!)} stroke="var(--orange)" stroke-dasharray="5 4" />
+          </Show>
           <Show when={hit()}>
             {(q) => (
               <>

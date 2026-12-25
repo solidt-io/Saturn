@@ -2,7 +2,7 @@ import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import { prefs } from "./prefs.ts";
 import { addressOf, isLocal } from "./links.ts";
-import { type BrowserEvent, type BrowserOp, type BrowserPick, type CaptureFile, setSt, st, toast } from "./state.ts";
+import { type BrowserEvent, type BrowserOp, type BrowserPick, type CaptureFile, machineOf, focusedId, setSt, st, toast } from "./state.ts";
 import { attach, refreshList, snap, upload } from "./snapshots.ts";
 
 interface BrowserStore {
@@ -61,6 +61,9 @@ export function openBrowser(url?: string): void {
 
 export function closeBrowser(): void {
   if (!browser.open) return;
+  resetPick();
+  ++serial;
+  setReview(undefined);
   const live = browser.live;
   setBrowser({ open: false, started: false, live: false, want: null, ...EMPTY });
   if (live) void send({ op: "close" });
@@ -72,6 +75,7 @@ export const toggleBrowser = (): void => (browser.open ? closeBrowser() : openBr
 export function navigate(input: string): void {
   const url = toUrl(input);
   if (!url) return;
+  setPicking(false);
   setBrowser({ url, picking: false });
   if (!browser.live) setBrowser({ started: true, want: url });
   else void send({ op: "navigate", url });
@@ -90,41 +94,131 @@ export function setZoom(level: number): void {
   if (browser.live) void send({ op: "zoom", level: z / 100 });
 }
 
-export function setPicking(on: boolean): void {
-  if (on && !pickTarget()) return toast("Open a session to hand it an element", "error");
-  setBrowser("picking", on);
-  void send({ op: "pick", on });
+type Target = { id: number; sid: string; machine: string | null; batch: boolean };
+let serial = 0;
+const [target, setTarget] = createSignal<Target>();
+export const annotating = () => target()?.batch;
+export const [review, setReview] = createSignal<{ target: Target; picks: BrowserPick[]; screenshot: Blob }>();
+
+export function currentTarget(t: Target) {
+  const session = st.sessions[t.sid];
+  return focusedId() === t.sid && session && !session.archived && machineOf(t.sid) === t.machine && (!t.batch || session.view === "chat");
 }
 
-/** Picks go to the session in front of you. */
-const pickTarget = (): string | null => (st.active && st.sessions[st.active] && !st.sessions[st.active]!.archived ? st.active : null);
+function resetPick() {
+  setBrowser("picking", false);
+  setTarget(undefined);
+}
+
+export function setPicking(on: boolean, batch = false): void {
+  if (!on) {
+    const t = target();
+    resetPick();
+    if (t) void send({ op: "pick", on: false, id: t.id, batch: t.batch });
+    return;
+  }
+  const sid = focusedId();
+  if (!sid || !st.sessions[sid] || st.sessions[sid].archived) return toast("Open a session first", "error");
+  if (batch && st.sessions[sid].view !== "chat") return toast("Open a chat to annotate the page", "error");
+  const t = { sid, machine: machineOf(sid), id: ++serial, batch };
+  setTarget(t);
+  setBrowser("picking", true);
+  void host()
+    ?.send({ op: "pick", on, id: t.id, batch })
+    .catch((e) => {
+      if (target() === t) resetPick();
+      fail(e);
+    });
+}
+
+export function cancelStalePick() {
+  const preview = review();
+  if (preview && !currentTarget(preview.target)) setReview(undefined);
+  const t = target();
+  if (t && (!currentTarget(t) || st.view !== "terminal")) setPicking(false);
+}
+
+export function reviewSelection() {
+  const t = target();
+  if (t?.batch && currentTarget(t)) void send({ op: "review", id: t.id });
+}
+
+export function pageAddress(url: string) {
+  try {
+    const u = new URL(url);
+    return ["http:", "https:"].includes(u.protocol) ? u.origin + u.pathname : u.protocol;
+  } catch {
+    return "page";
+  }
+}
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** What the agent reads with the picture: where the element is and what it is made of. */
 export function describe(p: BrowserPick): { chat: string; line: string } {
-  const where = p.title ? `${p.title} (${p.url})` : p.url;
-  const chat = [`The element \`${p.selector}\` on ${where}:`, "```html", clip(p.html, 1200), "```", ""].join("\n");
-  const line = `The element \`${p.selector}\` on ${p.url}, picture:`;
+  const address = pageAddress(p.url);
+  const where = p.title ? `${clip(p.title, 160)} (${address})` : address;
+  const css = Object.entries(p.css ?? {})
+    .slice(0, 20)
+    .map(([name, value]) => `${name}: ${value};`)
+    .join(" ");
+  const chat = [
+    `The element \`${clip(p.selector, 360)}\` on ${where}:`,
+    "```html",
+    clip(p.html, 1200),
+    "```",
+    ...(css ? ["Computed CSS", "```css", clip(css, 1200), "```"] : []),
+    "",
+  ].join("\n");
+  const line = `The element \`${p.selector}\` on ${address}, picture:`;
   return { chat, line };
 }
 
-async function deliver(pick: BrowserPick, file: CaptureFile): Promise<void> {
-  const sid = pickTarget();
-  if (!sid) {
-    await window.saturnHost?.capture?.discard(file.file).catch(() => {});
-    return toast("Open a session to hand it an element", "error");
+function validPick(p: BrowserPick) {
+  return (
+    p &&
+    [p.url, p.selector, p.tag, p.html, p.title].every((x) => typeof x === "string") &&
+    Array.isArray(p.rect) &&
+    p.rect.length === 4 &&
+    p.rect.every(Number.isFinite) &&
+    Array.isArray(p.size) &&
+    p.size.length === 2 &&
+    p.size.every((n) => Number.isFinite(n) && n > 0) &&
+    (!p.css || Object.entries(p.css).every(([k, v]) => /^[a-z-]+$/.test(k) && typeof v === "string"))
+  );
+}
+
+async function deliver(t: Target, picks: BrowserPick[], file: CaptureFile): Promise<void> {
+  const capture = window.saturnHost!.capture!;
+  try {
+    if (!currentTarget(t) || picks.length > 12 || !picks.every(validPick)) throw Error("The selection changed. Pick again.");
+    if (t.batch) {
+      // Keep the entire viewport local until the user has reviewed it.
+      const parts: Uint8Array<ArrayBuffer>[] = [];
+      for (let offset = 0; ; offset += 4 << 20) {
+        if (offset >= 32 << 20) throw Error("Page image is too large. Reduce the browser size.");
+        const piece = await capture.read(file.file, offset, 4 << 20);
+        parts.push(Uint8Array.from(atob(piece.data), (c) => c.charCodeAt(0)));
+        if (piece.eof) break;
+      }
+      if (currentTarget(t) && t.id === serial && browser.open) setReview({ target: t, picks, screenshot: new Blob(parts, { type: "image/png" }) });
+      return;
+    }
+    const note = describe(picks[0]);
+    const saved = await upload(t.sid, file, false);
+    if (!currentTarget(t)) return;
+    if (snap.sid === t.sid) await refreshList();
+    if (currentTarget(t)) await attach(t.sid, saved, note);
+  } finally {
+    await capture.discard(file.file).catch(() => {});
   }
-  const s = await upload(sid, file);
-  if (snap.sid === sid) await refreshList();
-  await attach(sid, s, describe(pick));
-  toast(`Handed the <${pick.tag}> to the session`);
 }
 
 function onEvent(e: BrowserEvent): void {
   switch (e.event) {
     case "state": {
       const moved = e.url !== browser.url;
+      if (browser.picking && (moved || e.loading)) setPicking(false);
       setBrowser({
         url: e.url,
         title: e.title,
@@ -136,13 +230,22 @@ function onEvent(e: BrowserEvent): void {
       });
       break;
     }
-    case "pick":
-      setBrowser("picking", false);
+    case "pick": {
+      const t = target();
+      if (!t || t.id !== e.id || !currentTarget(t)) {
+        if (e.file) void window.saturnHost?.capture?.discard(e.file.file).catch(fail);
+        return;
+      }
+      resetPick();
       if (e.error || !e.file) fail(e.error ?? "The browser gave no picture");
-      else void deliver(e.pick, e.file).catch(fail);
+      else void deliver(t, e.picks, e.file).catch(fail);
       break;
+    }
     case "pickEnd":
-      setBrowser("picking", false);
+      if (target()?.id === e.id) {
+        resetPick();
+        if (e.moved) fail("An element moved outside the page. Select visible elements again.");
+      }
       break;
     case "key":
       if (e.key === "toggle") toggleBrowser();
@@ -163,7 +266,7 @@ export async function show(bounds: [number, number, number, number]): Promise<vo
   const want = browser.want;
   const first = !browser.live;
   setBrowser({ want: null, live: true });
-  await send({ op: "show", bounds, ...(want ? { url: want } : {}) });
+  await send({ op: "show", bounds, viewport: [innerWidth, innerHeight], ...(want ? { url: want } : {}) });
   if (first && browser.zoom !== 100) await send({ op: "zoom", level: browser.zoom / 100 });
 }
 

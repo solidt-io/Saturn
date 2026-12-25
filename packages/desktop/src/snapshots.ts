@@ -15,6 +15,8 @@ interface SnapState {
   target: string | null;
   windows: CaptureWindow[];
   check: CaptureCheck | null;
+  shortcuts: string | null;
+  requesting: boolean;
   draw: boolean;
   tool: DrawTool;
   recording: number | null;
@@ -28,6 +30,8 @@ const [snap, setSnap] = createStore<SnapState>({
   target: null,
   windows: [],
   check: null,
+  shortcuts: null,
+  requesting: false,
   draw: false,
   tool: "pen",
   recording: null,
@@ -71,16 +75,50 @@ export async function refreshWindows(): Promise<void> {
   }
 }
 
+let shortcutRequest = 0;
+export async function globalControls(enabled: boolean): Promise<void> {
+  const h = host();
+  if (!h) return;
+  const request = ++shortcutRequest;
+  setSnap({ requesting: enabled, shortcuts: null });
+  try {
+    const description = await h.globalControls(enabled);
+    if (request === shortcutRequest) setSnap("shortcuts", description);
+  } catch (e) {
+    if (request === shortcutRequest) fail(e);
+  } finally {
+    if (request === shortcutRequest) setSnap("requesting", false);
+  }
+}
+
 export async function openSnapshots(sid: string): Promise<void> {
   const h = host();
   if (!h) return toast("Snapshots work in the Saturn desktop app", "error");
+  if (snap.recording || snap.working) return toast("Finish the current capture first");
   if (snap.sid && snap.sid !== sid) await closeSnapshots();
   setSnap({ sid, list: [] });
   unlisten ??= h.on((e) => {
+    if (e.event === "shortcutsChanged" && snap.shortcuts) setSnap("shortcuts", e.description ?? null);
+    if (e.event === "shortcutsClosed" && snap.shortcuts) {
+      setSnap("shortcuts", null);
+      toast("Global controls disconnected. Use the recording toolbar.");
+    }
+    if (e.event === "toggleDraw" && snap.shortcuts && snap.target && !snap.working) setDraw(!snap.draw);
+    if (e.event === "stop") void stopRecording();
+    if (e.event === "stroke" && destination?.send) {
+      const ms = Math.round(performance.now() - destination.start);
+      const marks = destination.marks;
+      if (marks.length && ms - marks[marks.length - 1] < 750) marks[marks.length - 1] = ms;
+      else if (marks.length < 4096) marks.push(ms);
+    }
+    for (const tool of ["pen","highlight","arrow","box"] as const) {
+      if (e.event === "tool:" + tool) setSnap("tool", tool);
+    }
     if (e.event === "escape") setDraw(false);
     if (e.event === "gone" || e.event === "closed") {
+      if (snap.recording) void stopRecording(true);
       setSnap({ target: null, draw: false });
-      if (e.event === "gone") toast("The window you were capturing closed");
+      if (e.event === "gone") toast("The capture target is no longer available");
       void refreshWindows();
     }
   });
@@ -93,7 +131,8 @@ export async function openSnapshots(sid: string): Promise<void> {
 }
 
 export async function closeSnapshots(): Promise<void> {
-  if (snap.recording) await stopRecording();
+  if (snap.shortcuts || snap.requesting) void globalControls(false);
+  if (snap.recording) await stopRecording(true);
   setSnap({ sid: null, target: null, draw: false, list: [] });
   await host()
     ?.overlay(null)
@@ -101,7 +140,7 @@ export async function closeSnapshots(): Promise<void> {
 }
 
 export const toggleSnapshots = (sid: string | null | undefined): Promise<void> =>
-  snap.sid && snap.sid === sid ? closeSnapshots() : sid ? openSnapshots(sid) : Promise.resolve();
+  snap.recording ? Promise.resolve(toast("Stop or discard the current recording first")) : snap.sid && snap.sid === sid ? closeSnapshots() : sid ? openSnapshots(sid) : Promise.resolve();
 
 const settings = () => ({ draw: snap.draw, tool: snap.tool, color: prefs().snap_color, width: PEN[prefs().snap_pen] });
 export const pushDraw = (): Promise<void> => (snap.target ? (host()?.draw(settings()) ?? Promise.resolve()) : Promise.resolve());
@@ -109,7 +148,7 @@ export const pushDraw = (): Promise<void> => (snap.target ? (host()?.draw(settin
 export async function pickWindow(id: string | null): Promise<void> {
   const h = host();
   if (!h || id === snap.target) return;
-  if (snap.recording) return toast("Stop the recording before you pick another window", "error");
+  if (snap.recording) return toast("Stop the recording before you switch capture targets", "error");
   setSnap({ target: id, draw: false });
   setSnap("working", id ? "Placing the overlay…" : null);
   try {
@@ -141,29 +180,70 @@ function bytesOf(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Sends a capture from the desktop to the session's machine in pieces, then drops the desktop's copy. */
-export async function upload(sid: string, f: CaptureFile): Promise<Snapshot> {
+export async function upload(sid: string, f: CaptureFile, discard = true): Promise<Snapshot> {
   const h = host()!;
   const m = machineOf(sid);
   let made: Snapshot | null = null;
   const parts: Uint8Array<ArrayBuffer>[] = [];
   for (let offset = 0; ; offset += CHUNK) {
     const piece = await h.read(f.file, offset, CHUNK);
-    made = await callOn(m, "snapshots.write", { session: sid, name: f.file, data: piece.data, ...(offset ? { append: true } : {}) });
+    made = await callOn(m, "snapshots.write", { session: sid, name: f.file, data: piece.data, offset, eof: piece.eof, ...(offset ? { append: true } : {}) });
     if (f.kind === "image") parts.push(bytesOf(piece.data));
     if (piece.eof) break;
   }
-  await h.discard(f.file).catch(() => {});
+  if (discard) await h.discard(f.file).catch(() => {});
   if (f.kind === "image") thumbs.set(`${sid}:${f.file}`, URL.createObjectURL(new Blob(parts, { type: "image/png" })));
   return made!;
 }
 
-async function keep(f: CaptureFile): Promise<void> {
-  const sid = snap.sid!;
+type Delivery = { microphone: boolean; marks: number[] };
+type PendingCapture = { file: CaptureFile; machine: string | null; send?: Delivery; expires: number; timer: ReturnType<typeof setTimeout> };
+const [pending, setPending] = createSignal(new Map<string, PendingCapture>());
+export const pendingCapture = () => snap.sid ? pending().get(snap.sid) : undefined;
+
+function takePending(sid: string) {
+  const item = pending().get(sid);
+  if (item) {
+    clearTimeout(item.timer);
+    const next = new Map(pending());
+    next.delete(sid);
+    setPending(next);
+  }
+  return item;
+}
+
+export function discardPending(sid = snap.sid) {
+  const item = sid && takePending(sid);
+  if (item) void host()?.discard(item.file.file).catch(fail);
+}
+
+export async function retryCapture() {
+  const sid = snap.sid;
+  if (!sid || snap.working) return;
+  const item = pending().get(sid);
+  if (!item) return;
+  if (!st.sessions[sid] || machineOf(sid) !== item.machine) return toast("Reconnect to the original session first", "error");
+  takePending(sid);
+  await keep(item.file, sid, item.send, item.machine, item.expires).catch(fail);
+}
+
+async function keep(f: CaptureFile, sid: string, send?: Delivery, machine = machineOf(sid), expires = Date.now() + 900000): Promise<void> {
   setSnap("working", f.kind === "video" ? "Saving the recording…" : "Saving…");
   try {
-    const s = await upload(sid, f);
-    await refreshList();
-    if (prefs().snap_after === "attach") await attach(sid, s);
+    let saved: Snapshot;
+    try {
+      if (!st.sessions[sid] || machine !== machineOf(sid)) throw new Error("Reconnect to the original session first");
+      saved = await upload(sid, f);
+    } catch (error) {
+      // Only retry the upload. A lost reply to snapshots.send may mean the agent already received it.
+      const timer = setTimeout(() => discardPending(sid), Math.max(0, expires - Date.now()));
+      setPending(new Map(pending()).set(sid, { file: f, machine, send, expires, timer }));
+      throw error;
+    }
+    if (snap.sid === sid) await refreshList().catch(fail);
+    if (machine !== machineOf(sid)) return toast("Capture saved on the original machine. Reconnect before sending.", "error");
+    if (send) await sendRecording(sid, saved.name, send.microphone, true, send.marks);
+    else if (prefs().snap_after === "attach") await attach(sid, saved);
   } finally {
     setSnap("working", null);
   }
@@ -172,26 +252,60 @@ async function keep(f: CaptureFile): Promise<void> {
 export async function shoot(): Promise<void> {
   const h = host();
   const target = snap.target;
-  if (!h || !target || snap.countdown || snap.working) return;
+  const sid = snap.sid;
+  if (!sid || pendingCapture() || snap.recording || !h || !target || snap.countdown || snap.working) return;
   try {
     for (let n = Math.max(0, Math.min(10, prefs().snap_delay)); n > 0; n--) {
       setSnap("countdown", n);
       await new Promise((r) => setTimeout(r, 1000));
     }
     setSnap("countdown", 0);
-    await keep(await h.shoot(target));
+    await keep(await h.shoot(target), sid);
   } catch (e) {
     setSnap("countdown", 0);
     fail(e);
   }
 }
 
-export async function record(): Promise<void> {
+let destination: { machine: string | null; sid: string; microphone: boolean; send: boolean; start: number; marks: number[] } | null = null;
+
+export async function sendRecording(sid: string, name: string, microphone: boolean, cleanup = false, marks: number[] = []): Promise<void> {
+  setSnap("working", "Preparing recording for agent…");
+  try {
+    const machine = machineOf(sid);
+    const removed = await callOn(machine, "snapshots.send", { session: sid, name, microphone, cleanup, marks, language: prefs().speech_language });
+    if (cleanup) {
+      try {
+        if (!removed) await callOn(machine, "snapshots.remove", { session: sid, name });
+        if (snap.sid === sid) await refreshList();
+      } catch {
+        return toast("Sent to chat, but the recording could not be removed from Snapshots", "error");
+      }
+    }
+    toast("Recording sent to chat");
+  } catch (e) {
+    fail(e);
+  } finally {
+    setSnap("working", null);
+  }
+}
+
+export async function record(microphone: boolean, send = false): Promise<void> {
   const h = host();
   const target = snap.target;
-  if (!h || !target || snap.recording || snap.working) return;
+  const sid = snap.sid;
+  if (!sid || pendingCapture() || !h || !target || snap.recording || snap.working) return;
+  setSnap("working", "Starting recording…");
   try {
-    await h.record(target, prefs().snap_fps);
+    const machine = machineOf(sid);
+    const start = performance.now();
+    await h.record(target, prefs().snap_fps, microphone);
+    if (snap.sid !== sid || snap.target !== target) {
+      const file = await h.stop();
+      await h.discard(file.file);
+      return;
+    }
+    destination = { machine, sid, microphone, send, start, marks: [] };
     setSnap("recording", Date.now());
     setNow(Date.now());
     const limit = Math.max(1, prefs().snap_limit) * 60;
@@ -201,18 +315,31 @@ export async function record(): Promise<void> {
     }, 500);
   } catch (e) {
     fail(e);
+  } finally {
+    setSnap("working", null);
   }
 }
 
-export async function stopRecording(): Promise<void> {
+export async function stopRecording(discard = false): Promise<void> {
   const h = host();
-  if (!h || !snap.recording) return;
+  const dest = destination;
+  if (!dest || !h || !snap.recording) return;
+  destination = null;
+  setSnap("working", "Stopping recording…");
   clearInterval(ticker);
   setSnap("recording", null);
   try {
-    await keep(await h.stop());
+    const file = await h.stop();
+    if (discard) {
+      await h.discard(file.file);
+      toast("Recording discarded");
+    } else {
+      await keep(file, dest.sid, dest.send ? dest : undefined, dest.machine);
+    }
   } catch (e) {
     fail(e);
+  } finally {
+    setSnap("working", null);
   }
 }
 

@@ -23,6 +23,13 @@ export interface PluginView {
   mount: Mount;
 }
 
+export interface PluginPane {
+  key: string;
+  owner: string;
+  title: string;
+  mount(el: HTMLElement, sessionId: string): void | Dispose;
+}
+
 export interface PluginCommand {
   owner: string;
   id: string;
@@ -46,6 +53,7 @@ export interface SaturnApi {
   layout(patch: Layout): Dispose;
   slot(name: SlotName, mount: Mount): Dispose;
   view(v: { id: string; title: string; icon?: IconName; mount: Mount }): Dispose;
+  pane(p: { id: string; title: string; mount: PluginPane["mount"] }): Dispose;
   command(c: { id: string; title: string; run(): void }): Dispose;
   /** Runs fn now and again whenever the state it read changes. */
   effect(fn: () => void): Dispose;
@@ -56,12 +64,13 @@ export interface SaturnApi {
 }
 
 const [views, setViews] = createSignal<PluginView[]>([]);
+const [pluginPanes, setPluginPanes] = createSignal<PluginPane[]>([]);
 const [commands, setCommands] = createSignal<PluginCommand[]>([]);
 const [slots, setSlots] = createSignal<SlotEntry[]>([]);
 const [layouts, setLayouts] = createSignal<{ owner: string; patch: Layout }[]>([]);
 const [errors, setErrors] = createSignal<Record<string, string>>({});
 
-export { views as pluginViews, commands as pluginCommands, errors as pluginErrors };
+export { pluginPanes, views as pluginViews, commands as pluginCommands, errors as pluginErrors };
 
 export const viewKey = (v: { owner: string; id: string }): View => `plugin:${v.owner}/${v.id}`;
 
@@ -140,6 +149,14 @@ function api(owner: string, disposers: Dispose[]): SaturnApi {
         remove(setViews, pv);
         if (st.view === viewKey(pv)) setSt("view", "terminal");
       });
+    },
+    pane: (p) => {
+      const key = "plugin:" + encodeURIComponent(owner) + "/" + p.id;
+      if (!/^[a-zA-Z0-9_-]+$/.test(p.id) || !p.title.trim() || typeof p.mount !== "function" || pluginPanes().some((x) => x.key === key))
+        throw new Error("Invalid or duplicate session pane: " + p.id);
+      const entry = { key, owner, title: p.title, mount: p.mount };
+      setPluginPanes((xs) => [...xs, entry]);
+      return keep(() => remove(setPluginPanes, entry));
     },
     command: (c) => {
       const pc: PluginCommand = { owner, id: c.id, title: c.title, run: c.run };

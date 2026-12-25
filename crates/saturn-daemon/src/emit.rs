@@ -6,6 +6,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 pub struct Client {
     pub id: u64,
+    pub relay: std::sync::atomic::AtomicBool,
     pub tx: UnboundedSender<String>,
     pub attached: Mutex<HashSet<String>>,
 }
@@ -46,8 +47,11 @@ impl Emitter {
         self.send("pty.data", Some(id), msg);
     }
 
-    fn send(&self, _event: &str, target: Option<&str>, msg: String) {
+    fn send(&self, event: &str, target: Option<&str>, msg: String) {
         for c in self.clients.lock().unwrap().iter() {
+            if event.starts_with("hub.") && !c.relay.load(std::sync::atomic::Ordering::Relaxed) {
+                continue;
+            }
             if let Some(t) = target
                 && !c.attached.lock().unwrap().contains(t)
             {

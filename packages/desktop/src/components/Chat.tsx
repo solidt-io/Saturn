@@ -1,12 +1,21 @@
+import { sendToMachine } from "./SendToMachine.tsx";
+import { ChatHandoff } from "./ChatHandoff.tsx";
+import { handoffCommand, excerpts, type Excerpt } from "../sideChat.ts";
+import { ownerOf } from "../workspaceStore.ts";
+import { focusPane } from "../editors.ts";
+import { BrowserReview } from "./BrowserReview.tsx";
+import { review, currentTarget } from "../browser.ts";
+import { Dictation } from "./Dictation.tsx";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { delegations } from "@saturn/protocol";
 import { createStore } from "solid-js/store";
 import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, ImageUpload } from "@saturn/protocol";
-import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st } from "../state.ts";
+import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st, toast } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ACCESS } from "./Composer.tsx";
 import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
+import { confirmSheet } from "../ui/Confirm.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { IMAGE_ACCEPT, MessageImages, PendingStrip, imageFiles, usePending } from "./Images.tsx";
 import { prefs, setPref } from "../prefs.ts";
@@ -435,7 +444,8 @@ function AgentsBar(p: { ids: string[] }) {
   );
 }
 
-export function Chat(p: { id: string; visible: boolean }) {
+
+export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
   let list!: HTMLDivElement;
   let ta!: HTMLTextAreaElement;
   let picker!: HTMLInputElement;
@@ -450,12 +460,34 @@ export function Chat(p: { id: string; visible: boolean }) {
     if (!h || h.sid !== p.id) return;
     setHandoff(null);
     if (h.files.length) void images.add(h.files);
-    if (h.text) setText((t) => (t.trim() ? `${t.trimEnd()} ${h.text}` : h.text));
+    if (h.text) {
+      setText(t => t.trim() ? t + "\n\n" + h.text : h.text);
+      requestAnimationFrame(() => { if (ta?.isConnected && p.visible) resize(); });
+    }
   });
   let stick = true;
 
   const chat = () => st.chats[p.id];
   const session = () => st.sessions[p.id];
+  const [dismissed, dismiss] = createSignal(false);
+  createEffect(() => { if (!chat()?.suggestion) dismiss(false); });
+  const hint = () => p.visible && !text() && !images.list().length && !queue().length && !sending() && !changingModel() &&
+    !chat()?.busy && !chat()?.approvals.length && chat()?.suggestions && !dismissed() && chat()?.suggestion;
+  function acceptHint() {
+    const value = hint();
+    if (!value) return;
+    dismiss(true);
+    setText(value);
+    resize();
+    ta.focus();
+    ta.setSelectionRange(value.length, value.length);
+  }
+  async function toggleHints() {
+    const id = p.id;
+    const enabled = !chat()?.suggestions;
+    if (enabled && !await confirmSheet({ title: "Suggest the next message?", body: "After each reply in this chat, your agent may use additional plan quota to suggest a follow-up. You decide what to send.", ok: "Enable suggestions" })) return;
+    if (id === p.id && !changingModel() && !chat()?.busy && !sending()) void changeModel(call("chat.suggestions", {id, enabled}));
+  }
   const access = () => ACCESS.find((a) => a.value === (session()?.access ?? "ask"));
   const reported = () => session()?.modelLabel?.match(/^(.*?) · (\w+) effort$/);
   const selectedEffort = () => {
@@ -466,11 +498,14 @@ export function Chat(p: { id: string; visible: boolean }) {
     const effort = reported()?.[2] ?? selectedEffort();
     return effort ? effortLabels[effort as Effort] ?? effort : "";
   };
+  let modelReady: Promise<boolean> | undefined;
   const changeModel = async (change: Promise<unknown>) => {
     setChangingModel(true);
-    await attempt(change);
+    modelReady = attempt(change.then(() => true)).then(Boolean);
+    await modelReady;
+    modelReady = undefined;
     setChangingModel(false);
-    ta.focus();
+    if (p.visible && p.focused && ta.isConnected) ta.focus();
   };
   const setEffort = (effort: Effort | null) => {
     if (changingModel() || chat()?.busy || sending()) return;
@@ -500,7 +535,7 @@ export function Chat(p: { id: string; visible: boolean }) {
         if (!v) return;
         stick = true;
         toBottom();
-        if (!st.palette && !st.composer) requestAnimationFrame(() => ta?.focus());
+        if (!st.palette && !st.composer) requestAnimationFrame(() => {if(p.focused && !document.activeElement?.matches(".pane-divider"))ta?.focus();});
       },
     ),
   );
@@ -525,17 +560,46 @@ export function Chat(p: { id: string; visible: boolean }) {
     resize();
   };
 
-  // While the agent works a message waits here; steering also stops the agent so it goes out sooner.
+  const mainChat = () => {
+    const root = ownerOf(p.id);
+    return root && st.sessions[root]?.view === "chat" ? root : undefined;
+  };
+  const [transfer, setTransfer] = createSignal<{root:string; messages:Excerpt[]; instruction:string; command?:string}>();
+  const prepareHandoff = (command?: string) => {
+    const root = mainChat();
+    if (!root) return;
+    const messages = excerpts(chat()?.items ?? []);
+    if (!messages.length) return toast("Wait for a text message before handing off.", "info");
+    setTransfer({root, messages, instruction: command ? handoffCommand(command) ?? "" : "", command});
+  };
   const send = async () => {
+    if (connOf(p.id) !== "open") return toast("Machine offline. Your draft is still here.", "info");
+    if (mainChat() && handoffCommand(text()) !== undefined) {
+      if (images.list().length) return toast("Handoff only transfers text. Remove the attached images first.", "info");
+      prepareHandoff(text());
+      return;
+    }
+
     const m: Queued = { text: text().trim(), images: images.uploads() };
-    if ((!m.text && !m.images.length) || sending() || changingModel()) return;
+    if ((!m.text && !m.images.length) || sending()) return;
+    const draft = text();
+    const attachments = images.list();
+    const unchanged = () => draft === text() && attachments === images.list();
+    // Enter may arrive before the model change is acknowledged. Never send
+    // to the old model or replace a draft edited while the request was pending.
+    if (modelReady) {
+      setSending(true);
+      const ready = await modelReady;
+      setSending(false);
+      if (!ready || !unchanged() || !p.visible || !ta.isConnected) return;
+    }
     if (chat()?.busy || queue().length) {
       setQueue([...queue(), m]);
       clearInput();
       if (prefs().while_busy === "steer" && chat()?.busy) void attempt(call("chat.interrupt", { id: p.id }));
       return;
     }
-    if (await deliver(m)) clearInput();
+    if ((await deliver(m)) && unchanged()) clearInput();
   };
 
   createEffect(
@@ -600,6 +664,32 @@ export function Chat(p: { id: string; visible: boolean }) {
         ta.focus();
       }}
     >
+      <Show keyed when={transfer()}>
+        {t => <ChatHandoff root={t.root} source={p.id} messages={t.messages} instruction={t.instruction}
+          cancel={()=>{ setTransfer(undefined); ta.focus(); }}
+          accept={draft=>{
+            if (t.command && text() === t.command) setText("");
+            setTransfer(undefined);
+            focusPane("main");
+            setHandoff({sid:t.root, files:[], text:draft});
+          }}/>}
+      </Show>
+      <Show keyed when={st.view === "terminal" && review()?.target.sid === p.id && currentTarget(review()!.target) && review()}>
+        {item=><BrowserReview selection={item} attach={async (file,message)=>{
+          const valid=()=>ta.isConnected && st.view === "terminal" && review()===item && !!currentTarget(item.target) && !sending();
+          if (!valid() || !await images.add([file],valid)) return false;
+          focusPane(p.id === st.active ? "main" : p.id);
+          setText(t=>t.trim() ? t.trimEnd()+"\n\n"+message : message);
+          resize();
+          return true;
+        }} />}
+      </Show>
+      <Show when={session() && connOf(p.id) !== "open"}>
+        <div class="offline-chat">
+          <span>Connection lost. The last response may be incomplete.</span>
+          <button class="linkish" onClick={() => void sendToMachine(session()!)}>Send to machine…</button>
+        </div>
+      </Show>
       <div class="chat-list" ref={list}>
         <div class="chat-inner">
           <Show when={chat()?.ready} fallback={<div class="chat-empty muted">Loading the conversation…</div>}>
@@ -679,6 +769,12 @@ export function Chat(p: { id: string; visible: boolean }) {
         </Show>
         <div class="capsule">
           <PendingStrip images={images} />
+          <Show when={hint()}>
+            <div class="next-prompt">
+              <button type="button" onClick={acceptHint} title="Use suggestion (Tab or →)">{hint()} <kbd>Tab</kbd></button>
+              <button type="button" aria-label="Dismiss suggestion" title="Dismiss (Esc)" onClick={() => { dismiss(true); ta.focus(); }}>×</button>
+            </div>
+          </Show>
           <textarea
             ref={ta}
             rows={1}
@@ -704,6 +800,13 @@ export function Chat(p: { id: string; visible: boolean }) {
               void images.add(files);
             }}
             onKeyDown={(e) => {
+              if (hint() && !e.isComposing && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && ["Tab", "ArrowRight", "Escape"].includes(e.key)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.key === "Escape") dismiss(true);
+                else acceptHint();
+                return;
+              }
               if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
               const mod = e.ctrlKey || e.metaKey;
               if (modEnter() !== mod) return;
@@ -712,6 +815,10 @@ export function Chat(p: { id: string; visible: boolean }) {
             }}
           />
           <div class="capsule-bar">
+            <Show when={mainChat()}>
+              <button class="chat-handoff-btn" title="Hand off selected messages to the main chat" disabled={!chat()?.ready || !chat()?.items.some(i=>i.kind==="user" || i.kind==="assistant")}
+                onClick={()=>prepareHandoff()}>Handoff</button>
+            </Show>
             <button class="icon-btn" onClick={() => picker.click()} title="Attach images (or paste or drop them)" aria-label="Attach images">
               <Icon name="image" />
             </button>
@@ -727,6 +834,20 @@ export function Chat(p: { id: string; visible: boolean }) {
                 ta.focus();
               }}
             />
+            <Dictation
+              id={p.id}
+              visible={p.visible}
+              insert={(words) => {
+                setText((draft) => (draft.trim() ? draft.trimEnd() + " " + words : words));
+                resize();
+                if (p.visible) ta.focus();
+              }}
+            />
+            <Show when={session()?.driver === "claude" || session()?.driver === "codex"}>
+              <button class="icon-btn hint-toggle" aria-label="Suggest next prompt" aria-pressed={!!chat()?.suggestions}
+                title={chat()?.suggestions ? "Turn off next message suggestions" : "Suggest the next message after each reply"}
+                disabled={changingModel() || sending() || chat()?.busy} onClick={toggleHints}>✦</button>
+            </Show>
             <span class="tag" title={access()?.title}>
               {access()?.label}
             </span>
@@ -762,7 +883,7 @@ export function Chat(p: { id: string; visible: boolean }) {
             <Show when={!chat()?.busy || text().trim() || images.list().length}>
               <button
                 class="send"
-                disabled={(!text().trim() && !images.list().length) || sending() || changingModel()}
+                disabled={(!text().trim() && !images.list().length) || sending()}
                 onClick={() => void send()}
                 aria-label={chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Queue") : "Send"}
                 title={`${chat()?.busy ? (prefs().while_busy === "steer" ? "Stop and send" : "Send when the agent is done") : "Send"} (${sendHint()})`}

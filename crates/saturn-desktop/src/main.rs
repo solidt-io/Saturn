@@ -6,7 +6,9 @@ mod capture;
 mod conn;
 mod env;
 mod native;
+mod shortcuts;
 mod ui;
+mod voice;
 
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -250,6 +252,8 @@ fn main() -> anyhow::Result<()> {
                 ..
             } if window_id == window.id() => {
                 close_overlay(&mut overlay);
+                voice::shutdown();
+                shortcuts::disable();
                 capture::shutdown();
                 *flow = ControlFlow::Exit;
             }
@@ -272,7 +276,13 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
     };
     match call.method.as_str() {
         "connection" => {
+            // A reloaded renderer has lost its recording state. Do not leave an
+            // invisible recorder, microphone or global binding behind.
+            shortcuts::disable();
+            let _ = proxy.send_event(UserEvent::OverlayClose);
             std::thread::spawn(move || {
+                voice::shutdown();
+                capture::shutdown();
                 let r = conn::connection().map_err(|e| format!("{e:#}"));
                 reply(r.and_then(|c| serde_json::to_value(c).map_err(|e| e.to_string())));
             });
@@ -287,7 +297,18 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
             native::open_external(&param("url"));
             reply(Ok(Value::Null));
         }
+        "voiceStart" => reply(voice::start().map(Value::from)),
+        "voiceStop" => {
+            let id = call.params["id"].as_u64().unwrap_or_default();
+            let discard = call.params["discard"] == true;
+            std::thread::spawn(move || reply(voice::finish(id, discard).map(Value::from)));
+        }
         "captureCheck" => reply(Ok(capture::check())),
+        "captureGlobal" if call.params["enabled"] == true => shortcuts::enable(proxy.clone(), id),
+        "captureGlobal" => {
+            shortcuts::disable();
+            reply(Ok(Value::Null));
+        }
         "captureWindows" => {
             std::thread::spawn(move || {
                 reply(
@@ -352,11 +373,19 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
         }
         "captureRecord" => {
             let target = param("target");
+            let microphone = call
+                .params
+                .get("microphone")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let fps = call.params.get("fps").and_then(Value::as_u64).unwrap_or(30) as u32;
             let p = proxy.clone();
             std::thread::spawn(move || {
-                let _ = p.send_event(UserEvent::OverlayScript(bare(true)));
-                let r = capture::client(&target).and_then(|c| capture::record(&c, fps));
+                let _ = p.send_event(UserEvent::OverlayScript(
+                    "window.__overlay?.({bare:true,recording:true})".into(),
+                ));
+                std::thread::sleep(Duration::from_millis(150));
+                let r = capture::client(&target).and_then(|c| capture::record(&c, fps, microphone));
                 if r.is_err() {
                     let _ = p.send_event(UserEvent::OverlayScript(bare(false)));
                 }
@@ -390,7 +419,7 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
 }
 
 fn bare(on: bool) -> String {
-    format!("window.__overlay?.({{\"bare\":{on}}})")
+    format!("window.__overlay?.({{\"bare\":{on},\"recording\":false}})")
 }
 
 fn close_overlay(overlay: &mut Option<Overlay>) {

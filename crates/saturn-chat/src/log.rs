@@ -12,6 +12,11 @@ const OUTPUT_LIMIT: usize = 64_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEvent {
     Reset(ChatState),
+    Suggestion {
+        session_id: String,
+        enabled: bool,
+        text: Option<String>,
+    },
     Item {
         session_id: String,
         item: ChatItem,
@@ -35,6 +40,11 @@ pub enum ChatEvent {
         session_id: String,
         label: String,
     },
+    PlanLimits {
+        session_id: String,
+        provider: &'static str,
+        data: Value,
+    },
     Usage {
         session_id: String,
         used: Vec<TokenUse>,
@@ -45,6 +55,14 @@ impl ChatEvent {
     /// The event name and payload as clients get them ("chat.reset", …); None for Ref and Model, which only change the session.
     pub fn wire(&self) -> Option<(&'static str, Value)> {
         Some(match self {
+            Self::Suggestion {
+                session_id,
+                enabled,
+                text,
+            } => (
+                "chat.suggestion",
+                json!({"sessionId":session_id,"enabled":enabled,"text":text}),
+            ),
             Self::Reset(s) => ("chat.reset", serde_json::to_value(s).unwrap_or_default()),
             Self::Item { session_id, item } => (
                 "chat.item",
@@ -66,18 +84,23 @@ impl ChatEvent {
                 "chat.status",
                 json!({ "sessionId": session_id, "busy": busy, "approvals": approvals }),
             ),
-            Self::Ref { .. } | Self::Model { .. } | Self::Usage { .. } => return None,
+            Self::PlanLimits { .. }
+            | Self::Ref { .. }
+            | Self::Model { .. }
+            | Self::Usage { .. } => return None,
         })
     }
 
     pub fn session_id(&self) -> &str {
         match self {
             Self::Reset(s) => &s.session_id,
-            Self::Item { session_id, .. }
+            Self::Suggestion { session_id, .. }
+            | Self::Item { session_id, .. }
             | Self::Delta { session_id, .. }
             | Self::Status { session_id, .. }
             | Self::Ref { session_id, .. }
             | Self::Model { session_id, .. }
+            | Self::PlanLimits { session_id, .. }
             | Self::Usage { session_id, .. } => session_id,
         }
     }
@@ -184,6 +207,8 @@ impl Items for ItemBuffer {
 }
 
 pub struct ChatLog {
+    pub suggestions: bool,
+    suggestion: Option<String>,
     buf: ItemBuffer,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
@@ -236,6 +261,8 @@ pub type SharedLog = Arc<Mutex<ChatLog>>;
 impl ChatLog {
     pub fn new(session_id: &str, sink: Sink) -> Self {
         Self {
+            suggestions: false,
+            suggestion: None,
             buf: ItemBuffer::new(),
             busy: false,
             approvals: Vec::new(),
@@ -251,6 +278,15 @@ impl ChatLog {
         Self::new(session_id, Arc::new(|_| {}))
     }
 
+    /// Only parsed windows leave the daemon. Never forward a raw provider payload to clients.
+    pub fn plan_limits(&self, provider: &'static str, data: Value) {
+        (self.sink)(ChatEvent::PlanLimits {
+            session_id: self.session_id.clone(),
+            provider,
+            data,
+        });
+    }
+
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
@@ -261,6 +297,8 @@ impl ChatLog {
 
     pub fn state(&self) -> ChatState {
         ChatState {
+            suggestions: self.suggestions,
+            suggestion: self.suggestion.clone(),
             session_id: self.session_id.clone(),
             items: self.buf.items().to_vec(),
             busy: self.busy,
@@ -270,6 +308,7 @@ impl ChatLog {
     }
 
     pub fn reset(&mut self, items: Vec<ChatItem>) {
+        self.suggestion = None;
         self.buf.clear();
         for it in items {
             self.buf.upsert(mask_item(it, &self.secrets));
@@ -287,11 +326,46 @@ impl ChatLog {
         });
     }
 
+    // Suggestions are provisional UI state. They never enter the transcript or start a turn.
+    pub fn set_suggestions(&mut self, enabled: bool) {
+        if enabled == self.suggestions {
+            return;
+        }
+        self.suggestions = enabled;
+        self.suggestion = None;
+        self.emit_suggestion();
+    }
+    fn emit_suggestion(&self) {
+        (self.sink)(ChatEvent::Suggestion {
+            session_id: self.session_id.clone(),
+            enabled: self.suggestions,
+            text: self.suggestion.clone(),
+        });
+    }
+    pub fn suggest(&mut self, text: &str) {
+        let text = text.trim();
+        if !self.suggestions
+            || self.busy
+            || !self.approvals.is_empty()
+            || text.is_empty()
+            || text.len() > 2048
+            || text.chars().any(char::is_control)
+            || self.secrets.iter().any(|secret| text.contains(secret))
+        {
+            return;
+        }
+        self.suggestion = Some(text.to_string());
+        self.emit_suggestion();
+    }
+
     pub fn set_busy(&mut self, busy: bool) {
         if busy == self.busy {
             return;
         }
         self.busy = busy;
+        if busy {
+            self.suggestion = None;
+        }
         if !busy {
             self.approvals.clear();
         }
@@ -455,6 +529,23 @@ mod tests {
                 "chat.status"
             ]
         );
+    }
+
+    #[test]
+    fn suggestions_are_temporary_and_skip_busy_or_sensitive_text() {
+        let mut log = ChatLog::detached("s");
+        log.suggest("disabled");
+        assert!(log.suggestion.is_none());
+        log.set_suggestions(true);
+        log.hide("private");
+        log.suggest("use private data");
+        assert!(log.suggestion.is_none());
+        log.suggest("run tests");
+        assert_eq!(log.suggestion.as_deref(), Some("run tests"));
+        assert!(log.text().is_empty());
+        log.set_busy(true);
+        log.suggest("late arrival");
+        assert!(log.suggestion.is_none());
     }
 
     #[test]
