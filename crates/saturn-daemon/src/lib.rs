@@ -9,6 +9,7 @@ mod editor;
 pub mod emit;
 pub mod handlers;
 pub mod ops;
+mod orchestrator;
 pub mod pty;
 pub mod push;
 mod relay;

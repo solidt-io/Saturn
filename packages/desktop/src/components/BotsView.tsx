@@ -1,6 +1,6 @@
 import { pinBot, pinned, selectedBot, selectBot, refreshPins } from "../botPins.ts";
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
-import { botSchedules, newBot, type Bot, type BotProfile } from "@saturn/protocol";
+import { botSchedules, newBot, orchestratorName, type Bot, type BotProfile } from "@saturn/protocol";
 import { agentsOf, callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -98,6 +98,7 @@ export function BotsView() {
         </div>
         <span class="muted">
           {projects().find((x) => x.id === b.projectId)?.name ?? "Missing project"} · {b.agent} · {b.model || "Default model"}
+          {b.orchestrator ? " · Orchestrator" : ""}
         </span>
         <div class="bot-copy">{b.instructions}</div>
         <div class="hint">
@@ -214,9 +215,19 @@ export function BotsView() {
               Model
               <input value={d().model} placeholder="Agent default" onInput={(e) => patch({ model: e.currentTarget.value })} />
             </label>
+            <label class="bot-check">
+              <input type="checkbox" checked={!!d().orchestrator} onChange={(e) => patch(e.currentTarget.checked ? { orchestrator: true, name: d().name || orchestratorName } : { orchestrator: false })} />
+              Orchestrator
+            </label>
+            <Show when={d().orchestrator}>
+              <p class="hint">
+                Can read every chat on this machine and, when it is a Hub, on all machines it connects to. It can start and stop chats,
+                send messages and answer approvals after you confirm each action in its thread.
+              </p>
+            </Show>
             <label>
               Instructions
-              <textarea required rows={3} value={d().instructions} onInput={(e) => patch({ instructions: e.currentTarget.value })} />
+              <textarea required={!d().orchestrator} rows={3} value={d().instructions} onInput={(e) => patch({ instructions: e.currentTarget.value })} />
             </label>
             <label>
               Memory

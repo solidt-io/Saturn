@@ -948,6 +948,7 @@ impl Core {
                     c.patch(&a.id, |x| x.archived = false);
                 }
                 c.chat_setup(&s).await;
+                c.orchestrator.user_wrote(&s.id);
                 c.send_chat(&s.id, prompt).await?;
                 Ok(Value::Null)
             }
@@ -1288,6 +1289,9 @@ impl Core {
                 ok(json!({ "argv": argv, "display": shown }))
             }
             "bots.list" | "bots.save" | "bots.run" | "bots.delete" => bots::handle(c, method, params),
+            m if m.starts_with("orchestrator.") => {
+                crate::orchestrator::handle(self.clone(), m, params).await
+            }
             "workspace.transfer" => tokio::task::spawn_blocking(move || crate::transfer::handle(&self, params)).await?,
             "compose.start" => {
                 let a: ComposeStart = p(params)?;

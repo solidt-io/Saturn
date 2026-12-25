@@ -73,6 +73,7 @@ static SESSION_LOCK: Mutex<()> = Mutex::new(());
 pub struct Core {
     pub(crate) bots_lock: Mutex<()>,
     pub(crate) workers: crate::workers::Workers,
+    pub(crate) orchestrator: crate::orchestrator::Orchestrator,
     pub store: Store,
     pub(crate) archive: Mutex<saturn_hub::Archive>,
     pub(crate) relay: crate::relay::Relay,
@@ -178,6 +179,7 @@ impl Core {
                 pty,
                 chat,
                 workers: Default::default(),
+                orchestrator: Default::default(),
                 push,
                 chat_lifecycle: tokio::sync::Mutex::new(()),
                 images,
