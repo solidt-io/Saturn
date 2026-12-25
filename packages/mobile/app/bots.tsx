@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Alert, ScrollView, Text, TextInput, View } from "react-native";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
-import { botSchedules, newBot, type Bot, type BotProfile } from "@saturn/protocol";
+import { botSchedules, newBot, orchestratorName, type Bot, type BotProfile } from "@saturn/protocol";
 import { useColors } from "../src/theme.ts";
 import { call, useStore } from "../src/store.ts";
 import { Banner, Button, Choice, HeaderButton, Label } from "../src/ui.tsx";
@@ -119,7 +119,24 @@ export default function Bots() {
             onChange={(agent) => patch({ agent, model: "" })}
           />
           {field("model", "Model (optional)")}
-          {field("instructions", "Instructions", true)}
+          <Label text="Role" />
+          <Choice
+            value={draft.orchestrator ? "orchestrator" : "bot"}
+            options={[
+              { value: "bot", label: "Bot" },
+              { value: "orchestrator", label: "Orchestrator" },
+            ]}
+            onChange={(role) =>
+              patch(role === "orchestrator" ? { orchestrator: true, name: draft.name || orchestratorName } : { orchestrator: false })
+            }
+          />
+          {draft.orchestrator && (
+            <Text style={{ color: c.sec, marginTop: 8 }}>
+              Can read every chat on this machine and, when it is a Hub, on all machines it connects to. It can start and stop chats, send
+              messages and answer approvals after you confirm each action in its thread.
+            </Text>
+          )}
+          {field("instructions", draft.orchestrator ? "Instructions (optional)" : "Instructions", true)}
           {field("memory", "Memory · sent with every run", true)}
           {field("task", "Default task", true)}
           <Label text="Schedule" />
@@ -134,7 +151,7 @@ export default function Bots() {
           <Button
             label="Save bot"
             busy={busy}
-            disabled={!online || !draft.name.trim() || !draft.instructions.trim() || (!!draft.intervalHours && !draft.task.trim())}
+            disabled={!online || !draft.name.trim() || (!draft.orchestrator && !draft.instructions.trim()) || (!!draft.intervalHours && !draft.task.trim())}
             onPress={() =>
               void act(async () => {
                 await call(machine, "bots.save", draft);
@@ -184,6 +201,7 @@ export default function Bots() {
               <Text style={{ color: c.sec }}>
                 {projects.find((p) => p.id === b.projectId)?.name} · {b.agent} ·{" "}
                 {botSchedules.find((s) => s.hours === b.intervalHours)?.label}
+                {b.orchestrator ? " · Orchestrator" : ""}
               </Text>
               <Text numberOfLines={4} style={{ color: c.text, lineHeight: 21 }}>
                 {b.instructions}
@@ -209,6 +227,12 @@ export default function Bots() {
                     open(s.id);
                   })
                 }
+              />
+              <Button
+                kind="plain"
+                label="Talk"
+                disabled={!online}
+                onPress={() => router.push({ pathname: "/voice", params: { machine, bot: b.id } })}
               />
               {!!m?.sessions[b.threads[0]] && <Button kind="plain" label="Open latest thread" onPress={() => open(b.threads[0])} />}
             </View>

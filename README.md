@@ -333,6 +333,14 @@ Enter a task and choose **Run bot**. The bot starts a new chat in the selected p
 
 **Manual** is the default. To repeat a task, save a default task and an interval. The first run is one interval after saving. The daemon checks every 30 seconds, waits while the latest run is busy and runs a missed interval once after restarting. Manual runs leave the schedule unchanged. Scheduled runs consume agent usage even with the apps closed. Choose Manual again to pause.
 
+### Orchestrator
+
+Turn on **Orchestrator** for a bot to let it oversee your other chats. Saturn suggests the name J.A.R.V.I.S, which you can change. Create it on your Hub and its threads reach every connected machine. On a machine that is not a Hub it only reaches that machine. Ask it what needs your attention, have it start a chat in any project, send a message to an idle chat, stop one, or answer an approval or question. Terminal sessions are out of its reach.
+
+Each action is prepared first and described to you. The daemon refuses to run it until you have written in the thread again, and discards it after 15 minutes. The agent still judges whether your reply was a yes. An approval is checked again before it is given, so a changed request needs a new confirmation. It can allow or deny once. Standing permission and secrets must be given in the chat itself. Chats it starts use Ask permissions and a new worktree unless you ask for the normal checkout.
+
+The bot’s agent provider receives the text it reads from other chats. Access lasts while the bot exists with this setting on and covers its 30 latest threads. Continue in the latest thread to keep the conversation. **Run bot** starts a new one.
+
 On mobile, use the bottom shortcuts for **Bots**, **Settled**, shared **Tasks** and **Usage**. Pair directly to manage bots or settle work on a machine. Relayed environments support Usage and chat. Under **Machines**, choose Dark, Light or System for the phone.
 
 ## Saturn Hub and shared issues
@@ -404,6 +412,14 @@ Use **Add to chat** to prepare a request for an unpublished design. Agents use `
 Open **History** after saving to inspect up to 50 earlier revisions on the project machine. **Restore as draft** brings back HTML, CSS, purposes and pen strokes together. Review and choose **Save design** to create a new revision. History starts when you first save with an updated daemon. Agents can call `design_history` and pass a returned number to `design_read` as `revision`.
 
 In a paired phone or tablet, select **Sketch** beside a project on the Sessions screen. Add strokes with touch or a pen and tap **Share strokes**. Use **Review** on mobile to preview agent proposals and earlier revisions, inspect their source and notes, or publish a new revision after confirmation. Choose **Agent** to share pending strokes and prepare an editable message in a project chat. Use **Purpose** to add a note by HTML id or edit an existing one. The same static preview sits under the drawing on desktop and tablet. Touches reach the pen layer. The tablet lists HTML ids under **Purpose**. The tablet refreshes the drawing and notes every few seconds. On the desktop, **Add to chat** saves the design and prepares a message to the selected chat. Review and send it. Saturn MCP tools `design_read` and `design_update` use the project's current revision. Updates preserve the drawing and any omitted fields. Issue member keys do not expose the canvas.
+
+## Talk to the orchestrator
+
+On the phone's home screen tap **Talk**. It opens the orchestrator bot on a machine you paired directly, usually your Hub, and starts listening. Pause to end your turn. The bot's answer is read aloud while it is written, and then it listens again, so approvals and new work can be handled without touching the phone. Tap the circle to pause, to cut in while it speaks, or to stop it while it works. A failed message is also said aloud and can be sent again. **New** starts a new thread. **Bots › Talk** does the same for any other bot.
+
+Choose any language the phone can recognize. **On device** never sends your voice off the phone and needs the phone's offline model for that language, which **Download for offline use** requests on Android 13 or later. **Online allowed** lets the phone's speech service use the network. Answers use the phone's text-to-speech voice for the same language. The transcript is sent to the bot as a normal message.
+
+The screen stays on while you talk. Saturn stops listening when you leave the screen, lock the phone or go about a minute or more without speaking.
 
 ## Voice dictation
 

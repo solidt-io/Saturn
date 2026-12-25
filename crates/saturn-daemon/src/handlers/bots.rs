@@ -12,6 +12,9 @@ struct Profile {
     memory: String,
     task: String,
     interval_hours: i64,
+    /// Its threads may see and steer sessions on every connected machine.
+    #[serde(default)]
+    orchestrator: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -56,9 +59,14 @@ impl Bot {
         let sid = id();
         let b = &self.profile;
         let prompt = format!(
-            "{} · {}\n\nInstructions\n{}\n\nMemory\n{}\n\nTask\n{}",
+            "{} · {}\n\n{}Instructions\n{}\n\nMemory\n{}\n\nTask\n{}",
             b.name,
             title_from(task, 48),
+            if b.orchestrator {
+                format!("Orchestrator skill\n{}\n", crate::orchestrator::SKILL)
+            } else {
+                String::new()
+            },
             b.instructions,
             b.memory,
             task
@@ -72,11 +80,15 @@ impl Bot {
             self.save(c)?;
         }
         self.last_run = Some(time);
+        // The agent lists its tools while it starts, so the thread must already belong to the bot.
+        self.threads.insert(0, sid.clone());
+        self.save(c)?;
         let result = compose_start(c, &start, &sid, &[]);
         self.last_error = result.as_ref().err().map(ToString::to_string);
         if result.is_ok() {
-            self.threads.insert(0, sid);
             self.threads.truncate(30);
+        } else {
+            self.threads.remove(0);
         }
         self.save(c)?;
         result
@@ -89,6 +101,13 @@ fn list(c: &Core) -> R<Vec<Bot>> {
         .into_iter()
         .map(|(_, v)| Ok(serde_json::from_str(&v)?))
         .collect()
+}
+
+pub(crate) fn orchestrates(c: &Core, session: &str) -> bool {
+    list(c).is_ok_and(|bots| {
+        bots.iter()
+            .any(|b| b.profile.orchestrator && b.threads.iter().any(|t| t == session))
+    })
 }
 
 fn get(c: &Core, id: &str) -> R<Bot> {
@@ -121,7 +140,8 @@ pub(super) fn handle(c: &Core, method: &str, params: Value) -> R<Value> {
         "bots.save" => {
             let profile: Profile = p(params.clone())?;
             anyhow::ensure!(
-                !profile.name.trim().is_empty() && !profile.instructions.trim().is_empty(),
+                !profile.name.trim().is_empty()
+                    && (profile.orchestrator || !profile.instructions.trim().is_empty()),
                 "Name and instructions are required"
             );
             anyhow::ensure!(
@@ -210,6 +230,7 @@ mod tests {
                 memory: String::new(),
                 task: "Read".into(),
                 interval_hours: 1,
+                orchestrator: false,
             },
             next_run: Some(1),
             last_run: None,

@@ -148,7 +148,118 @@ struct Tool {
     input_schema: Value,
 }
 
-async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
+const ORCHESTRATOR: [&str; 8] = [
+    "sessions_overview",
+    "session_read",
+    "session_start",
+    "session_send",
+    "session_stop",
+    "session_approve",
+    "session_answer",
+    "action_confirm",
+];
+
+/// Only the threads of an orchestrator bot get these; an older saturnd does not know the method.
+async fn orchestrates<C: Rpc>(c: &C, parent: &str) -> bool {
+    c.call("orchestrator.enabled", json!({ "parent": parent }))
+        .await
+        .is_ok_and(|v| v == true)
+}
+
+fn orchestrator_tools() -> Vec<Tool> {
+    let machine = json!({ "type": "string", "description": "Machine name from sessions_overview." });
+    let session = json!({ "type": "string", "description": "Session id from sessions_overview." });
+    let approval = json!({ "type": "string", "description": "The id under waitsFor in session_read." });
+    let tool = |name, description: &str, properties: Value, required: &[&str]| Tool {
+        name,
+        description: description.into(),
+        input_schema: json!({ "type": "object", "properties": properties, "required": required }),
+    };
+    vec![
+        tool(
+            "sessions_overview",
+            "List every reachable machine with its projects, agents and chat sessions: which are working, idle or waiting for the user, and for what.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "session_read",
+            "Read the latest messages of a session on any machine, and the full text of the approvals and questions it waits for.",
+            json!({ "machine": machine, "session": session, "messages": { "type": "integer", "minimum": 1, "maximum": 20, "description": "How many messages, 4 by default." } }),
+            &["machine", "session"],
+        ),
+        tool(
+            "session_start",
+            "Prepare a new chat with an agent in a project on any machine. Runs only after action_confirm.",
+            json!({
+                "machine": machine,
+                "project": { "type": "string", "description": "Project name on that machine." },
+                "agent": { "type": "string", "description": "Agent name on that machine." },
+                "model": { "type": "string", "description": "A model of that agent. Leave out for its default." },
+                "prompt": { "type": "string", "description": "A complete brief. The agent does not see this conversation." },
+                "worktree": { "type": "boolean", "description": "Work in a new worktree and branch, the default. False uses the project's normal checkout." },
+            }),
+            &["machine", "project", "agent", "prompt"],
+        ),
+        tool(
+            "session_send",
+            "Prepare a message to an idle session. Runs only after action_confirm.",
+            json!({ "machine": machine, "session": session, "text": { "type": "string" } }),
+            &["machine", "session", "text"],
+        ),
+        tool(
+            "session_stop",
+            "Prepare to stop a session's current turn. Runs only after action_confirm.",
+            json!({ "machine": machine, "session": session }),
+            &["machine", "session"],
+        ),
+        tool(
+            "session_approve",
+            "Prepare to allow or deny, once, what a session asks leave to do. Runs only after action_confirm.",
+            json!({ "machine": machine, "session": session, "approval": approval, "decision": { "type": "string", "enum": ["allow", "deny"] } }),
+            &["machine", "session", "approval", "decision"],
+        ),
+        tool(
+            "session_answer",
+            "Prepare answers to the questions a session asks. Runs only after action_confirm.",
+            json!({
+                "machine": machine,
+                "session": session,
+                "approval": approval,
+                "answers": { "type": "object", "description": "Question id to a list of answers. Use the exact option labels unless the question allows other answers.", "additionalProperties": { "type": "array", "items": { "type": "string" } } },
+            }),
+            &["machine", "session", "approval", "answers"],
+        ),
+        tool(
+            "action_confirm",
+            "Carry out an action you prepared. Call it only when the user's latest reply clearly agrees; it is refused until the user has replied.",
+            json!({ "action": { "type": "string", "description": "The action id a prepare call returned." } }),
+            &["action"],
+        ),
+    ]
+}
+
+async fn orchestrate<C: Rpc>(
+    c: &C,
+    parent: &str,
+    name: &str,
+    a: &Map<String, Value>,
+) -> anyhow::Result<String> {
+    let mut p = a.clone();
+    p.insert("parent".into(), parent.into());
+    let method = match name {
+        "sessions_overview" => "orchestrator.overview",
+        "session_read" => "orchestrator.read",
+        "action_confirm" => "orchestrator.confirm",
+        _ => {
+            p.insert("action".into(), name.trim_start_matches("session_").into());
+            "orchestrator.propose"
+        }
+    };
+    Ok(c.call(method, Value::Object(p)).await?.to_string())
+}
+
+async fn tools<C: Rpc>(c: &C, parent: &str) -> anyhow::Result<Vec<Tool>> {
     let agents: Vec<AgentDef> = call_as(c, "agents.list", json!({})).await?;
     let agents: Vec<AgentDef> = agents
         .into_iter()
@@ -368,6 +479,9 @@ async fn tools<C: Rpc>(c: &C) -> anyhow::Result<Vec<Tool>> {
                 "required": ["name"],
             }),
         });
+    }
+    if orchestrates(c, parent).await {
+        out.extend(orchestrator_tools());
     }
     Ok(out)
 }
@@ -677,6 +791,7 @@ async fn run_tool<C: Rpc>(
             let f: WikiFile = call_as(c, "wiki.skill", json!({ "name": s(a.get("name")) })).await?;
             Ok(f.text)
         }
+        n if ORCHESTRATOR.contains(&n) => orchestrate(c, parent, n, a).await,
         _ => anyhow::bail!("unknown tool {name}"),
     }
 }
@@ -703,7 +818,7 @@ async fn handle<C: Rpc>(c: &C, parent: &str, m: Value) -> Option<Value> {
             })
         }
         "ping" => json!({ "id": id, "result": {} }),
-        "tools/list" => match tools(c).await {
+        "tools/list" => match tools(c, parent).await {
             Ok(list) => json!({
                 "id": id,
                 "result": { "tools": list.into_iter().map(|t| json!({ "name": t.name, "description": t.description, "inputSchema": t.input_schema })).collect::<Vec<_>>() },
@@ -712,7 +827,7 @@ async fn handle<C: Rpc>(c: &C, parent: &str, m: Value) -> Option<Value> {
         },
         "tools/call" => {
             let name = s(params.get("name"));
-            match tools(c).await {
+            match tools(c, parent).await {
                 Err(e) => {
                     json!({ "id": id, "error": { "code": -32603, "message": e.to_string() } })
                 }
