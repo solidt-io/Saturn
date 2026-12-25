@@ -1573,6 +1573,40 @@ describe("Saturn desktop", () => {
     await client.call("sessions.archive", {id:thread.id, archived:true});
   });
 
+  it("runs an orchestrator across all sessions instead of in a project", async () => {
+    await page.locator(".navlink", { hasText: "Bots" }).click();
+    await page.getByText("New bot").click();
+    const form = page.locator(".bot-form");
+    await form.getByLabel("Project").waitFor();
+    await form.getByLabel("Orchestrator for all sessions").check();
+    expect(await form.getByLabel("Project").count()).toBe(0);
+    expect(await form.getByLabel("Name").inputValue()).toBe("J.A.R.V.I.S");
+    await form.getByLabel("Agent").selectOption("fake");
+    await form.getByLabel("Model").fill("m");
+    if (process.env.SATURN_BOTS_SHOT) await page.screenshot({ path: process.env.SATURN_BOTS_SHOT });
+    await form.getByText("Save bot").click();
+    const pin = page.locator(".pin-row", { hasText: "J.A.R.V.I.S" });
+    await pin.waitFor();
+    const card = page.locator(".bot-card");
+    await card.getByText("Orchestrator · All sessions").waitFor();
+    await card.getByLabel("Task for J.A.R.V.I.S").fill("What needs me");
+    await card.getByText("Run bot").click();
+    await page.locator(".chat-user:visible", { hasText: "What needs me" }).waitFor();
+    const [bot] = await client.call("bots.list", {});
+    expect(bot.projectId).toBe("");
+    const thread = (await sessions()).find((s) => s.id === bot.threads[0])!;
+    expect((await client.call("projects.list", {})).some((p) => p.id === thread.projectId)).toBe(false);
+    expect(await page.locator(".project .srow", { hasText: "J.A.R.V.I.S" }).count()).toBe(0);
+    await page.getByRole("button", { name: "Usage", exact: true }).click();
+    await pin.locator(".navlink").click();
+    await page.locator(".chat-user:visible", { hasText: "What needs me" }).waitFor();
+    if (process.env.SATURN_BOTS_SHOT) await page.screenshot({ path: process.env.SATURN_BOTS_SHOT.replace(".png", "-run.png") });
+    await pin.getByLabel("Manage J.A.R.V.I.S").click();
+    await page.getByRole("menuitem", { name: "Unpin from sidebar" }).click();
+    await client.call("bots.delete", { id: bot.id });
+    await client.call("sessions.archive", { id: thread.id, archived: true });
+  });
+
   it("keeps a second chat and a terminal tab inside one session", async () => {
     await page.locator(".project", {has:page.locator(".project-name",{hasText:"demo"})}).getByTitle("New shell in this project").first().click();
     await page.locator(".tab.on", {hasText:"shell"}).waitFor();

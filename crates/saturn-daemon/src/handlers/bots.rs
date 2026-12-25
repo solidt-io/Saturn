@@ -5,6 +5,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 struct Profile {
     name: String,
+    /// Empty for an orchestrator, which works across every project.
+    #[serde(default)]
     project_id: String,
     agent: String,
     model: String,
@@ -71,7 +73,12 @@ impl Bot {
             b.memory,
             task
         );
-        let start: ComposeStart = p(json!({"projectId": b.project_id, "agent": b.agent,
+        let project = if b.orchestrator {
+            crate::core::ORCHESTRATOR_PROJECT
+        } else {
+            &b.project_id
+        };
+        let start: ComposeStart = p(json!({"projectId": project, "agent": b.agent,
             "model": b.model, "view": "chat", "access": "ask", "prompt": prompt}))?;
         let time = now();
         if scheduled {
@@ -138,7 +145,7 @@ pub(super) fn handle(c: &Core, method: &str, params: Value) -> R<Value> {
     match method {
         "bots.list" => ok(list(c)?),
         "bots.save" => {
-            let profile: Profile = p(params.clone())?;
+            let mut profile: Profile = p(params.clone())?;
             anyhow::ensure!(
                 !profile.name.trim().is_empty()
                     && (profile.orchestrator || !profile.instructions.trim().is_empty()),
@@ -152,7 +159,14 @@ pub(super) fn handle(c: &Core, method: &str, params: Value) -> R<Value> {
                 profile.interval_hours == 0 || !profile.task.trim().is_empty(),
                 "A schedule needs a task"
             );
-            c.project(&profile.project_id)?;
+            if profile.orchestrator {
+                profile.project_id.clear();
+            } else {
+                anyhow::ensure!(
+                    c.store.project(&profile.project_id).is_some(),
+                    "Select a project"
+                );
+            }
             anyhow::ensure!(
                 c.config()
                     .agents
@@ -163,7 +177,9 @@ pub(super) fn handle(c: &Core, method: &str, params: Value) -> R<Value> {
             let mut bot = if let Some(id) = params["id"].as_str() {
                 let mut bot = get(c, id)?;
                 anyhow::ensure!(
-                    bot.profile.project_id == profile.project_id,
+                    bot.profile.orchestrator
+                        || profile.orchestrator
+                        || bot.profile.project_id == profile.project_id,
                     "Create a separate bot for another project"
                 );
                 let changed = profile.interval_hours != bot.profile.interval_hours;

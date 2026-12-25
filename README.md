@@ -327,7 +327,7 @@ Each task is a chat session of its own, hidden from the sidebar and shown as a c
 
 ## Bots
 
-Open **Bots** and choose the machine that should run the work. Pin individual bots to this desktop’s sidebar to open their latest available thread. The menu beside a pin opens its profile or removes the shortcut. **New bot** saves a name, project, chat agent, optional model, instructions and editable memory on that machine. Memory is text you maintain. Each run includes it in the prompt, so keep credentials out of it. People with access to the machine can read and edit profiles. The agent provider receives the prompt and the thread retains it.
+Open **Bots** and choose the machine that should run the work. Pin individual bots to this desktop’s sidebar to open their latest available thread. The menu beside a pin opens its profile or removes the shortcut. **New bot** saves a name, a project (none for an [orchestrator](#orchestrator)), chat agent, optional model, instructions and editable memory on that machine. Memory is text you maintain. Each run includes it in the prompt, so keep credentials out of it. People with access to the machine can read and edit profiles. The agent provider receives the prompt and the thread retains it.
 
 Enter a task and choose **Run bot**. The bot starts a new chat in the selected project's normal checkout using Ask permissions. It can edit files there. Open the latest thread to answer approvals or stop the agent. Older threads are listed in Projects or thread history. Deleting a bot removes its schedule and notes while preserving existing threads and their copies of the prompt.
 
@@ -335,7 +335,7 @@ Enter a task and choose **Run bot**. The bot starts a new chat in the selected p
 
 ### Orchestrator
 
-Turn on **Orchestrator** for a bot to let it oversee your other chats. Saturn suggests the name J.A.R.V.I.S, which you can change. Create it on your Hub and its threads reach every connected machine. On a machine that is not a Hub it only reaches that machine. Ask it what needs your attention, have it start a chat in any project, send a message to an idle chat, stop one, or answer an approval or question. Terminal sessions are out of its reach.
+Turn on **Orchestrator for all sessions** to let a bot oversee your other chats. It belongs to no project: its own threads run in an empty folder in Saturn’s data directory, stay out of the project list and open from the bot, which is pinned to the sidebar when you create it. Saturn suggests the name J.A.R.V.I.S, which you can change. Create it on your Hub and its threads reach every connected machine. On a machine that is not a Hub it only reaches that machine. Ask it what needs your attention, have it start a chat in any project, send a message to an idle chat, stop one, or answer an approval or question. Terminal sessions are out of its reach.
 
 Each action is prepared first and described to you. The daemon refuses to run it until you have written in the thread again, and discards it after 15 minutes. The agent still judges whether your reply was a yes. An approval is checked again before it is given, so a changed request needs a new confirmation. It can allow or deny once. Standing permission and secrets must be given in the chat itself. Chats it starts use Ask permissions and a new worktree unless you ask for the normal checkout.
 

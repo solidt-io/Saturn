@@ -1,7 +1,7 @@
 import { pinBot, pinned, selectedBot, selectBot, refreshPins } from "../botPins.ts";
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
 import { botSchedules, newBot, orchestratorName, type Bot, type BotProfile } from "@saturn/protocol";
-import { agentsOf, callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
+import { callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Icon } from "../ui/Icon.tsx";
 
@@ -15,7 +15,7 @@ export function BotsView() {
   const [draft, setDraft] = createSignal<BotProfile>();
   const [busy, setBusy] = createSignal(false);
   const projects = () => st.projects.filter((p) => machineOf(p.id) === (host() || null) && p.id !== "wiki");
-  const agents = () => agentsOf(projects()[0]?.id).filter((a) => a.chat && a.installed !== false);
+  const agents = () => (host() ? (st.machines[host()]?.agents ?? []) : st.agents).filter((a) => a.chat && a.installed !== false);
   const [tasks, setTasks] = createSignal<Record<string, string>>({});
   const [bots, { refetch }] = createResource(host, async (machine) => ({
     machine,
@@ -42,8 +42,15 @@ export function BotsView() {
   function create() {
     const project = projects().find((p) => p.id === currentProject()?.id) ?? projects()[0];
     selectBot(undefined);
-    setDraft(newBot(project.id, agents()[0]?.name ?? ""));
+    setDraft(newBot(project?.id ?? "", agents()[0]?.name ?? ""));
   }
+  /** A bot keeps its project, but one that was an orchestrator has none yet. */
+  const fixed = () => bots()?.list.some((b) => b.id === draft()?.id && !b.orchestrator);
+  const setOrchestrator = (on: boolean) => {
+    const d = draft()!;
+    const known = projects().some((x) => x.id === d.projectId);
+    patch(on ? { orchestrator: true, name: d.name || orchestratorName } : { orchestrator: false, projectId: known ? d.projectId : (projects()[0]?.id ?? "") });
+  };
   const patch = (change: Partial<BotProfile>) => setDraft((d) => d && { ...d, ...change });
 
   function Card(p: { bot: Bot }) {
@@ -97,8 +104,8 @@ export function BotsView() {
           </button>
         </div>
         <span class="muted">
-          {projects().find((x) => x.id === b.projectId)?.name ?? "Missing project"} · {b.agent} · {b.model || "Default model"}
-          {b.orchestrator ? " · Orchestrator" : ""}
+          {b.orchestrator ? "Orchestrator · All sessions" : (projects().find((x) => x.id === b.projectId)?.name ?? "Missing project")} · {b.agent} ·{" "}
+          {b.model || "Default model"}
         </span>
         <div class="bot-copy">{b.instructions}</div>
         <div class="hint">
@@ -144,7 +151,7 @@ export function BotsView() {
               Show all bots
             </button>
           </Show>
-          <p class="page-sub">Each run starts a thread in the selected project with the bot’s instructions and memory.</p>
+          <p class="page-sub">A bot works in one project with its own instructions and memory. An orchestrator works across all your sessions.</p>
         </div>
         <select
           aria-label="Bot machine"
@@ -159,13 +166,13 @@ export function BotsView() {
           <For each={Object.keys(st.machines)}>{(m) => <option value={m}>{m}</option>}</For>
         </select>
         <Show when={!draft()}>
-          <button class="btn primary" disabled={busy() || !projects().length || !agents().length} onClick={create}>
+          <button class="btn primary" disabled={busy() || !agents().length} onClick={create}>
             New bot
           </button>
         </Show>
       </div>
-      <Show when={!projects().length || !agents().length}>
-        <p class="muted">Add a project and install a chat agent on this machine to create a bot.</p>
+      <Show when={!agents().length}>
+        <p class="muted">Install a chat agent on this machine to create a bot.</p>
       </Show>
       <Show
         when={draft()}
@@ -189,7 +196,7 @@ export function BotsView() {
               e.preventDefault();
               void act(async () => {
                 const saved = await callOn(host() || null, "bots.save", d());
-                if (pinned(host(), saved.id)) pinBot(host(), saved, true);
+                if (pinned(host(), saved.id) || (saved.orchestrator && !d().id)) pinBot(host(), saved, true);
                 setDraft(undefined);
               });
             }}
@@ -199,12 +206,24 @@ export function BotsView() {
               Name
               <input required value={d().name} placeholder="Release reviewer" onInput={(e) => patch({ name: e.currentTarget.value })} />
             </label>
-            <label>
-              Project
-              <select required disabled={!!d().id} value={d().projectId} onChange={(e) => patch({ projectId: e.currentTarget.value })}>
-                <For each={projects()}>{(p) => <option value={p.id}>{p.name}</option>}</For>
-              </select>
+            <label class="bot-check">
+              <input type="checkbox" checked={!!d().orchestrator} disabled={!projects().length && d().orchestrator} onChange={(e) => setOrchestrator(e.currentTarget.checked)} />
+              Orchestrator for all sessions
             </label>
+            <Show when={d().orchestrator}>
+              <p class="hint">
+                Can read every chat on this machine and, when it is a Hub, on all machines it connects to. It can start and stop chats,
+                send messages and answer approvals after you confirm each action in its thread.
+              </p>
+            </Show>
+            <Show when={!d().orchestrator}>
+              <label>
+                Project
+                <select required disabled={fixed()} value={d().projectId} onChange={(e) => patch({ projectId: e.currentTarget.value })}>
+                  <For each={projects()}>{(p) => <option value={p.id}>{p.name}</option>}</For>
+                </select>
+              </label>
+            </Show>
             <label>
               Agent
               <select required value={d().agent} onChange={(e) => patch({ agent: e.currentTarget.value, model: "" })}>
@@ -215,16 +234,6 @@ export function BotsView() {
               Model
               <input value={d().model} placeholder="Agent default" onInput={(e) => patch({ model: e.currentTarget.value })} />
             </label>
-            <label class="bot-check">
-              <input type="checkbox" checked={!!d().orchestrator} onChange={(e) => patch(e.currentTarget.checked ? { orchestrator: true, name: d().name || orchestratorName } : { orchestrator: false })} />
-              Orchestrator
-            </label>
-            <Show when={d().orchestrator}>
-              <p class="hint">
-                Can read every chat on this machine and, when it is a Hub, on all machines it connects to. It can start and stop chats,
-                send messages and answer approvals after you confirm each action in its thread.
-              </p>
-            </Show>
             <label>
               Instructions
               <textarea required={!d().orchestrator} rows={3} value={d().instructions} onInput={(e) => patch({ instructions: e.currentTarget.value })} />

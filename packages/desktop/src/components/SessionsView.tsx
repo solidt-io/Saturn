@@ -1,6 +1,6 @@
 import { sendSaved } from "./SendToMachine.tsx";
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
-import type { Session, SessionHit } from "@saturn/protocol";
+import { orchestratorProject, type Session, type SessionHit } from "@saturn/protocol";
 import { call, callOn, continueFrom, homeOf, machineName, machineOf, openInEditor, reopen, setSt, st, toast } from "../state.ts";
 import { ago, marked, shortPath } from "../format.ts";
 import { kindLabel, MachineIcon, statusDot, statusLabel } from "./Sidebar.tsx";
@@ -28,7 +28,7 @@ function Hit(p: { hit: SessionHit }) {
           <span class="hit-age">{ago(s().lastActivity)}</span>
         </div>
         <div class="session-meta">
-          {[badge().label, project()?.name ?? "removed project", s().branch, kindLabel(s())].filter(Boolean).join(" · ")}
+          {[badge().label, project()?.name ?? (s().projectId === orchestratorProject ? "Orchestrator" : "removed project"), s().branch, kindLabel(s())].filter(Boolean).join(" · ")}
         </div>
         <Show
           when={

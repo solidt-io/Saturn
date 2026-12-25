@@ -89,8 +89,8 @@ export default function Bots() {
             ) : (
               <HeaderButton
                 label="+ New"
-                disabled={!online || !agents.length || !projects.length || busy}
-                onPress={() => setDraft(newBot(projects[0].id, agents[0].name))}
+                disabled={!online || !agents.length || busy}
+                onPress={() => setDraft(newBot(projects[0]?.id ?? "", agents[0].name))}
               />
             ),
         }}
@@ -102,32 +102,19 @@ export default function Bots() {
       {draft ? (
         <View>
           {field("name", "Name")}
-          <Label text="Project" />
-          {draft.id ? (
-            <Text style={{ color: c.text }}>{projects.find((p) => p.id === draft.projectId)?.name ?? "Missing project"}</Text>
-          ) : (
-            <Choice
-              value={draft.projectId}
-              options={projects.map((p) => ({ value: p.id, label: p.name }))}
-              onChange={(projectId) => patch({ projectId })}
-            />
-          )}
-          <Label text="Agent" />
-          <Choice
-            value={draft.agent}
-            options={agents.map((a) => ({ value: a.name, label: a.name }))}
-            onChange={(agent) => patch({ agent, model: "" })}
-          />
-          {field("model", "Model (optional)")}
           <Label text="Role" />
           <Choice
             value={draft.orchestrator ? "orchestrator" : "bot"}
             options={[
-              { value: "bot", label: "Bot" },
+              ...(projects.length ? [{ value: "bot", label: "Bot" }] : []),
               { value: "orchestrator", label: "Orchestrator" },
             ]}
             onChange={(role) =>
-              patch(role === "orchestrator" ? { orchestrator: true, name: draft.name || orchestratorName } : { orchestrator: false })
+              patch(
+                role === "orchestrator"
+                  ? { orchestrator: true, name: draft.name || orchestratorName }
+                  : { orchestrator: false, projectId: projects.some((p) => p.id === draft.projectId) ? draft.projectId : projects[0].id },
+              )
             }
           />
           {draft.orchestrator && (
@@ -136,6 +123,27 @@ export default function Bots() {
               messages and answer approvals after you confirm each action in its thread.
             </Text>
           )}
+          {!draft.orchestrator && (
+            <>
+              <Label text="Project" />
+              {bots.some((b) => b.id === draft.id && !b.orchestrator) ? (
+                <Text style={{ color: c.text }}>{projects.find((p) => p.id === draft.projectId)?.name ?? "Missing project"}</Text>
+              ) : (
+                <Choice
+                  value={draft.projectId}
+                  options={projects.map((p) => ({ value: p.id, label: p.name }))}
+                  onChange={(projectId) => patch({ projectId })}
+                />
+              )}
+            </>
+          )}
+          <Label text="Agent" />
+          <Choice
+            value={draft.agent}
+            options={agents.map((a) => ({ value: a.name, label: a.name }))}
+            onChange={(agent) => patch({ agent, model: "" })}
+          />
+          {field("model", "Model (optional)")}
           {field("instructions", draft.orchestrator ? "Instructions (optional)" : "Instructions", true)}
           {field("memory", "Memory · sent with every run", true)}
           {field("task", "Default task", true)}
@@ -187,9 +195,7 @@ export default function Bots() {
         <>
           {!bots.length && online && !error && (
             <Text style={{ color: c.sec }}>
-              {agents.length && projects.length
-                ? "Create a bot with + New."
-                : "Add a project and install a chat agent on this machine first."}
+              {agents.length ? "Create a bot with + New." : "Install a chat agent on this machine first."}
             </Text>
           )}
           {bots.map((b) => (
@@ -199,9 +205,8 @@ export default function Bots() {
                 <HeaderButton label="Edit" disabled={busy} onPress={() => setDraft(b)} />
               </View>
               <Text style={{ color: c.sec }}>
-                {projects.find((p) => p.id === b.projectId)?.name} · {b.agent} ·{" "}
+                {b.orchestrator ? "Orchestrator · All sessions" : (projects.find((p) => p.id === b.projectId)?.name ?? "Missing project")} · {b.agent} ·{" "}
                 {botSchedules.find((s) => s.hours === b.intervalHours)?.label}
-                {b.orchestrator ? " · Orchestrator" : ""}
               </Text>
               <Text numberOfLines={4} style={{ color: c.text, lineHeight: 21 }}>
                 {b.instructions}
