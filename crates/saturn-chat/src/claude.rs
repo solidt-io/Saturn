@@ -222,6 +222,8 @@ impl ClaudeReader {
     pub fn message(&mut self, items: &mut dyn Items, m: &Json) {
         if m.val("isSidechain") == &Value::Bool(true)
             || m.val("isMeta") == &Value::Bool(true)
+            // What a transcript marks isMeta, such as a skill's text, is isSynthetic in the live stream.
+            || m.val("isSynthetic") == &Value::Bool(true)
             || truthy(m.val("parent_tool_use_id"))
         {
             return;
@@ -1074,6 +1076,24 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn hides_the_text_a_skill_loads() {
+        for mark in ["isSynthetic", "isMeta"] {
+            let mut buf = ItemBuffer::new();
+            let mut r = ClaudeReader::new("/repo", None);
+            r.message(&mut buf, &m(json!({ "type": "assistant", "message": { "id": "m1", "content": [{ "type": "tool_use", "id": "t1", "name": "Skill", "input": { "skill": "on-behalf" } }] } })));
+            r.message(&mut buf, &m(json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "Launching skill: on-behalf" }] } })));
+            r.message(&mut buf, &m(json!({ "type": "user", "uuid": "u1", mark: true, "message": { "content": [{ "type": "text", "text": "Base directory for this skill: /s" }] } })));
+            assert!(matches!(
+                buf.items(),
+                [ChatItem::Tool {
+                    status: ToolStatus::Done,
+                    ..
+                }]
+            ));
+        }
     }
 
     #[test]
