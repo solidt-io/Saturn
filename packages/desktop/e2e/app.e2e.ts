@@ -304,7 +304,7 @@ describe("Saturn desktop", () => {
 
   it("compares CPU and available RAM over time in Environments", async () => {
     for (const dir of [home, odinHome]) {
-      const db = new Database(join(dir, "state", "saturn.db"), {create:false});
+      const db = new Database(join(dir, "state", "saturn.db"), {readwrite:true});
       try {
         const insert = db.prepare("insert into samples(at,cpu,mem_used,mem_total) values (?,?,?,?)");
         const now = Date.now();
@@ -579,7 +579,7 @@ describe("Saturn desktop", () => {
   });
 
   it("counts the chat's turns and tokens on the Usage page", async () => {
-    await page.locator(".navlink", { hasText: "Usage" }).click();
+    await page.getByRole("button", { name: "Usage", exact: true }).click();
     const environment = page.getByLabel("Usage environment");
     const remote = page.locator(".spend-table tbody tr").filter({has: page.getByRole("cell", { name: "m", exact: true })});
     await remote.waitFor();
@@ -869,10 +869,14 @@ describe("Saturn desktop", () => {
     await scrollback(shell.id, `tmp/${shell.id}/snapshots/shot-4.png`);
     expect(existsSync(join(home, "state", "tmp", shell.id))).toBe(true);
     await client.call("sessions.settle", { id: shell.id });
-    await page.locator(".sidebar-foot .navlink", { hasText: "Settled" }).click();
-    await page.getByLabel("Search settled threads").waitFor();
-    await page.locator(".hits").getByRole("button", { name: "Continue" }).first().waitFor();
-    expect(await page.locator(".hits .hit").count()).toBe(1);
+    const settled = page.getByRole("group", { name: "Settled threads" });
+    expect(await settled.count()).toBe(0);
+    await page.getByRole("button", { name: "Settled", exact: true }).click();
+    await settled.locator(".session").waitFor();
+    expect(await settled.locator(".session").count()).toBe(1);
+    await settled.locator(".session").hover();
+    await settled.getByRole("button", { name: /^More for/ }).click();
+    await page.getByRole("menuitem", { name: "Continue in a new thread" }).waitFor();
     await page.keyboard.press("Escape");
     expect(existsSync(join(home, "state", "tmp", shell.id))).toBe(false);
     await bar.waitFor({ state: "hidden" });
@@ -1533,7 +1537,7 @@ describe("Saturn desktop", () => {
     expect(thread.access).toBe("ask");
     await page.reload();
     await pin.locator(".dot").waitFor();
-    await page.locator(".navlink", {hasText:"Usage"}).click();
+    await page.getByRole("button", { name: "Usage", exact: true }).click();
     await pin.locator(".navlink").click();
     await page.locator(".chat-user:visible", {hasText:"Target Linux"}).waitFor();
     await pin.getByLabel("Manage Release reviewer").click();
