@@ -280,9 +280,6 @@ export function App() {
           <Match when={st.view === "wiki"}>
             <WikiView />
           </Match>
-          <Match when={st.view === "settled"}>
-            <SessionsView settled />
-          </Match>
           <Match when={st.view === "sessions"}>
             <SessionsView />
           </Match>

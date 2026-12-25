@@ -149,7 +149,7 @@ declare global {
   }
 }
 
-export type View = "terminal" | "project" | "bots" | "settled" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
+export type View = "terminal" | "project" | "bots" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
 
 export interface ComposerSeed {
   useProjectPlacement?: boolean;
