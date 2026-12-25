@@ -39,8 +39,13 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                 let Some(session) = c.store.session(session_id) else {
                     return;
                 };
-                // A custom driver can be signed into a different account.
-                if session.agent.as_deref() != Some(*provider) {
+                // A custom driver can be signed into a different account; one with a home has a plan of its own.
+                let Some(agent) = session.agent.as_deref() else {
+                    return;
+                };
+                let own =
+                    *provider == "codex" && c.agent_def(&session).is_some_and(|a| a.home.is_some());
+                if agent != *provider && !own {
                     return;
                 }
                 let windows = match *provider {
@@ -48,7 +53,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                     "codex" => saturn_forge::usage::codex_app_windows(data),
                     _ => return,
                 };
-                c.update_limits(provider, windows);
+                c.update_limits(agent, windows);
             }
             ChatEvent::Usage { session_id, used } => {
                 let Some(s) = c.store.session(session_id) else {
