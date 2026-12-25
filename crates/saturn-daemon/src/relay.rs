@@ -100,6 +100,8 @@ impl Relay {
                     | "chat.approve"
                     | "chat.answer"
                     | "chat.interrupt"
+                    | "images.get"
+                    | "images.file"
                     | "compose.start"
                     | "voice.transcribe"
                     | "design.proposals"

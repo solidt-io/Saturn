@@ -26,7 +26,7 @@ function keyOf(p: Project): string | null {
 }
 
 /** Projects whose repos have the same origins become one group, on one machine or several. */
-export function groupProjects(list: Project[], machineOf: (id: string) => string | null): Group[] {
+export function groupProjects(list: Project[], machineOf: (id: string) => string | null, before: Group[] = []): Group[] {
   const out: Group[] = [];
   const byKey = new Map<string, Group>();
   for (const p of list) {
@@ -45,5 +45,9 @@ export function groupProjects(list: Project[], machineOf: (id: string) => string
     g.key = g.projects[0].id;
     g.name = g.projects[0].name;
   }
-  return out;
+  const old = new Map(before.map((g) => [g.key, g]));
+  return out.map((g) => {
+    const was = old.get(g.key);
+    return was && JSON.stringify(was) === JSON.stringify(g) ? was : g;
+  });
 }

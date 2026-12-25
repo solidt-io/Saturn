@@ -74,6 +74,20 @@ fn rel(p: &str, cwd: &str) -> String {
         .unwrap_or_else(|| p.to_string())
 }
 
+fn mcp_images(it: &Json, store: &ImageStore) -> Vec<String> {
+    it.obj("result")
+        .arr("content")
+        .iter()
+        .map(obj)
+        .filter(|c| c.str("type") == "image")
+        .filter_map(|c| store.inline(c.str("mimeType"), c.str("data")))
+        .collect()
+}
+
+fn picture(images: Option<&ImageStore>, path: &str) -> Vec<String> {
+    images.and_then(|s| s.file(path)).into_iter().collect()
+}
+
 /// Maps a codex thread item to a chat item, or None for items the chat does not show.
 pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option<ChatItem> {
     let it = obj(raw);
@@ -149,6 +163,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                     it.val("status"),
                     exit.is_null() || exit.as_f64() == Some(0.0),
                 ),
+                images: vec![],
             }
         }
         "fileChange" => {
@@ -168,6 +183,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                     .join("\n\n"),
                 output: None,
                 status: tool_status(it.val("status"), true),
+                images: vec![],
             }
         }
         "mcpToolCall" => {
@@ -180,6 +196,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
                 detail: args,
                 output: mcp_output(it),
                 status: tool_status(it.val("status"), !truthy(it.val("error"))),
+                images: images.map_or_else(Vec::new, |s| mcp_images(it, s)),
             }
         }
         "dynamicToolCall" => ChatItem::Tool {
@@ -189,6 +206,7 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
             detail: stringify(it.val("arguments")),
             output: None,
             status: tool_status(it.val("status"), it.val("success") != &Value::Bool(false)),
+            images: vec![],
         },
         "webSearch" => ChatItem::Tool {
             id,
@@ -197,6 +215,31 @@ pub fn codex_item(raw: &Value, cwd: &str, images: Option<&ImageStore>) -> Option
             detail: it.str("query").into(),
             output: None,
             status: ToolStatus::Done,
+            images: vec![],
+        },
+        "imageView" => ChatItem::Tool {
+            id,
+            name: "View image".into(),
+            summary: rel(it.str("path"), cwd),
+            detail: it.str("path").into(),
+            output: None,
+            status: ToolStatus::Done,
+            images: picture(images, it.str("path")),
+        },
+        "imageGeneration" => ChatItem::Tool {
+            id,
+            name: "Generate image".into(),
+            summary: truncate(it.str("revisedPrompt"), 120),
+            detail: it.str("revisedPrompt").into(),
+            output: None,
+            status: if truthy(it.val("failure")) {
+                ToolStatus::Error
+            } else if it.str("savedPath").is_empty() {
+                ToolStatus::Running
+            } else {
+                ToolStatus::Done
+            },
+            images: picture(images, it.str("savedPath")),
         },
         "contextCompaction" => ChatItem::Notice {
             id,
@@ -1084,6 +1127,7 @@ mod tests {
             detail: detail.into(),
             output: output.map(String::from),
             status,
+            images: vec![],
         }
     }
 

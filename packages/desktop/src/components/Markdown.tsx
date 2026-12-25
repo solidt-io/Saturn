@@ -1,7 +1,21 @@
+import { Show, createContext, useContext } from "solid-js";
 import type { JSX } from "solid-js";
 import { blocks, spans } from "@saturn/protocol/markdown";
 import type { Block, Span } from "@saturn/protocol/markdown";
 import { openLink } from "../browser.ts";
+import { FileImage } from "./Images.tsx";
+import type { FileSource } from "./Images.tsx";
+
+const Source = createContext<FileSource>();
+
+function Picture(p: { path: string; alt: string }) {
+  const from = useContext(Source);
+  return (
+    <Show when={from} fallback={<span class="md-noimg" title={p.path}>{p.alt || p.path}</span>}>
+      <FileImage from={from!} path={p.path} alt={p.alt} />
+    </Show>
+  );
+}
 
 function span(s: Span): JSX.Element {
   switch (s.t) {
@@ -26,6 +40,8 @@ function span(s: Span): JSX.Element {
           {s.kids.map(span)}
         </a>
       );
+    case "image":
+      return <Picture path={s.path} alt={s.alt} />;
   }
 }
 
@@ -75,6 +91,11 @@ function block(b: Block): JSX.Element {
   }
 }
 
-export function Markdown(p: { text: string }) {
-  return <div class="md">{blocks(p.text).map(block)}</div>;
+/** `from` is the message the text stands in; without it image files show as their names. */
+export function Markdown(p: { text: string; from?: FileSource }) {
+  return (
+    <Source.Provider value={p.from}>
+      <div class="md">{blocks(p.text).map(block)}</div>
+    </Source.Provider>
+  );
 }

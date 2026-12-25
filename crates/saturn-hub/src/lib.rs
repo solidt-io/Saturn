@@ -178,6 +178,7 @@ impl Archive {
                 ready: true,
                 busy: false,
                 approvals: vec![],
+                background: 0,
             },
         )?;
         Ok(())
@@ -263,6 +264,7 @@ mod tests {
             }],
             busy: false,
             approvals: vec![],
+            background: 0,
             ready: true,
         }
     }

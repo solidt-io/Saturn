@@ -1,6 +1,6 @@
-import { For, Show, createResource, createSignal, onCleanup } from "solid-js";
+import { For, Show, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { ImageUpload } from "@saturn/protocol";
-import { callOn, toast } from "../state.ts";
+import { call, callOn, toast } from "../state.ts";
 
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 export const IMAGE_TYPES = IMAGE_ACCEPT.split(",");
@@ -115,33 +115,75 @@ export function PendingStrip(p: { images: PendingImages }) {
   );
 }
 
-/** Blob URLs for images in saturnd's store; they live as long as the window, since chats show them again and again. */
+/** Blob URLs for images on a machine; they live as long as the window, since chats show them again and again. */
 const urls = new Map<string, Promise<string>>();
+/** A message being written is drawn again for every word, so an image that failed waits before it is asked for again. */
+const RETRY_MS = 5000;
 
-function imageUrl(machine: string | null, id: string): Promise<string> {
-  const key = `${machine ?? ""}:${id}`;
+function imageUrl(key: string, load: () => Promise<ImageUpload>): Promise<string> {
   let u = urls.get(key);
   if (!u) {
-    u = callOn(machine, "images.get", { id }).then((img) => {
+    u = load().then((img) => {
       const bytes = Uint8Array.from(atob(img.data), (c) => c.charCodeAt(0));
       return URL.createObjectURL(new Blob([bytes], { type: img.mediaType }));
     });
-    u.catch(() => urls.delete(key));
+    u.catch(() => setTimeout(() => urls.delete(key), RETRY_MS));
     urls.set(key, u);
   }
   return u;
+}
+
+/** The message a file is shown in. An agent may write a new picture over the old one, so each message keeps its own. */
+export interface FileSource {
+  session: string;
+  item: string;
+}
+
+export function FileImage(p: { from: FileSource; path: string; alt: string }) {
+  const [url] = createResource(() =>
+    imageUrl(`file:${p.from.session}:${p.from.item}:${p.path}`, () => call("images.file", { id: p.from.session, path: p.path })).catch(() => null),
+  );
+  return (
+    <Show
+      when={url()}
+      fallback={
+        <span class="md-noimg" title={p.path}>
+          {url.loading ? "Loading image…" : `Image not found: ${p.alt || p.path}`}
+        </span>
+      }
+    >
+      <button class="md-img" onClick={() => zoom(url()!)} aria-label={`Open image ${p.alt}`.trim()} title={p.alt || p.path}>
+        <img src={url()!} alt={p.alt} />
+      </button>
+    </Show>
+  );
 }
 
 const [zoomed, setZoomed] = createSignal<string | null>(null);
 export const zoom = (url: string): void => void setZoomed(url);
 
 function StoredImage(p: { id: string; machine: string | null }) {
+  let box!: HTMLDivElement;
+  const [near, setNear] = createSignal(false);
   const [url] = createResource(
-    () => p.id,
-    (id) => imageUrl(p.machine, id).catch(() => null),
+    () => near() && p.id,
+    (id) => imageUrl(`${p.machine ?? ""}:${id}`, () => callOn(p.machine, "images.get", { id })).catch(() => null),
   );
+  // An agent that works on a screen leaves hundreds of images in one chat.
+  onMount(() => {
+    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && (setNear(true), seen.disconnect()), { rootMargin: "400px" });
+    seen.observe(box);
+    onCleanup(() => seen.disconnect());
+  });
   return (
-    <Show when={url()} fallback={<div class="img-thumb img-missing">{url.loading ? "" : "image gone"}</div>}>
+    <Show
+      when={url()}
+      fallback={
+        <div class="img-thumb img-missing" ref={box}>
+          {url.state === "ready" ? "image gone" : ""}
+        </div>
+      }
+    >
       <button class="img-thumb" onClick={() => setZoomed(url()!)} aria-label="Open image" title="Open image">
         <img src={url()!} alt="" />
       </button>

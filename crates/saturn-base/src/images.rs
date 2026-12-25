@@ -12,6 +12,8 @@ use crate::protocol::ImageUpload;
 
 /// Claude's API refuses larger images, and Codex and ACP agents pass them on to similar APIs.
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Only shown, never sent to a model, so it may be larger; it still has to fit in one message to the client.
+const MAX_SHOWN_BYTES: u64 = 10 * 1024 * 1024;
 static ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[0-9a-f]{32}\.(png|jpg|gif|webp)$").unwrap());
 static DATA_URL: LazyLock<Regex> =
@@ -152,6 +154,22 @@ impl ImageStore {
     }
 }
 
+/// A picture an agent points at in its text, for the client to show.
+pub fn read_picture(path: &Path) -> anyhow::Result<ImageUpload> {
+    let media_type = path
+        .extension()
+        .and_then(|e| type_for(&e.to_string_lossy().to_lowercase()))
+        .ok_or_else(|| anyhow::anyhow!("{} is not a picture", path.display()))?;
+    let meta = std::fs::metadata(path)?;
+    if !meta.is_file() || meta.len() > MAX_SHOWN_BYTES {
+        anyhow::bail!("{} is not a picture that can be shown", path.display());
+    }
+    Ok(ImageUpload {
+        media_type: media_type.into(),
+        data: encode_b64(&std::fs::read(path)?),
+    })
+}
+
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -188,6 +206,20 @@ mod tests {
             s.put("image/png", &big).unwrap_err().to_string(),
             "the image is 5.0 MB; the limit is 5 MB"
         );
+    }
+
+    #[test]
+    fn reads_only_pictures_for_showing() {
+        let d = tempfile::tempdir().unwrap();
+        let shot = d.path().join("shot.PNG");
+        std::fs::write(&shot, b"png").unwrap();
+        assert_eq!(read_picture(&shot).unwrap().media_type, "image/png");
+        let key = d.path().join("id_rsa");
+        std::fs::write(&key, b"secret").unwrap();
+        assert!(read_picture(&key).is_err());
+        assert!(read_picture(&d.path().join("gone.png")).is_err());
+        std::fs::create_dir(d.path().join("dir.png")).unwrap();
+        assert!(read_picture(&d.path().join("dir.png")).is_err());
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod detect;
 pub mod driver;
 pub mod hub;
 pub mod log;
+pub mod models;
 pub mod pi;
 
 pub use driver::{AgentOpts, Driver, DriverHooks, DriverOpts, McpServer, Prompt};

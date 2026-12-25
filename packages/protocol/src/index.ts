@@ -71,7 +71,7 @@ export type ChatItem =
   | { kind: "user"; id: string; text: string; images?: string[] }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "reasoning"; id: string; text: string }
-  | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error" }
+  | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error"; images?: string[] }
   | { kind: "notice"; id: string; text: string; tone: "info" | "error" };
 
 export interface ChatApproval {
@@ -106,6 +106,8 @@ export interface ChatState {
   sessionId: string;
   items: ChatItem[];
   busy: boolean;
+  /** Commands and agents still running after the turn that started them; an older saturnd leaves it out. */
+  background?: number;
   approvals: ChatApproval[];
   /** False while the history is still being loaded from the agent. */
   ready: boolean;
@@ -1015,6 +1017,8 @@ export interface Methods {
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
+  /** An image file on the session's machine, as an agent links to it; a relative path starts in the session's folder. */
+  "images.file": { params: { id: string; path: string }; result: ImageUpload };
   "chat.approve": { params: { id: string; approval: string; decision: ApprovalDecision }; result: null };
   /** Answers an approval's questions; the answers to `secret` question ids are masked in the chat from then on. */
   "chat.answer": { params: { id: string; approval: string; answers: ChatAnswers; secret?: string[] }; result: null };
@@ -1190,7 +1194,7 @@ export interface Events {
   "chat.item": { sessionId: string; item: ChatItem };
   /** Appends streamed text to an item: the text of a message or reasoning, or the output of a tool. */
   "chat.delta": { sessionId: string; itemId: string; text: string };
-  "chat.status": { sessionId: string; busy: boolean; approvals: ChatApproval[] };
+  "chat.status": { sessionId: string; busy: boolean; background?: number; approvals: ChatApproval[] };
   "test.changed": TestRun;
   "usage.changed": Usage;
   "update.changed": UpdateStatus;

@@ -281,6 +281,7 @@ impl ChatHub {
             ready: true,
             busy: false,
             approvals: vec![],
+            background: 0,
         })
     }
 
@@ -323,10 +324,11 @@ impl ChatHub {
         logs.iter()
             .filter_map(|l| {
                 let l = l.lock().unwrap_or_else(|e| e.into_inner());
-                (l.busy || !l.approvals.is_empty()).then(|| ChatStatus {
+                (l.busy || !l.approvals.is_empty() || l.background() > 0).then(|| ChatStatus {
                     session_id: l.session_id().to_string(),
                     busy: l.busy,
                     approvals: l.approvals.clone(),
+                    background: l.background(),
                 })
             })
             .collect()
@@ -403,6 +405,12 @@ impl ChatHub {
             .unwrap_or(false)
     }
 
+    fn background(&self, sid: &str) -> usize {
+        let log = self.lock().logs.get(sid).cloned();
+        log.and_then(|l| l.lock().ok().map(|l| l.background()))
+            .unwrap_or(0)
+    }
+
     /// Stops at once; the future resolves once the agent's process is gone, or after a few seconds if it does not go.
     pub fn stop(&self, sid: &str) -> impl Future<Output = ()> + Send + 'static {
         let (d, log) = {
@@ -419,6 +427,7 @@ impl ChatHub {
             && let Ok(mut l) = l.lock()
         {
             l.set_busy(false);
+            l.set_background(0);
         }
         let done = d.map(|d| d.done());
         async move {
@@ -487,7 +496,8 @@ impl ChatHub {
                 .collect()
         };
         for sid in idle {
-            if self.busy(&sid) {
+            // Stopping the agent would also stop what it left running in the background.
+            if self.busy(&sid) || self.background(&sid) > 0 {
                 continue;
             }
             let d = self.lock().drivers.remove(&sid);

@@ -134,6 +134,19 @@ fn result_text(v: &Value) -> String {
     }
 }
 
+fn result_images(v: &Value, images: Option<&ImageStore>) -> Vec<String> {
+    let Some(store) = images else {
+        return Vec::new();
+    };
+    obj(v)
+        .arr("content")
+        .iter()
+        .map(obj)
+        .filter(|c| c.str("type") == "image")
+        .filter_map(|c| store.inline(c.str("mimeType"), c.str("data")))
+        .collect()
+}
+
 fn tool_item(id: &str, name: &str, args: &Json, cwd: &str) -> ChatItem {
     ChatItem::Tool {
         id: id.into(),
@@ -142,10 +155,18 @@ fn tool_item(id: &str, name: &str, args: &Json, cwd: &str) -> ChatItem {
         detail: tool_detail(name, args),
         output: None,
         status: ToolStatus::Running,
+        images: vec![],
     }
 }
 
-fn finish_tool(items: &mut dyn Items, id: &str, out: String, failed: bool) {
+fn finish_tool(
+    items: &mut dyn Items,
+    id: &str,
+    result: &Value,
+    failed: bool,
+    store: Option<&ImageStore>,
+) {
+    let out = result_text(result);
     if let Some(ChatItem::Tool {
         name,
         summary,
@@ -164,6 +185,7 @@ fn finish_tool(items: &mut dyn Items, id: &str, out: String, failed: bool) {
             } else {
                 ToolStatus::Done
             },
+            images: result_images(result, store),
         });
     }
 }
@@ -254,8 +276,9 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
             "toolResult" => finish_tool(
                 &mut out,
                 m.str("toolCallId"),
-                result_text(&Value::Object(m.clone())),
+                &Value::Object(m.clone()),
                 truthy(m.val("isError")),
+                images,
             ),
             "bashExecution" => {
                 let code = m.val("exitCode").as_i64();
@@ -270,6 +293,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                     } else {
                         ToolStatus::Error
                     },
+                    images: vec![],
                 });
             }
             "compactionSummary" => out.upsert(ChatItem::Notice {
@@ -290,6 +314,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                 detail,
                 output,
                 status: ToolStatus::Running,
+                images,
             } => ChatItem::Tool {
                 id,
                 name,
@@ -297,6 +322,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                 detail,
                 output,
                 status: ToolStatus::Error,
+                images,
             },
             other => other,
         })
@@ -716,6 +742,7 @@ impl Shared {
                         detail,
                         output: (!out.is_empty()).then_some(out),
                         status: ToolStatus::Running,
+                        images: vec![],
                     });
                 }
             }
@@ -727,8 +754,9 @@ impl Shared {
                 finish_tool(
                     &mut *log,
                     id,
-                    result_text(m.val("result")),
+                    m.val("result"),
                     truthy(m.val("isError")),
+                    Some(&self.images),
                 );
             }
             "auto_retry_end" if m.val("success") == &Value::Bool(false) => {

@@ -35,7 +35,7 @@ import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
 import { ProjectSettled, SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
-import { groupProjects } from "../groups.ts";
+import { groupProjects, type Group } from "../groups.ts";
 import { NEEDS_YOU, type Phase, phaseDot, phaseLabel, urgent } from "../phase.ts";
 import { prefs } from "../prefs.ts";
 import { set } from "./ThreadPane.tsx";
@@ -225,7 +225,7 @@ function Footer() {
 
 const SECTIONS: { key: string; label: string; phases: Phase[] }[] = [
   { key: "status:you", label: "Needs you", phases: NEEDS_YOU },
-  { key: "status:working", label: "Working", phases: ["working"] },
+  { key: "status:working", label: "Working", phases: ["working", "background"] },
   { key: "status:idle", label: "Idle", phases: ["idle", "failed", "ended"] },
 ];
 
@@ -377,7 +377,7 @@ export function Sidebar() {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
     } catch {}
   };
-  const groups = createMemo(() => groupProjects(st.projects, machineOf));
+  const groups = createMemo<Group[]>((before) => groupProjects(st.projects, machineOf, before), []);
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
@@ -483,6 +483,7 @@ export function Sidebar() {
             const phases = () => threads().flatMap(withTabs).map(phase);
             const top = () => urgent(phases());
             const waiting = () => phases().filter((x) => NEEDS_YOU.includes(x)).length;
+            const working = () => phases().filter((x) => x === "working").length;
             const menu = (): MenuItem[] =>
               g.projects.length === 1
                 ? [
@@ -525,13 +526,17 @@ export function Sidebar() {
                   >
                     {g.name}
                   </button>
-                  <Show when={collapsed()[g.key] && top()}>
-                    <span
-                      class={`dot ${phaseDot(top()!)}`}
-                      role="img"
-                      aria-label={waiting() ? `${waiting()} waiting on you` : "Working"}
-                      title={waiting() ? `${waiting()} waiting on you` : "Working"}
-                    />
+                  <Show when={waiting()}>
+                    <span class="project-now" role="img" aria-label={`${waiting()} waiting on you`} title={`${waiting()} waiting on you`}>
+                      <span class={`dot ${phaseDot(top()!)}`} />
+                      {waiting()}
+                    </span>
+                  </Show>
+                  <Show when={working()}>
+                    <span class="project-now is-working" role="img" aria-label={`${working()} working`} title={`${working()} working`}>
+                      <span class="spin" />
+                      {working()}
+                    </span>
                   </Show>
                   <Show
                     when={machines().length > 1}
