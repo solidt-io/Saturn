@@ -8,6 +8,7 @@ import { useStore } from "./store.ts";
 import { Button } from "./ui.tsx";
 
 const actions = [
+  ["Talk", "M12 3a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3 M5 11a7 7 0 0 0 14 0 M12 18v3"],
   ["Tasks", "M4 4h16v16H4z M8 12l3 3 6-7"],
   ["Bots", "M5 7h14a2 2 0 0 1 2 2v10H3V9a2 2 0 0 1 2-2 M12 7V3 M8 12v2 M16 12v2"],
   ["Settled", "M4 14v6h16v-6 M12 3v12 M7 10l5 5 5-5"],
@@ -43,6 +44,7 @@ export function HomeActions() {
             opacity: pressed ? 0.55 : 1,
           })}
           onPress={() => {
+            if (label === "Talk") return router.push("/voice");
             const choices = targets(label);
             if (choices.length === 1) open(label, choices[0].pairing.name);
             else setPicker(label);

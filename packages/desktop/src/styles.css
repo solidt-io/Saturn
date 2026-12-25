@@ -4731,6 +4731,7 @@ button.img-thumb:focus-visible {
 .bot-copy { white-space: pre-wrap; max-height: 120px; overflow: auto; }
 .bot-form label { display: grid; gap: 6px; }
 .bot-form :is(input, textarea, select), .bot-card textarea { padding: 9px 12px; }
+.bot-form .bot-check { display: flex; align-items: center; gap: 8px; }
 
 .chat-handoff { color: var(--text); overflow-wrap: anywhere; }
 .chat-handoff::backdrop { background: var(--dim); }

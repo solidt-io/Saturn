@@ -30,6 +30,7 @@ export default function Layout() {
           <Stack.Screen name="new" options={{ title: "New thread", presentation: "modal" }} />
           <Stack.Screen name="pair" options={{ title: "Pair a machine", presentation: "modal" }} />
           <Stack.Screen name="machines" options={{ title: "Machines" }} />
+          <Stack.Screen name="voice" options={{ title: "Talk" }} />
           <Stack.Screen name="notifications" options={{ title: "Notifications" }} />
         </Stack>
       </ThemeProvider>

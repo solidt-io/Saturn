@@ -2,6 +2,7 @@ import { sendToMachine } from "./SendToMachine.tsx";
 import { ChatHandoff } from "./ChatHandoff.tsx";
 import { handoffCommand, excerpts, type Excerpt } from "../sideChat.ts";
 import { ownerOf } from "../workspaceStore.ts";
+import { PAGE, windowStart } from "../chatWindow.ts";
 import { focusPane } from "../editors.ts";
 import { BrowserReview } from "./BrowserReview.tsx";
 import { review, currentTarget } from "../browser.ts";
@@ -539,7 +540,15 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
       },
     ),
   );
-  onMount(() => list.addEventListener("scroll", () => (stick = list.scrollHeight - list.scrollTop - list.clientHeight < 40)));
+  onMount(() =>
+    list.addEventListener("scroll", () => {
+      const below = list.scrollHeight - list.scrollTop;
+      stick = below - list.clientHeight < 40;
+      if (!list.clientHeight || list.scrollTop > 1200 || !view().start) return;
+      setPages(pages() + 1);
+      list.scrollTop = list.scrollHeight - below;
+    }),
+  );
 
   const resize = () => {
     ta.style.height = "auto";
@@ -642,6 +651,17 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
   const tasks = createMemo(() => delegations(chat()?.items ?? [], kids()));
   const agents = () => kids().filter((id) => !st.sessions[id]?.archived);
 
+  const items = createMemo(() => (chat()?.items ?? []).filter(shown));
+  const [pages, setPages] = createSignal(0);
+  const view = createMemo(
+    (v: { start: number; pages: number }) => {
+      const n = items().length;
+      const start = pages() === v.pages ? windowStart(n, v.start, stick) : Math.max(0, Math.min(v.start, n) - PAGE);
+      return { start, pages: pages() };
+    },
+    { start: 0, pages: 0 },
+  );
+
   const lastId = () => {
     const items = chat()?.items ?? [];
     return items.length ? items[items.length - 1].id : null;
@@ -698,7 +718,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                 No messages yet. {session()?.agent} answers here; {pretty(keyOf("session.view")) || "the view toggle"} opens its own CLI on the same session.
               </div>
             </Show>
-            <For each={chat()!.items.filter(shown)}>
+            <For each={items().slice(view().start)}>
               {(it) => (
                 <Switch>
                   <Match when={it.kind === "user"}>

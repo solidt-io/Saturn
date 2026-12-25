@@ -858,6 +858,8 @@ export interface BotProfile {
   memory: string;
   task: string;
   intervalHours: number;
+  /** Its threads see and steer sessions on every machine this one connects to as a Hub. */
+  orchestrator?: boolean;
 }
 
 export interface Bot extends BotProfile {
@@ -872,6 +874,8 @@ export const botSchedules = [
   { hours: 0, label: "Manual" }, { hours: 1, label: "Hourly" }, { hours: 6, label: "Every 6 hours" },
   { hours: 24, label: "Daily" }, { hours: 168, label: "Weekly" },
 ];
+
+export const orchestratorName = "J.A.R.V.I.S";
 
 export function newBot(projectId: string, agent: string): BotProfile {
   return { name: "", projectId, agent, model: "", instructions: "", memory: "", task: "", intervalHours: 0 };

@@ -1,0 +1,8 @@
+[package]
+name = "layout-right"
+version = "0.1.0"
+description = "The sidebar on the right, and a bar on top"
+edition = "2024"
+publish = false
+
+[workspace]
