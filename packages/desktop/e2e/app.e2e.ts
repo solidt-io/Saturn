@@ -830,6 +830,16 @@ describe("Saturn desktop", () => {
     await page.keyboard.press("Control+Shift+Space");
     await mode.waitFor({ state: "detached" });
     await page.locator(".workspace-pane.current .chat").waitFor();
+    // WebKitGTK names no key for Shift+Tab, and "/" is Shift+7 on a Danish keyboard.
+    const press = (key: string, code: string) =>
+      page.evaluate((k) => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { ...k, ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true })), { key, code });
+    await press("Unidentified", "Tab");
+    await page.locator(".workspace-pane.current .xterm").waitFor();
+    await press("Unidentified", "Tab");
+    await page.locator(".workspace-pane.current .chat").waitFor();
+    await press("/", "Digit7");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+    await page.keyboard.press("Escape");
     await pane.getByLabel("Pane layout").selectOption("rows");
     const divider = page.getByRole("separator", { name: "Resize panes" });
     await divider.press("ArrowDown");

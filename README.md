@@ -735,7 +735,7 @@ Each registration returns a function that undoes it. Everything a plugin registe
 | Ctrl+Shift+B | Tasks |
 | Ctrl+Shift+G | Code review and assigned issues |
 | Ctrl+Shift+D | Docker Compose for the current checkout |
-| Ctrl+Shift+U | Usage |
+| Ctrl+Alt+U | Usage |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste in the terminal |
 | Ctrl+Enter | Start, in the composer |
 | Esc | Close a dialog or return to the current session |

@@ -92,7 +92,7 @@ export const ACTIONS: Action[] = [
   { id: "view.sessions", group: "Views", label: "Search threads and archives", keys: "Ctrl+Shift+S", run: view("sessions") },
   { id: "view.forge", group: "Views", label: "Code review and assigned issues", keys: "Ctrl+Shift+G", run: view("forge") },
   { id: "view.services", group: "Views", label: "Docker Compose for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
-  { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Shift+U", run: view("usage") },
+  { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Alt+U", run: view("usage") },
   { id: "view.wiki", group: "Views", label: "Wiki", keys: "", run: view("wiki") },
   {
     id: "settle",
