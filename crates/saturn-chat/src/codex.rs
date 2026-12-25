@@ -724,7 +724,11 @@ impl Shared {
             } else {
                 Vec::new()
             };
-            log.reset(items);
+            if o.ref_.is_some() || !log.ready {
+                log.reset_history(items);
+            } else {
+                log.reset(items);
+            }
         }
         let queued = self
             .state

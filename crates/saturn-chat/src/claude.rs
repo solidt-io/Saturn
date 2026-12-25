@@ -562,7 +562,11 @@ impl ClaudeDriver {
                 None if log.ready => log.items().to_vec(),
                 None => Vec::new(),
             };
-            log.reset(items);
+            if transcript.is_some() || !log.ready {
+                log.reset_history(items);
+            } else {
+                log.reset(items);
+            }
         }
         let mut args: Vec<String> = [
             "-p",

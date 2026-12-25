@@ -132,6 +132,12 @@ struct Harness {
 
 impl Harness {
     fn new() -> Self {
+        Self::with_history(|_| None)
+    }
+
+    fn with_history(
+        history: impl Fn(&str) -> Option<saturn_chat::log::Handoff> + Send + Sync + 'static,
+    ) -> Self {
         let e = env();
         let opts: OptsMap = Arc::default();
         let refs: Arc<Mutex<HashMap<String, String>>> = Arc::default();
@@ -155,6 +161,7 @@ impl Harness {
         });
         let o = opts.clone();
         let host = HubHost {
+            handoff: Arc::new(history),
             emit,
             opts: Arc::new(move |s: &Session| {
                 o.lock().unwrap().get(&s.id).cloned().unwrap_or_default()
@@ -576,6 +583,37 @@ fn codex_opts(bin: &Path) -> AgentOpts {
         mcp: Some(mcp),
         ..Default::default()
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_keeps_context_out_of_live_and_replayed_user_messages() {
+    let history = saturn_chat::log::Handoff::new(
+        vec![ChatItem::Assistant {
+            id: "original".into(),
+            text: "earlier answer".into(),
+        }],
+        None,
+        "claude",
+        "codex",
+        false,
+    );
+    let saved = serde_json::to_string(&history).unwrap();
+    let h = Harness::with_history(move |_| Some(serde_json::from_str(&saved).unwrap()));
+    let s = h.add(
+        "switch",
+        ChatDriver::Codex,
+        Some("gpt"),
+        codex_opts(&env().codex),
+    );
+    h.hub.prepare_send(&s).await.unwrap();
+    h.hub.send(&s, "next").unwrap();
+    let live = texts(&h.idle(&s, 3).await);
+    assert_eq!(&live[..2], &["earlier answer", "next"]);
+    assert!(live[2].contains("earlier answer"));
+    h.hub.stop(&s.id).await;
+    h.hub.forget(&s.id);
+    assert_eq!(texts(&h.idle(&s, 3).await), live);
+    h.hub.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

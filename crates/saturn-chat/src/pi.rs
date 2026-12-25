@@ -576,7 +576,11 @@ impl Shared {
                     items.push(it);
                 }
             }
-            log.reset(items);
+            if ref_.is_some() {
+                log.reset_history(items);
+            } else {
+                log.reset(items);
+            }
             if !queue.is_empty() {
                 log.set_busy(true);
             }
