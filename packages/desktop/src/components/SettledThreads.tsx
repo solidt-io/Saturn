@@ -46,7 +46,7 @@ function SettledRow(p: { s: Session }) {
   );
 }
 
-/** The settled threads of every connected machine, folded out below the projects and fetched as you scroll. */
+/** The settled threads of every connected machine, folded out at the bottom of the sidebar and fetched as you scroll. */
 export function SettledThreads() {
   const [open, setOpen] = createSignal(localStorage.getItem(OPEN_KEY) === "true");
   const [limit, setLimit] = createSignal(PAGE);
@@ -54,9 +54,7 @@ export function SettledThreads() {
   const [more, setMore] = createSignal(false);
   const [loading, setLoading] = createSignal(false);
   const online = () => [null, ...Object.values(st.machines).flatMap((m) => (m.conn === "open" ? [m.name] : []))];
-  let group: HTMLDivElement | undefined;
   let seq = 0;
-  let reveal = false;
 
   const load = async () => {
     const n = ++seq;
@@ -83,8 +81,6 @@ export function SettledThreads() {
     setList(next);
     setMore(lists.some((l) => l.length >= max));
     setLoading(false);
-    if (reveal) group?.scrollIntoView({ block: "start" });
-    reveal = false;
   };
 
   createEffect(
@@ -96,7 +92,6 @@ export function SettledThreads() {
 
   const toggle = () => {
     const next = !open();
-    reveal = next;
     if (next) setLimit(PAGE);
     setOpen(next);
     localStorage.setItem(OPEN_KEY, String(next));
@@ -110,14 +105,14 @@ export function SettledThreads() {
   };
 
   return (
-    <>
+    <div class="settled-dock">
       <button class="settled-head" aria-expanded={open()} onClick={toggle}>
         <Icon name={open() ? "chev-d" : "chev-r"} size={12} />
         <Icon name="settle" size={14} />
         Settled
       </button>
       <Show when={open()}>
-        <div class="settled" role="group" aria-label="Settled threads" ref={group}>
+        <div class="settled" role="group" aria-label="Settled threads">
           <For each={list()} fallback={<div class="hint">{loading() ? "Loading…" : "Settle a thread to keep its summary here."}</div>}>
             {(s) => <SettledRow s={s} />}
           </For>
@@ -126,6 +121,6 @@ export function SettledThreads() {
           </Show>
         </div>
       </Show>
-    </>
+    </div>
   );
 }

@@ -1,4 +1,5 @@
 import { focusPane,visibleLayout,openTerminalHere,toggleEditor,splitShell,navigate,zoom,arrange,closePane } from "./editors.ts";
+import { copyKeyInUse, leaveWindowMode, toggleWindowMode, windowMode, windowModeKey } from "./windowMode.ts";
 import type { CustomBinding } from "@saturn/protocol";
 import {
   activeSession,
@@ -57,6 +58,8 @@ export const VIEWS: { id: View; label: string }[] = [
   { id: "settings", label: "Settings" },
 ];
 
+const QUICK = "windows.quick";
+
 export const ACTIONS: Action[] = [
   {
     id: "palette",
@@ -89,7 +92,7 @@ export const ACTIONS: Action[] = [
   { id: "view.sessions", group: "Views", label: "Search threads and archives", keys: "Ctrl+Shift+S", run: view("sessions") },
   { id: "view.forge", group: "Views", label: "Code review and assigned issues", keys: "Ctrl+Shift+G", run: view("forge") },
   { id: "view.services", group: "Views", label: "Docker Compose for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
-  { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Shift+U", run: view("usage") },
+  { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Alt+U", run: view("usage") },
   { id: "view.wiki", group: "Views", label: "Wiki", keys: "", run: view("wiki") },
   {
     id: "settle",
@@ -109,6 +112,8 @@ export const ACTIONS: Action[] = [
       if (st.active && st.view === "terminal") void switchView(focusedId()!);
     },
   },
+  { id: "windows", group: "Session", label: "Control windows with plain keys", keys: "Ctrl+Shift+Space", run: toggleWindowMode },
+  { id: QUICK, group: "Session", label: "Control windows (outside terminals, with nothing selected)", keys: "Ctrl+C", run: toggleWindowMode },
   {id:"pane.shell",group:"Session",label:"Split terminal",keys:"Ctrl+Alt+T",run:()=>void splitShell()},
   {id:"pane.mode",group:"Session",label:"Cycle pane layout",keys:"Ctrl+Alt+L",run:()=>arrange()},
   {id:"pane.zoom",group:"Session",label:"Toggle pane zoom",keys:"Ctrl+Alt+Enter",run:zoom},
@@ -172,21 +177,31 @@ const CODES: Record<string, string> = {
   BracketRight: "]",
   Minus: "-",
   Equal: "=",
+  Tab: "Tab",
 };
 
-export function combo(e: KeyboardEvent): string {
+function mods(e: KeyboardEvent): string[] {
   const parts: string[] = [];
   if (e.ctrlKey) parts.push("Ctrl");
   if (e.altKey) parts.push("Alt");
   if (e.shiftKey) parts.push("Shift");
   if (e.metaKey) parts.push("Meta");
+  return parts;
+}
+
+export function combo(e: KeyboardEvent): string {
   let k = e.key;
   if (CODES[e.code]) k = CODES[e.code];
   else if (e.code.startsWith("Key")) k = e.code.slice(3);
   else if (e.code.startsWith("Digit")) k = e.code.slice(5);
   else if (k === " ") k = "Space";
-  parts.push(k);
-  return parts.join("+");
+  return [...mods(e), k].join("+");
+}
+
+/** A sign can sit on another key than on a US keyboard ("/" is Shift+7 on a Danish one), so the sign itself counts too. */
+function pressed(e: KeyboardEvent, keys: string): boolean {
+  if (!keys) return false;
+  return keys === combo(e) || (/^[^\p{L}\p{N}\s]$/u.test(e.key) && keys === [...mods(e), e.key].join("+"));
 }
 
 /** Needs Ctrl, Alt or Meta, or an F-key, so a binding never swallows plain typing in a terminal. Mirrors validKeys in the daemon. */
@@ -290,12 +305,19 @@ function tabIndex(c: string): number | null {
 export function isAppShortcut(e: KeyboardEvent): boolean {
   if (st.capturing) return true;
   const c = combo(e);
-  return tabIndex(c) !== null || bindings().some((b) => b.keys === c);
+  return tabIndex(c) !== null || bindings().some((b) => b.id !== QUICK && pressed(e, b.keys));
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
   if (document.querySelector("dialog.chat-handoff[open],dialog.running-terminals[open]")) return false;
   if (st.capturing) return false;
+  if (windowMode()) {
+    if ([keyOf("windows"), keyOf(QUICK)].some((k) => pressed(e, k))) {
+      leaveWindowMode();
+      return true;
+    }
+    if (windowModeKey(e)) return true;
+  }
   const c = combo(e);
   // An open menu inside a dialog, or a dialog that handles Escape itself, closes itself first.
   if (c === "Escape" && document.querySelector("[data-popover=open], [data-escape=self]")) return false;
@@ -313,8 +335,8 @@ export function handleKey(e: KeyboardEvent): boolean {
     if (id) openSession(id);
     return true;
   }
-  const b = bindings().find((x) => x.keys === c && x.id !== "terminal.copy" && x.id !== "terminal.paste");
-  if (!b) return false;
+  const b = bindings().find((x) => pressed(e, x.keys) && x.id !== "terminal.copy" && x.id !== "terminal.paste");
+  if (!b || (b.id === QUICK && (st.view !== "terminal" || copyKeyInUse()))) return false;
   b.run();
   return true;
 }

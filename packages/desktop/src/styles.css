@@ -4767,15 +4767,15 @@ button.img-thumb:focus-visible {
 .pin-heading { padding: 12px 8px 0; }
 .pinned-bots { margin-top: 2px; }
 .sidebar .side-head { border: none; padding-top: 4px; }
-/* Within reach however long the project list is, and on top of its own threads once they scroll. */
+/* Always at the bottom, and scrolls by itself so the projects stay in view above it. */
+.settled-dock { display: flex; flex-direction: column; max-height: 45%; margin: 0 -8px; padding: 2px 8px 0; border-top: 1px solid var(--sep); }
 .settled-head {
-  position: sticky; top: 0; bottom: 0; z-index: 1; flex: none;
-  display: flex; align-items: center; gap: 5px; height: 30px;
-  background: var(--side); color: var(--ter); font-size: 12px;
+  flex: none; display: flex; align-items: center; gap: 5px; height: 30px;
+  color: var(--ter); font-size: 12px;
 }
 .settled-head:hover { color: var(--text); }
 .settled-head .icon:first-child { width: 16px; }
-.settled { scroll-margin-top: 36px; }
+.settled { min-height: 0; overflow-y: auto; }
 .settled .session-title { color: var(--sec); }
 .tb-parent { min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--sec); }
 .tb-parent:hover { color: var(--acc); }
@@ -4798,6 +4798,14 @@ button.img-thumb:focus-visible {
   border-bottom: 1px solid var(--sep); cursor: zoom-in;
 }
 .pane-caption span { color: var(--sec); font-size: 12px; margin-right: auto; }
+.window-bar {
+  order: 1; flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 7px 14px;
+  background: var(--acc-soft); border-top: 1px solid var(--acc); color: var(--sec); font-size: 12px;
+}
+.window-bar strong { color: var(--acc); }
+.window-mode .workspace-pane.current::after {
+  content: ""; position: absolute; inset: 0; z-index: 4; pointer-events: none; border: 2px solid var(--acc);
+}
 .current .pane-caption { background: color-mix(in srgb, var(--acc) 7%, var(--side)); }
 .current .pane-caption :is(.icon,span) { color: var(--acc); }
 .pane-caption + :is(.term,.chat) { top: 31px; }
