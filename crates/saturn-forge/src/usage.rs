@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow};
 use regex::Regex;
 use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, USER_AGENT};
+use saturn_base::agents::codex_env;
 use saturn_base::protocol::{Gpu, MachineStats, PlanUsage, Sample, UsageWindow};
 use serde_json::{Value, json};
 
@@ -18,7 +19,8 @@ struct Probe {
     windows: Windows,
 }
 
-type ProbeFn = fn() -> Pin<Box<dyn Future<Output = Result<Option<Probe>>> + Send>>;
+type Probing = Pin<Box<dyn Future<Output = Result<Option<Probe>>> + Send>>;
+type ProbeFn = fn() -> Probing;
 
 struct Provider {
     id: &'static str,
@@ -436,7 +438,7 @@ pub fn env_value(raw: &str, key: &str) -> Option<String> {
     None
 }
 
-fn probe<F>(f: F) -> Pin<Box<dyn Future<Output = Result<Option<Probe>>> + Send>>
+fn probe<F>(f: F) -> Probing
 where
     F: Future<Output = Result<Option<Probe>>> + Send + 'static,
 {
@@ -449,7 +451,7 @@ fn bearer(token: &str) -> String {
 
 /// Ask each CLI for account metadata only. The CLI owns its authentication.
 /// Never log raw replies, which can include account identifiers.
-async fn cli_limits(cli: &'static str) -> Result<Vec<UsageWindow>> {
+async fn cli_limits(cli: &'static str, home: Option<String>) -> Result<Vec<UsageWindow>> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let temp = tempfile::tempdir()?;
@@ -475,6 +477,7 @@ async fn cli_limits(cli: &'static str) -> Result<Vec<UsageWindow>> {
         cmd.arg("app-server");
     }
     let mut child = cmd
+        .envs(home.as_deref().map(codex_env).unwrap_or_default())
         .current_dir(temp.path())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -569,7 +572,7 @@ pub fn claude_live_windows(info: &Value) -> Vec<UsageWindow> {
     out
 }
 
-async fn cli_probe(cli: &'static str) -> Result<Option<Probe>> {
+async fn cli_probe(cli: &'static str, home: Option<String>) -> Result<Option<Probe>> {
     if !saturn_base::agents::on_path(cli, None) {
         return Ok(None);
     }
@@ -580,7 +583,7 @@ async fn cli_probe(cli: &'static str) -> Result<Option<Probe>> {
             "Codex app-server"
         }
         .into(),
-        windows: Box::pin(cli_limits(cli)),
+        windows: Box::pin(cli_limits(cli, home)),
     }))
 }
 
@@ -811,12 +814,12 @@ const PROVIDERS: [Provider; 7] = [
     Provider {
         id: "claude",
         label: "Claude",
-        probe: || probe(cli_probe("claude")),
+        probe: || probe(cli_probe("claude", None)),
     },
     Provider {
         id: "codex",
         label: "Codex",
-        probe: || probe(cli_probe("codex")),
+        probe: || probe(cli_probe("codex", None)),
     },
     Provider {
         id: "antigravity",
@@ -845,16 +848,16 @@ const PROVIDERS: [Provider; 7] = [
     },
 ];
 
-async fn plan(p: &Provider) -> Option<PlanUsage> {
+async fn plan(id: &str, label: &str, probe: Probing) -> Option<PlanUsage> {
     let base = |source: String, windows: Vec<UsageWindow>, error: Option<String>| PlanUsage {
-        provider: p.id.into(),
-        label: p.label.into(),
+        provider: id.into(),
+        label: label.into(),
         source,
         windows,
         error,
         fetched_at: now(),
     };
-    let probe = match (p.probe)().await {
+    let probe = match probe.await {
         Ok(Some(probe)) => probe,
         Ok(None) => return None,
         Err(e) => {
@@ -878,8 +881,22 @@ async fn plan(p: &Provider) -> Option<PlanUsage> {
     )
 }
 
-pub async fn plans() -> Vec<PlanUsage> {
-    futures_util::future::join_all(PROVIDERS.iter().map(plan))
+/// Every signed-in provider, plus the Codex agents with a home of their own, given as name and home.
+pub async fn plans(codex_homes: &[(String, String)]) -> Vec<PlanUsage> {
+    let mut all = Vec::new();
+    for p in &PROVIDERS {
+        let own = codex_homes.iter().any(|(name, _)| name == p.id);
+        if !own {
+            all.push(plan(p.id, p.label, (p.probe)()));
+        }
+        if p.id == "codex" {
+            all.extend(codex_homes.iter().map(|(name, home)| {
+                let label = if name == p.id { p.label } else { name };
+                plan(name, label, probe(cli_probe("codex", Some(home.clone()))))
+            }));
+        }
+    }
+    futures_util::future::join_all(all)
         .await
         .into_iter()
         .flatten()
@@ -1225,7 +1242,7 @@ mod sensor_tests {
 #[ignore = "queries the locally signed-in CLIs without sending a prompt"]
 async fn installed_cli_limits() {
     for id in ["codex", "claude"] {
-        let windows = tokio::time::timeout(Duration::from_secs(10), cli_limits(id))
+        let windows = tokio::time::timeout(Duration::from_secs(10), cli_limits(id, None))
             .await
             .unwrap()
             .unwrap();

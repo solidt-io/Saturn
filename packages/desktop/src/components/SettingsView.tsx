@@ -363,6 +363,9 @@ function Providers() {
                 <Show when={a.installed === false}>
                   <span class="muted">Not installed</span>
                 </Show>
+                <Show when={a.home}>
+                  <span class="chip mono" title="The CODEX_HOME this agent signs in from">{a.home}</span>
+                </Show>
                 <Show when={a.chat}>
                   <span class="chip">chat · {a.chat}</span>
                 </Show>
@@ -378,7 +381,7 @@ function Providers() {
       </div>
       <p class="hint">
         Add one under <span class="mono">[agents.&lt;name&gt;]</span> in config.toml with the command that starts it; <span class="mono">{"{model}"}</span> and{" "}
-        <span class="mono">{"{prompt}"}</span> are filled in.
+        <span class="mono">{"{prompt}"}</span> are filled in. For another Codex account, set only <span class="mono">home</span> to its CODEX_HOME.
       </p>
       <Plans />
       <h2 class="label">Forge accounts</h2>

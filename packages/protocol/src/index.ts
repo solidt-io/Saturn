@@ -234,6 +234,8 @@ export interface AgentDef {
   acp?: string;
   /** For chat = "acp": the command that opens one of its conversations in its CLI, with {ref} and {model}. */
   resume?: string;
+  /** For Codex: the CODEX_HOME it runs with, which gives it its own login. */
+  home?: string;
 }
 
 export interface RepoConfig {

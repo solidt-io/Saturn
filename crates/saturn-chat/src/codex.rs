@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
+use saturn_base::agents::shared_codex_home;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, Tone,
@@ -360,11 +361,19 @@ impl Wire {
 
 /// The socket of Codex's shared app-server, which its CLI also uses. None when this Codex has none.
 async fn daemon_socket(o: &DriverOpts) -> Option<String> {
+    let home = o.env.get("CODEX_HOME");
+    // The daemon found through a home that shares state answers with the other home's login.
+    if home.is_some_and(|h| shared_codex_home(h).is_some()) {
+        return None;
+    }
     let mut cmd = tokio::process::Command::new(&o.bin);
     cmd.args(["app-server", "daemon", "start"])
         .current_dir(&o.cwd)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    if let Some(home) = home {
+        cmd.env("CODEX_HOME", home);
+    }
     let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
         .ok()?

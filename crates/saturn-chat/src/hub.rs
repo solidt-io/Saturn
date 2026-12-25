@@ -246,6 +246,14 @@ impl ChatHub {
         (state.ready && !state.busy).then_some(state)
     }
 
+    fn codex_rollout(&self, s: &Session, id: &str) -> Option<PathBuf> {
+        let home = (self.inner.host.opts)(s)
+            .env
+            .get("CODEX_HOME")
+            .map_or_else(codex_home, PathBuf::from);
+        codex_rollout(id, &home)
+    }
+
     /// Read only a known Saturn chat. Never start, resume or attach a provider.
     pub fn snapshot(&self, s: &Session, include_saved: bool) -> Option<ChatState> {
         if !include_saved || self.lock().logs.contains_key(&s.id) {
@@ -263,7 +271,7 @@ impl ChatHub {
             Some(ChatDriver::Claude) => {
                 claude_history(&claude_transcript(r, &projects_dir())?, &s.cwd, None)
             }
-            Some(ChatDriver::Codex) => codex_history(&codex_rollout(r, &codex_home())?),
+            Some(ChatDriver::Codex) => codex_history(&self.codex_rollout(s, r)?),
             Some(ChatDriver::Pi) => {
                 pi_history(&pi_session_file(r, &pi_sessions_dir())?, &s.cwd, None)
             }
@@ -454,7 +462,7 @@ impl ChatHub {
         let own = s.ref_.as_deref().and_then(|r| match s.driver {
             Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
                 .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
-            Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).map(|f| codex_history(&f)),
+            Some(ChatDriver::Codex) => self.codex_rollout(s, r).map(|f| codex_history(&f)),
             Some(ChatDriver::Pi) => pi_session_file(r, &pi_sessions_dir())
                 .map(|f| pi_history(&f, &s.cwd, Some(&self.inner.host.images))),
             _ => None,

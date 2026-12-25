@@ -526,6 +526,9 @@ pub struct AgentDef {
     /// For chat = "acp": the command that opens one of its conversations in its CLI, with {ref} and {model}.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// For Codex: the CODEX_HOME it runs with, which is what gives a second agent its own login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]

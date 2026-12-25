@@ -23,6 +23,8 @@ pub struct Found {
     pub driver: ChatDriver,
     pub ref_: String,
     pub access: Access,
+    /// The Codex home the CLI runs with, which tells its login.
+    pub home: Option<PathBuf>,
 }
 
 const TICK_MS: f64 = 10.0;
@@ -138,6 +140,15 @@ fn argv(pid: i32) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn env_of(pid: i32, name: &str) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    String::from_utf8_lossy(&raw)
+        .split('\0')
+        .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+        .filter(|v| !v.is_empty())
+        .map(String::from)
 }
 
 fn boot_ms() -> f64 {
@@ -311,7 +322,6 @@ pub fn codex_thread_of(cwd: &str, since: f64, home: &Path) -> Option<String> {
 pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
     let mut boot: Option<f64> = None;
     let claude = claude_home();
-    let codex = codex_home();
     for p in descendants(all, root) {
         let args = argv(p.pid);
         let access = access_of(&args);
@@ -320,6 +330,7 @@ pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
                 driver: ChatDriver::Claude,
                 ref_: r,
                 access,
+                home: None,
             });
         }
         if !is_codex(&p, &args) {
@@ -328,16 +339,18 @@ pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
         let Ok(cwd) = std::fs::read_link(format!("/proc/{}/cwd", p.pid)) else {
             continue;
         };
+        let home = env_of(p.pid, "CODEX_HOME").map_or_else(codex_home, PathBuf::from);
         let b = *boot.get_or_insert_with(boot_ms);
         if let Some(r) = codex_thread_of(
             &cwd.to_string_lossy(),
             b + p.ticks as f64 * TICK_MS - 2000.0,
-            &codex,
+            &home,
         ) {
             return Some(Found {
                 driver: ChatDriver::Codex,
                 ref_: r,
                 access,
+                home: Some(home),
             });
         }
     }

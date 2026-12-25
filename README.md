@@ -319,6 +319,19 @@ resume = "myagent --resume {ref}"       # optional; enables the Terminal toggle
 
 Saturn also notices Claude Code or Codex running in any terminal, including one you typed into a plain shell, and which conversation it is on. Claude Code registers each running CLI in `~/.claude/sessions/<pid>.json`; Codex keeps no such registry, so Saturn takes the thread whose rollout in `~/.codex/sessions` was last written to from the CLI's folder since it started. The chat toggle appears once the agent has a conversation, and settling such a session uses the agent's own history instead of the screen.
 
+### More than one Codex account
+
+`home` gives an agent its own `CODEX_HOME`, and with it its own login. That is all a second account needs; the command and models are those of `codex` unless you set them:
+
+```toml
+[agents.codex-personal]
+home = "~/.codex_personal"
+```
+
+Sign in once with `CODEX_HOME=~/.codex_personal codex login`. The account is then an agent like any other, in the picker, for **Switch agent** and `delegate`, and with its own limits on the Usage page.
+
+A T3 Code shadow home works as it is. Its `sessions` folder links to the main home, so both accounts share threads and settings and only `auth.json` differs. The shared app-server daemon runs on the main account's login, so for such a home Saturn starts a private app-server, passes `--no-daemon` to the CLI and sets `CODEX_SQLITE_HOME` to the main home.
+
 ### Delegating to other agents
 
 A chat can hand work to other agents without you opening more windows. Every chat gets Saturn's MCP server (`saturn mcp`) with tools for delegating and for the [board](#board). The five for delegating: `delegate` starts another agent on a task and returns its id at once, `wait` returns its answer when it is done, `status` shows where tasks are, `send` writes a follow-up to one, and `stop` stops it. So you can ask Claude to "have Codex write the tests while you fix the parser", and it does. Two more help orchestration: `usage` shows how much of each supported provider's plan is spent, so an agent can check before it starts several delegates, and `switch_agent` hands this conversation over to another agent — see [Switch agent](#chat-or-terminal) above.
@@ -646,7 +659,7 @@ The Usage page and `saturn status` show plan limits for supported providers, plu
 | Provider | Source | Limits |
 | --- | --- | --- |
 | Claude Code | Local signed-in CLI via `get_usage` and live rate-limit events | Reported windows, including model-specific limits |
-| Codex | Local `codex app-server` via `account/rateLimits/read` and updates | Reported windows |
+| Codex | Local `codex app-server` via `account/rateLimits/read` and updates, asked once per [extra Codex account](#more-than-one-codex-account) | Reported windows |
 | Antigravity | `agy -p /usage`, so agy must be signed in | per model group |
 | Mistral Vibe | `MISTRAL_API_KEY`, `~/.vibe/.env` or the `ai.mistral.vibe` keyring entry | month |
 | Grok | `GROK_AUTH` or `~/.grok/auth.json` | credits |

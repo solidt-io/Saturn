@@ -97,6 +97,7 @@ fn def(
         chat,
         acp: acp.map(Into::into),
         resume: resume.map(Into::into),
+        home: None,
     }
 }
 
@@ -248,7 +249,18 @@ pub fn parse_config(raw: &Table) -> Config {
     for (name, v) in table(raw, "agents") {
         let Some(t) = v.as_table() else { continue };
         let idx = agents.iter().position(|a| &a.name == name);
-        let d = idx.map(|i| agents[i].clone());
+        let home = str_of(t, "home").map(|h| expand_home(&h));
+        // Another Codex login needs nothing but its home; the rest is as for codex.
+        let codex = home.is_some()
+            && t.get("chat")
+                .is_none_or(|c| c.as_str().is_none_or(|c| c == "codex"));
+        let d = idx
+            .or_else(|| {
+                codex
+                    .then(|| agents.iter().position(|a| a.name == "codex"))
+                    .flatten()
+            })
+            .map(|i| agents[i].clone());
         let Some(run) = str_of(t, "run").or_else(|| d.as_ref().map(|d| d.run.clone())) else {
             continue;
         };
@@ -277,6 +289,7 @@ pub fn parse_config(raw: &Table) -> Config {
             chat,
             acp: if is_acp { acp } else { None },
             resume: if is_acp { resume } else { None },
+            home: home.filter(|_| !matches!(chat, Some(ChatDriver::Claude | ChatDriver::Acp))),
         };
         match idx {
             Some(i) => agents[i] = a,
@@ -694,6 +707,27 @@ mod tests {
             (other.acp.as_deref(), other.resume.as_deref()),
             (Some("other acp"), None)
         );
+    }
+
+    #[test]
+    fn a_home_makes_another_codex_login() {
+        let c = parse(
+            "[agents.codex-work]\nhome = \"/h/work\"\n[agents.tui]\nhome = \"/h/tui\"\nchat = false\n[agents.claude]\nhome = \"/h/c\"\n",
+        );
+        let agent = |n: &str| c.agents.iter().find(|a| a.name == n).unwrap();
+        let (codex, work) = (agent("codex"), agent("codex-work"));
+        assert_eq!(work.home.as_deref(), Some("/h/work"));
+        assert_eq!(
+            (&work.run, &work.models, work.chat),
+            (&codex.run, &codex.models, codex.chat)
+        );
+        assert_eq!(codex.home, None);
+        assert_eq!(
+            (agent("tui").chat, agent("tui").home.as_deref()),
+            (None, Some("/h/tui"))
+        );
+        assert_eq!(agent("claude").home, None);
+        assert_eq!(agent("claude").run, "claude --model {model} {prompt}");
     }
 
     #[test]
