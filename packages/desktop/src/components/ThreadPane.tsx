@@ -77,7 +77,7 @@ export function ThreadPane() {
       </div>
       <h2 class="label">Conversation</h2>
       <div class="group">
-        <Row label="Tool calls" hint="Hidden keeps running and failed ones in view.">
+        <Row label="Tool calls" hint="Folded gathers the work between two messages in one line. Hidden keeps running and failed ones in view.">
           <Segmented<Fold> label="Tool calls" value={prefs().tool_calls} onChange={(v) => set({ tool_calls: v })} options={FOLD} />
         </Row>
         <Row label="Agent cards" hint="Delegated agents stay counted above the input; hidden keeps the ones waiting for you in view.">

@@ -794,7 +794,7 @@ describe("Saturn desktop", () => {
 
     await row("picture please").locator("button.session").click();
     const chat = page.locator(".chat:not(.hidden)");
-    await chat.locator(".chat-tool button.img-thumb img").waitFor();
+    await chat.locator(".chat-work button.img-thumb img").waitFor();
     const image = chat.getByRole("button", { name: "Open image the shot" }).locator("img");
     await eventually("the linked image", () => image.evaluate((img: HTMLImageElement) => img.naturalWidth === 640));
     await chat.locator(".chat-working", { hasText: "1 running in the background" }).waitFor();
@@ -818,6 +818,26 @@ describe("Saturn desktop", () => {
     await page.locator(".chat-assistant", { hasText: "echo: second message" }).waitFor();
     const shown = page.locator(".chat:not(.hidden) .chat-user button.img-thumb img");
     await eventually("the image after the reload", () => shown.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth === 2000));
+  });
+
+  it("folds the work between two messages to one line that opens", async () => {
+    const chat = page.locator(".chat:not(.hidden)");
+    const input = chat.locator(".chat-input textarea");
+    await input.fill("do the steps");
+    await input.press("Enter");
+    const work = chat.locator(".chat-work").last();
+    const head = work.locator(".chat-work-head");
+    await head.filter({ hasText: "Working…" }).filter({ hasText: "sleep 1" }).waitFor();
+    expect(await chat.locator(".chat-working").count()).toBe(0);
+    await head.click();
+    expect(await work.locator(".chat-tool").count()).toBe(3);
+    await chat.locator(".chat-assistant", { hasText: "all steps done" }).waitFor();
+    expect(await head.textContent()).toMatch(/^Worked for \ds3 steps1 failed/);
+    expect(await head.getAttribute("aria-expanded")).toBe("true");
+    await work.locator(".chat-tool-head", { hasText: "cat missing" }).click();
+    await work.locator(".chat-out", { hasText: "output of cat missing" }).waitFor();
+    await head.click();
+    expect(await work.locator(".chat-tool").count()).toBe(0);
   });
 
   it("moves an independent shell inside the chat workspace and restores the layout",async()=>{

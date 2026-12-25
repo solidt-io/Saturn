@@ -1,4 +1,5 @@
 import { MARK_CLOSE, MARK_OPEN } from "./index.ts";
+import type { WorkSummary } from "./index.ts";
 
 export function ago(ms: number, now = Date.now()): string {
   const s = Math.max(0, Math.round((now - ms) / 1000));
@@ -26,6 +27,13 @@ export function gb(bytes: number): string {
 
 export function duration(ms: number): string {
   return ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
+}
+
+/** The line a batch of finished work folds to, e.g. "Worked for 6m 39s" and "14 steps". */
+export function workLabel(w: WorkSummary): { title: string; steps: string } {
+  const s = Math.max(1, Math.round((w.ms ?? 0) / 1000));
+  const time = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
+  return { title: w.ms === null ? "Worked" : `Worked for ${time}`, steps: `${w.steps} ${w.steps === 1 ? "step" : "steps"}` };
 }
 
 export function shortPath(p: string, home: string | undefined): string {

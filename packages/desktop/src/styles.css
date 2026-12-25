@@ -2855,6 +2855,47 @@ b.tone-high,
   white-space: nowrap;
   min-width: 0;
 }
+.chat-work {
+  font-size: 12px;
+}
+.chat-work-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  min-width: 0;
+  color: var(--sec);
+}
+.chat-work-head:hover {
+  background: var(--hover);
+}
+.chat-work-head > .dot {
+  align-self: center;
+}
+.chat-work-title,
+.chat-work-steps,
+.chat-work-failed,
+.chat-work-chev {
+  flex: none;
+}
+.chat-work-steps,
+.chat-work-chev {
+  color: var(--ter);
+}
+.chat-work-failed {
+  color: var(--red);
+}
+.chat-work-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+  padding-left: 12px;
+  border-left: 2px solid var(--sep-2);
+}
 .chat-pre {
   margin: 4px 0 0;
   padding: 8px 10px;

@@ -273,6 +273,16 @@ pub enum Tone {
     Error,
 }
 
+/// When a tool call began and ended, in ms; empty when the agent's history does not say.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolTime {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+}
+
 /// images are ids in saturnd's image store; the client fetches them with images.get.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -301,6 +311,8 @@ pub enum ChatItem {
         /// Pictures in the result, such as a screenshot the agent took or an image it read.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<String>,
+        #[serde(flatten)]
+        time: ToolTime,
     },
     Notice {
         id: String,
