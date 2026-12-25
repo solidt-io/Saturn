@@ -1,5 +1,6 @@
 /** What agents write, parsed once for the desktop and the mobile app, which each draw it their own way. */
 export type Block =
+  | { t: "math"; text: string }
   | { t: "code"; lang: string; text: string }
   | { t: "h"; level: number; text: string }
   | { t: "list"; ordered: boolean; items: string[] }
@@ -9,6 +10,7 @@ export type Block =
   | { t: "p"; text: string };
 
 export type Span =
+  | { t: "math"; text: string }
   | { t: "text"; text: string }
   | { t: "code"; text: string }
   | { t: "strong"; kids: Span[] }
@@ -17,12 +19,25 @@ export type Span =
   /** An image file on the agent's machine. */
   | { t: "image"; path: string; alt: string };
 
-const cells = (line: string): string[] =>
-  line
-    .trim()
-    .replace(/^\||\|$/g, "")
-    .split("|")
-    .map((c) => c.trim());
+// Keep delimiters for clients that show source and for incomplete/invalid TeX.
+// Single dollars must hug the expression so "$5 and $10" stays ordinary text.
+const MATH = /(?<!\\)(?:\$\$.+?\$\$|\\\(.+?\\\)|\\\[.+?\\\]|(?<!\$)\$(?![\s$])(?:\\.|[^\\$\n])+(?<!\s)\$(?![\d$]))/;
+const CELL_TOKEN = new RegExp(MATH.source + String.raw`|\|`, "g");
+
+function cells(line: string): string[] {
+  const row = line.trim().replace(/^\||\|$/g, "");
+  const result: string[] = [];
+  let start = 0;
+  for (const token of row.matchAll(CELL_TOKEN)) {
+    if (token[0] !== "|") continue;
+    result.push(row.slice(start, token.index).trim());
+    start = token.index + 1;
+  }
+  result.push(row.slice(start).trim());
+  return result;
+}
+
+const DISPLAY = /^\s*(\$\$|\\\[)\s*$/;
 
 /** Covers what agents write: fences, headings, flat lists, quotes, tables. An unclosed fence while streaming still renders as code. */
 export function blocks(src: string): Block[] {
@@ -43,6 +58,17 @@ export function blocks(src: string): Block[] {
     if (!line.trim()) {
       i++;
       continue;
+    }
+    const display = DISPLAY.exec(line);
+    if (display) {
+      const close = display[1] === "$$" ? "$$" : "\\]";
+      let end = i + 1;
+      while (end < lines.length && lines[end].trim() !== close && !/^\s*(```|~~~)/.test(lines[end])) end++;
+      if (lines[end]?.trim() === close) {
+        out.push({ t: "math", text: lines.slice(i, end + 1).join("\n").trim() });
+        i = end + 1;
+        continue;
+      }
     }
     const h = /^(#{1,6})\s+(.*)$/.exec(line);
     if (h) {
@@ -82,7 +108,7 @@ export function blocks(src: string): Block[] {
       continue;
     }
     const body: string[] = [];
-    while (i < lines.length && lines[i].trim() && !/^(#{1,6}\s|\s*```|\s*~~~|>|\s*([-*+]|\d+[.)])\s)/.test(lines[i])) body.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !DISPLAY.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|>|\s*([-*+]|\d+[.)])\s)/.test(lines[i])) body.push(lines[i++]);
     if (!body.length) body.push(lines[i++]);
     out.push({ t: "p", text: body.join("\n") });
   }
@@ -100,7 +126,9 @@ function image(alt: string, src: string): Span {
   return { t: "image", path, alt };
 }
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]\n]*)\]\((?:<([^>\n]+)>|((?:[^()\n]|\([^()\n]*\))+?))(?:\s+"[^"\n]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(([^)\s]+)\)|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+const MARKUP = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]\n]*)\]\((?:<([^>\n]+)>|((?:[^()\n]|\([^()\n]*\))+?))(?:\s+"[^"\n]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(([^)\s]+)\)|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+
+const INLINE = new RegExp(MARKUP.source + "|(" + MATH.source + ")", "g");
 
 export function spans(text: string): Span[] {
   const out: Span[] = [];
@@ -113,6 +141,7 @@ export function spans(text: string): Span[] {
     else if (m[8]) out.push({ t: "link", href: m[9], kids: spans(m[8]) });
     else if (m[10] || m[11]) out.push({ t: "em", kids: spans(m[10] ?? m[11]) });
     else if (m[12]) out.push({ t: "link", href: m[12], kids: [{ t: "text", text: m[12] }] });
+    else if (m[13]) out.push({ t: "math", text: m[0] });
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ t: "text", text: text.slice(last) });

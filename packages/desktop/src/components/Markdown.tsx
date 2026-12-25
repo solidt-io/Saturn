@@ -1,3 +1,5 @@
+import katex from "katex";
+import "katex/dist/katex.min.css";
 import { Show, createContext, useContext } from "solid-js";
 import type { JSX } from "solid-js";
 import { blocks, spans } from "@saturn/protocol/markdown";
@@ -17,8 +19,27 @@ function Picture(p: { path: string; alt: string }) {
   );
 }
 
+function math(source: string): JSX.Element {
+  const displayMode = source.startsWith("$$") || source.startsWith("\\[");
+  const width = source.startsWith("$") && !displayMode ? 1 : 2;
+  const node = document.createElement("span");
+  try {
+    katex.render(source.slice(width, -width), node, {
+      displayMode,
+      trust: false,
+      maxSize: 20,
+      maxExpand: 1000,
+    });
+    return node;
+  } catch {
+    return source;
+  }
+}
+
 function span(s: Span): JSX.Element {
   switch (s.t) {
+    case "math":
+      return math(s.text);
     case "text":
       return s.text;
     case "code":
@@ -55,6 +76,8 @@ function lines(text: string): JSX.Element[] {
 
 function block(b: Block): JSX.Element {
   switch (b.t) {
+    case "math":
+      return math(b.text);
     case "code":
       return (
         <pre class="md-code" data-lang={b.lang || undefined}>
