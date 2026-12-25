@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use saturn_base::argv::{fill_template, vars};
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
-    ApprovalDecision, ChatAnswers, ChatDriver, ChatState, ChatStatus, Session, Tone,
+    ApprovalDecision, ChatAnswers, ChatDriver, ChatItem, ChatState, ChatStatus, Session, Tone,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -34,6 +35,8 @@ pub struct HubHost {
     /// How to start the agent for a session: binary, env and so on. Called with the hub locked, so it must not call the hub.
     pub opts: OptsFn,
     pub images: ImageStore,
+    /// Conversations brought in from elsewhere, one JSON file per session, shown before what the agent has itself.
+    pub saved: PathBuf,
 }
 
 /// The CLI command that opens a session's conversation; ACP agents need a resume template from their config.
@@ -298,9 +301,11 @@ impl ChatHub {
                     (Some(ChatDriver::Claude), Some(r)) => claude_transcript(r, &projects_dir()),
                     _ => None,
                 };
-                let items = file
-                    .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images)))
-                    .unwrap_or_default();
+                let mut items = self.saved(&s.id);
+                items.extend(
+                    file.map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images)))
+                        .unwrap_or_default(),
+                );
                 if let Ok(mut l) = log.lock() {
                     l.reset(items);
                 }
@@ -437,23 +442,34 @@ impl ChatHub {
         if let Some(t) = log.and_then(|l| l.lock().ok().filter(|l| l.ready).map(|l| l.text())) {
             return t;
         }
-        let Some(r) = s.ref_.as_deref() else {
-            return String::new();
-        };
-        let items = match s.driver {
+        let own = s.ref_.as_deref().and_then(|r| match s.driver {
             Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
                 .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
             Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).map(|f| codex_history(&f)),
             Some(ChatDriver::Pi) => pi_session_file(r, &pi_sessions_dir())
                 .map(|f| pi_history(&f, &s.cwd, Some(&self.inner.host.images))),
             _ => None,
-        };
-        let Some(items) = items else {
-            return String::new();
-        };
+        });
+        let mut items = self.saved(&s.id);
+        items.extend(own.unwrap_or_default());
         let mut tmp = ChatLog::detached(&s.id);
         tmp.reset(items);
         tmp.text()
+    }
+
+    fn saved(&self, sid: &str) -> Vec<ChatItem> {
+        std::fs::read(self.inner.host.saved.join(format!("{sid}.json")))
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Keeps a conversation the session's agent has no history of.
+    pub fn save(&self, sid: &str, items: &[ChatItem]) -> anyhow::Result<()> {
+        let dir = &self.inner.host.saved;
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join(format!("{sid}.json")), serde_json::to_vec(items)?)?;
+        Ok(())
     }
 
     fn reap(&self) {

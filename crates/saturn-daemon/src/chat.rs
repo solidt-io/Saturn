@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 
 use saturn_base::images::ImageStore;
@@ -10,7 +11,7 @@ use crate::core::Core;
 use crate::util::now;
 
 /// The hub reports to the clients and keeps the session row in step: busy shows as running, and the agent's own id is saved as the ref.
-pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
+pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub> {
     let w = core.clone();
     let sink = Arc::new(move |ev: ChatEvent| {
         let Some(c) = w.upgrade() else { return };
@@ -121,5 +122,6 @@ pub fn hub(core: Weak<Core>, images: ImageStore) -> Arc<ChatHub> {
         emit: sink,
         opts,
         images,
+        saved,
     }))
 }

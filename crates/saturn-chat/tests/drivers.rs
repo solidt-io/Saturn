@@ -160,6 +160,7 @@ impl Harness {
                 o.lock().unwrap().get(&s.id).cloned().unwrap_or_default()
             }),
             images: images.clone(),
+            saved: e.root.join("saved"),
         };
         Self {
             hub: ChatHub::new(host),

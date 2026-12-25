@@ -161,6 +161,25 @@ export interface SessionHit {
   snippet: string | null;
 }
 
+export interface ImportedThread {
+  id: string;
+  title: string;
+  project: string;
+  agent: string;
+  settled: boolean;
+  /** The agent still has the conversation. Without it the text is kept, and handed to the agent with the next message. */
+  resumes: boolean;
+}
+
+export interface ImportResult {
+  dryRun: boolean;
+  source: string;
+  projects: Project[];
+  threads: ImportedThread[];
+  /** Threads an earlier import already brought over; they are left as they are. */
+  existing: number;
+}
+
 export interface SettleResult {
   session: Session;
   path: string;
@@ -1008,6 +1027,8 @@ export interface Methods {
   "tasks.stop": { params: { id: string }; result: Task };
   "sessions.search": { params: { query: string; settledOnly?: boolean; projectId?: string; limit?: number }; result: SessionHit[] };
   "sessions.settle": { params: { id: string; notes?: string; dryRun?: boolean }; result: SettleResult };
+  /** Brings T3 Code's threads over as sessions; `path` is its database, by default the one in ~/.t3. T3's data is only read. */
+  "import.t3": { params: { path?: string; dryRun?: boolean }; result: ImportResult };
   "pty.attach": { params: { id: string; cols: number; rows: number }; result: { scrollback: string } };
   "pty.detach": { params: { id: string }; result: null };
   "pty.input": { params: { id: string; data: string }; result: null };
