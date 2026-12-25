@@ -191,10 +191,9 @@ function SavedChats(p: { machine: string; query: string }) {
   );
 }
 
-export function SessionsView(props: { settled?: boolean }) {
+export function SessionsView() {
   const [source, setSource] = createSignal("");
   const [machines] = createResource(async () => {
-    if (props.settled) return [];
     try {
       return (await call("hub.historySetting", {})) ? await call("hub.environments", {}) : [];
     } catch {
@@ -203,7 +202,7 @@ export function SessionsView(props: { settled?: boolean }) {
   });
   const [q, setQ] = createSignal("");
   const [projectId, setProjectId] = createSignal("");
-  const [status, setStatus] = createSignal(props.settled ? "Settled" : "All");
+  const [status, setStatus] = createSignal("All");
   const [hits, setHits] = createSignal<SessionHit[]>([]);
   const filtered = () => status() === "All" ? hits() : hits().filter((h) => state(h.session).label === status());
   const [loading, setLoading] = createSignal(false);
@@ -282,11 +281,9 @@ export function SessionsView(props: { settled?: boolean }) {
     <div class="page" onKeyDown={navigate}>
       <div class="page-head">
         <div>
-          <h1>{props.settled ? "Settled" : "Thread history"}</h1>
+          <h1>Thread history</h1>
           <p class="page-sub">
-            {props.settled
-              ? "Continue a thread with its summary attached, or open the summary to review the work."
-              : source()
+            {source()
               ? "Read-only Hub copies. Search the first message of each conversation."
               : "Search titles, prompts and summaries across all projects."}
           </p>
@@ -318,8 +315,8 @@ export function SessionsView(props: { settled?: boolean }) {
           class="grow"
           value={q()}
           onInput={(e) => setQ(e.currentTarget.value)}
-          placeholder={props.settled ? "Search settled threads…" : "Search threads…"}
-          aria-label={props.settled ? "Search settled threads" : "Search thread history"}
+          placeholder="Search threads…"
+          aria-label="Search thread history"
           spellcheck={false}
         />
         <Show when={!source()}>
@@ -329,7 +326,7 @@ export function SessionsView(props: { settled?: boolean }) {
           </select>
         </Show>
       </div>
-      <Show when={!source() && !props.settled}>
+      <Show when={!source()}>
         <div class="session-filters" role="group" aria-label="Filter search results by status">
           <For each={["All", "Working", "Idle", "Stopped", "Settled", "Archived"]}>
             {(label) => (
@@ -345,7 +342,7 @@ export function SessionsView(props: { settled?: boolean }) {
           when={source()}
           keyed
           fallback={
-            <For each={filtered()} fallback={<div class="hint pad">{loading() ? "Searching…" : q() || projectId() ? "Nothing matches" : props.settled ? "Use Settle on a project thread to save its summary here." : status() !== "All" ? "Nothing matches" : "No threads yet"}</div>}>
+            <For each={filtered()} fallback={<div class="hint pad">{loading() ? "Searching…" : q() || projectId() ? "Nothing matches" : status() !== "All" ? "Nothing matches" : "No threads yet"}</div>}>
               {(h) => <Hit hit={h} />}
             </For>
           }

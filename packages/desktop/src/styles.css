@@ -757,7 +757,6 @@ kbd {
   font-size: 12px;
   color: var(--ter);
 }
-.sidebar-foot .navlink { width: 100%; }
 .sidebar-foot {
   border-top: 1px solid var(--sep);
   margin: 4px -8px 0;
@@ -765,51 +764,6 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-.meters {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: 6px;
-}
-.meters:hover {
-  background: var(--hover);
-}
-.meter-row {
-  display: grid;
-  grid-template-columns: 64px 1fr 32px;
-  align-items: center;
-  gap: 8px;
-  font-size: 11px;
-  color: var(--sec);
-}
-.meter-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.meter-bar {
-  height: 4px;
-  border-radius: 2px;
-  background: var(--fill);
-  overflow: hidden;
-}
-.meter-bar span {
-  display: block;
-  height: 100%;
-  border-radius: 2px;
-  background: var(--acc);
-}
-.meter-bar .tone-warn {
-  background: var(--orange);
-}
-.meter-bar .tone-high {
-  background: var(--red);
-}
-.meter-pct {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
 }
 .foot-row {
   display: flex;
@@ -4758,6 +4712,16 @@ button.img-thumb:focus-visible {
 .pin-heading { padding: 12px 8px 0; }
 .pinned-bots { margin-top: 2px; }
 .sidebar .side-head { border: none; padding-top: 4px; }
+/* Within reach however long the project list is, and on top of its own threads once they scroll. */
+.settled-head {
+  position: sticky; top: 0; bottom: 0; z-index: 1; flex: none;
+  display: flex; align-items: center; gap: 5px; height: 30px;
+  background: var(--side); color: var(--ter); font-size: 12px;
+}
+.settled-head:hover { color: var(--text); }
+.settled-head .icon:first-child { width: 16px; }
+.settled { scroll-margin-top: 36px; }
+.settled .session-title { color: var(--sec); }
 .tb-parent { min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--sec); }
 .tb-parent:hover { color: var(--acc); }
 .tb-title { align-items: center; }
