@@ -33,7 +33,7 @@ import { machineIcon } from "../machines.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
 import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
-import { SettledThreads } from "./SettledThreads.tsx";
+import { ProjectSettled, SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
 import { groupProjects } from "../groups.ts";
 import { NEEDS_YOU, type Phase, phaseDot, phaseLabel, urgent } from "../phase.ts";
@@ -577,6 +577,12 @@ export function Sidebar() {
                   >
                     {(s) => <SessionRow s={s} />}
                   </For>
+                  <ProjectSettled
+                    name={g.name}
+                    projects={g.projects}
+                    open={!!collapsed()[`settled:${g.key}`]}
+                    toggle={() => fold(`settled:${g.key}`)}
+                  />
                 </Show>
               </div>
             );
