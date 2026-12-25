@@ -306,6 +306,7 @@ describe("Saturn desktop", () => {
     for (const dir of [home, odinHome]) {
       const db = new Database(join(dir, "state", "saturn.db"), {readwrite:true});
       try {
+        db.run("pragma busy_timeout = 5000");
         const insert = db.prepare("insert into samples(at,cpu,mem_used,mem_total) values (?,?,?,?)");
         const now = Date.now();
         db.transaction(() => {
