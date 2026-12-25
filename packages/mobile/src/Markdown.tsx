@@ -11,6 +11,7 @@ import type { Colors } from "./theme.ts";
 function inline(text: string, c: Colors): ReactNode[] {
   const draw = (s: Span, i: number): ReactNode => {
     switch (s.t) {
+      case "math":
       case "text":
         return s.text;
       case "code":
@@ -113,6 +114,8 @@ function block(b: Block, i: number, c: Colors, from?: FileSource): ReactNode {
           </View>
         </ScrollView>
       );
+    case "math":
+      return <Text key={i} selectable style={body}>{b.text}</Text>;
     case "p":
       return (
         <View key={i} style={{ gap: 6 }}>

@@ -3183,6 +3183,13 @@ button.img-thumb:focus-visible {
 }
 
 /* markdown */
+.md .katex-display {
+  overflow-x: auto;
+  padding: 0.2em 0;
+}
+.md .katex {
+  overflow-wrap: normal;
+}
 .md-img {
   display: block;
   max-width: 100%;
