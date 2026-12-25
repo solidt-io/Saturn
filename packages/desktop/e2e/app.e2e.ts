@@ -304,7 +304,7 @@ describe("Saturn desktop", () => {
 
   it("compares CPU and available RAM over time in Environments", async () => {
     for (const dir of [home, odinHome]) {
-      const db = new Database(join(dir, "state", "saturn.db"), {create:false});
+      const db = new Database(join(dir, "state", "saturn.db"), {readwrite:true});
       try {
         const insert = db.prepare("insert into samples(at,cpu,mem_used,mem_total) values (?,?,?,?)");
         const now = Date.now();
