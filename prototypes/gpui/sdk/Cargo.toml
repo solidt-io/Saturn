@@ -1,0 +1,22 @@
+[package]
+name = "saturn-sdk"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["dylib"]
+
+[dependencies]
+async-channel = "2.5"
+gpui = "=0.3.0"
+gpui-base = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
+gpui-component = { version = "=1.1.0", default-features = false, features = ["gpui-pre"] }
+gpui-plug = { path = "../../../../dev/gpui-plug/crates/plug" }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "runtime_shaders"] }
+saturn-base = { path = "../../../crates/saturn-base" }
+serde = "1"
+serde_json = "1"
+
+[dev-dependencies]
+gpui = { version = "=0.3.0", features = ["test-support"] }
