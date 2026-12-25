@@ -516,7 +516,7 @@ Nothing is written to `~/.claude`, `~/.codex` or other agents' config folders, s
 
 ## Project threads and Settled
 
-On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. **Settled** at the bottom of the sidebar folds out the threads you settled, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
+On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. Each project also folds out its own settled threads under the open ones. **Settled** at the bottom of the sidebar folds out the threads you settled in every project, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
 
 When a session is done, **Settle** (Ctrl+Shift+E, the session panel, or `saturn settle` inside it) writes a markdown file to the project's wiki folder, stops the session and archives it:
 

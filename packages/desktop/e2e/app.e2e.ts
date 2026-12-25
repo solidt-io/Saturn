@@ -943,6 +943,13 @@ describe("Saturn desktop", () => {
     await page.getByRole("button", { name: "Settled", exact: true }).click();
     await settled.locator(".session").waitFor();
     expect(await settled.locator(".session").count()).toBe(1);
+    const name = (await client.call("projects.list", {})).find((p) => p.id === shell.projectId)!.name;
+    expect(await settled.locator(".session-meta").textContent()).toBe(name);
+    const own = page.getByRole("group", { name: `Settled in ${name}`, exact: true });
+    expect(await own.count()).toBe(0);
+    await page.getByRole("button", { name: `1 settled in ${name}`, exact: true }).click();
+    expect(await own.locator(".session-title").textContent()).toBe(await settled.locator(".session-title").textContent());
+    await page.getByRole("button", { name: `1 settled in ${name}`, exact: true }).click();
     await settled.locator(".session").hover();
     await settled.getByRole("button", { name: /^More for/ }).click();
     await page.getByRole("menuitem", { name: "Continue in a new thread" }).waitFor();

@@ -4776,6 +4776,7 @@ button.img-thumb:focus-visible {
 .settled-head:hover { color: var(--text); }
 .settled-head .icon:first-child { width: 16px; }
 .settled { min-height: 0; overflow-y: auto; }
+.project .settled { flex: none; overflow: visible; }
 .settled .session-title { color: var(--sec); }
 .tb-parent { min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; color: var(--sec); }
 .tb-parent:hover { color: var(--acc); }
