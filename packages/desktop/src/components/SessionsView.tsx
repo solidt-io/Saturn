@@ -3,14 +3,13 @@ import { For, Show, createEffect, createResource, createSignal, on, onCleanup, o
 import type { Session, SessionHit } from "@saturn/protocol";
 import { call, callOn, continueFrom, homeOf, machineName, machineOf, openInEditor, reopen, setSt, st, toast } from "../state.ts";
 import { ago, marked, shortPath } from "../format.ts";
-import { kindLabel, MachineIcon, statusDot } from "./Sidebar.tsx";
+import { kindLabel, MachineIcon, statusDot, statusLabel } from "./Sidebar.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 
 function state(s: Session): { label: string; dot: string } {
   if (s.settledAt) return { label: "Settled", dot: "dot-off" };
   if (s.archived) return { label: "Archived", dot: "dot-off" };
-  if (s.status === "exited") return { label: "Stopped", dot: statusDot(s) };
-  return { label: s.status === "running" ? "Working" : "Idle", dot: statusDot(s) };
+  return { label: statusLabel(s), dot: statusDot(s) };
 }
 
 function Hit(p: { hit: SessionHit }) {

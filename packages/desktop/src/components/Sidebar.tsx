@@ -15,6 +15,7 @@ import {
   machineOf,
   newShell,
   openSession,
+  phase,
   removeProject,
   renameSession,
   restartSession,
@@ -35,6 +36,9 @@ import { Slot } from "./PluginHost.tsx";
 import { SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
 import { groupProjects } from "../groups.ts";
+import { NEEDS_YOU, type Phase, phaseDot, phaseLabel, urgent } from "../phase.ts";
+import { prefs } from "../prefs.ts";
+import { set } from "./ThreadPane.tsx";
 
 export function MachineIcon(p: { name: string | undefined }) {
   const icon = () => machineIcon(p.name);
@@ -46,8 +50,11 @@ export function MachineIcon(p: { name: string | undefined }) {
 }
 
 export function statusDot(s: Session): string {
-  if (s.status === "exited") return s.exitCode === 0 || s.exitCode === null ? "dot-off" : "dot-bad";
-  return s.status === "running" ? "dot-busy" : "dot-ok";
+  return phaseDot(phase(s));
+}
+
+export function statusLabel(s: Session): string {
+  return phaseLabel(phase(s), s, st.live[s.id]);
 }
 
 export function kindLabel(s: Session): string {
@@ -68,19 +75,37 @@ export function sessionMenu(s: Session): MenuItem[] {
   ];
 }
 
-function SessionRow(p: { s: Session }) {
+const withTabs = (s: Session): Session[] => [s, ...members(s.id).map((id) => st.sessions[id]).filter((x) => x !== undefined)];
+
+/** The thread, or the tab in it that asks most for you, so a tab that waits shows on the thread's row. */
+function pressing(s: Session): Session {
+  const all = withTabs(s);
+  const top = urgent(all.map(phase));
+  return all.find((x) => phase(x) === top) ?? s;
+}
+
+/** project names the session's project, for lists that are not grouped by project. */
+function SessionRow(p: { s: Session; project?: string }) {
   const on = () => st.active === p.s.id && st.view === "terminal";
+  const ph = () => phase(pressing(p.s));
+  const label = () => statusLabel(pressing(p.s));
+  const loud = () => ph() !== "idle" && ph() !== "ended";
   return (
     <div
-      classList={{ srow: true, on: on(), offline: connOf(p.s.id) !== "open" }}
+      classList={{ srow: true, on: on(), offline: connOf(p.s.id) !== "open", [`ph-${ph()}`]: true }}
       onContextMenu={(e) => showMenu(e, sessionMenu(p.s), p.s.title)}
     >
-      <button class="session" title={[p.s.title, kindLabel(p.s), p.s.branch].filter(Boolean).join(" · ")} onClick={() => openSession(p.s.id)} aria-current={on() ? "page" : undefined}>
+      <button
+        class="session"
+        title={[p.s.title, label(), kindLabel(p.s), p.s.branch].filter(Boolean).join(" · ")}
+        onClick={() => openSession(p.s.id)}
+        aria-current={on() ? "page" : undefined}
+      >
         <span class="srow-ic" title={connOf(p.s.id) === "open" ? machineName(p.s.id) : `${machineName(p.s.id)} is offline`}>
           <Show when={machineOf(p.s.id)} fallback={<Icon name={p.s.kind === "agent" ? "chat" : "terminal"} size={15} />}>
             <MachineIcon name={machineName(p.s.id)} />
           </Show>
-          <span class={`dot ${statusDot(p.s)}`} aria-hidden="true" />
+          <span class={`dot ${phaseDot(ph())}`} aria-hidden="true" />
         </span>
         <span class="session-body">
           <span class="session-line">
@@ -90,6 +115,15 @@ function SessionRow(p: { s: Session }) {
             </Show>
             <span class="session-age">{ago(p.s.lastActivity)}</span>
           </span>
+          <Show when={loud() || p.project}>
+            <span class="session-meta">
+              <Show when={loud()}>
+                <span class="phase">{label()}</span>
+              </Show>
+              <Show when={loud() && p.project}> · </Show>
+              {p.project}
+            </span>
+          </Show>
         </span>
       </button>
       <button
@@ -189,6 +223,71 @@ function Footer() {
   );
 }
 
+const SECTIONS: { key: string; label: string; phases: Phase[] }[] = [
+  { key: "status:you", label: "Needs you", phases: NEEDS_YOU },
+  { key: "status:working", label: "Working", phases: ["working"] },
+  { key: "status:idle", label: "Idle", phases: ["idle", "failed", "ended"] },
+];
+
+/** Every session in one list per phase, what waits on you first; within a section the most pressing, then the newest. */
+function ByStatus(p: { standalone: boolean; collapsed: Record<string, boolean>; fold(key: string): void }) {
+  const [showStopped, setShowStopped] = createSignal(false);
+  const name = (s: Session) => st.projects.find((x) => x.id === s.projectId)?.name;
+  const all = createMemo(() =>
+    Object.values(st.sessions)
+      .filter((s) => (!s.parentId || st.tabs.includes(s.id)) && !ownerOf(s.id) && name(s) !== undefined)
+      .filter((s) => s.kind === "agent" || members(s.id).length || p.standalone)
+      .sort((a, b) => b.lastActivity - a.lastActivity),
+  );
+  const live = (s: Session) => st.tabs.includes(s.id) || withTabs(s).some((x) => x.status !== "exited");
+  const shown = () => all().filter(live);
+  const stopped = () => all().filter((s) => !live(s));
+  const rank = (s: Session) => NEEDS_YOU.indexOf(phase(pressing(s)));
+  const of = (phases: Phase[]) =>
+    shown()
+      .filter((s) => phases.includes(phase(pressing(s))))
+      .sort((a, b) => rank(a) - rank(b));
+  return (
+    <>
+      <For each={SECTIONS}>
+        {(sec) => (
+          <Show when={of(sec.phases).length}>
+            <div class="project">
+              <div class="project-head">
+                <button
+                  class="chev"
+                  onClick={() => p.fold(sec.key)}
+                  aria-expanded={!p.collapsed[sec.key]}
+                  aria-label={`${p.collapsed[sec.key] ? "Expand" : "Collapse"} ${sec.label}`}
+                >
+                  <Icon name={p.collapsed[sec.key] ? "chev-r" : "chev-d"} size={12} />
+                </button>
+                <span class="project-name">{sec.label}</span>
+                <span class="count">{of(sec.phases).length}</span>
+              </div>
+              <Show when={!p.collapsed[sec.key]}>
+                <For each={of(sec.phases)}>{(s) => <SessionRow s={s} project={name(s)} />}</For>
+              </Show>
+            </div>
+          </Show>
+        )}
+      </For>
+      <Show when={!shown().length && st.projects.length}>
+        <div class="empty-sessions">{stopped().length ? "Nothing running" : "No sessions yet"}</div>
+      </Show>
+      <Show when={stopped().length}>
+        <button class="stopped-toggle" onClick={() => setShowStopped((v) => !v)} aria-expanded={showStopped()}>
+          {showStopped() ? "Hide" : "Show"} {stopped().length} stopped
+        </button>
+        <Show when={showStopped()}>
+          <For each={stopped()}>{(s) => <SessionRow s={s} project={name(s)} />}</For>
+        </Show>
+      </Show>
+    </>
+  );
+}
+
+
 function PinnedBots() {
   const [tick, setTick] = createSignal(0);
   const timer = setInterval(() => setTick((n) => n + 1), 30000);
@@ -255,6 +354,7 @@ const terminalPreference = "saturn.sidebar.standalone";
 export function Sidebar() {
   const [standalone, setStandalone] = createSignal(localStorage.getItem(terminalPreference) === "true");
   const [collapsed, setCollapsed] = createSignal<Record<string, boolean>>(storedCollapsed());
+  const byStatus = () => prefs().sidebar_order === "status";
   const options = (el: HTMLElement) =>
     showMenu(
       el,
@@ -326,8 +426,17 @@ export function Sidebar() {
         <PinnedBots />
       </Show>
       <div class="side-head">
-        <h2>Projects</h2>
+        <h2>{byStatus() ? "Threads" : "Projects"}</h2>
         <RunningTerminals />
+        <button
+          classList={{ "icon-btn": true, small: true, on: byStatus() }}
+          onClick={() => set({ sidebar_order: byStatus() ? "project" : "status" })}
+          title={byStatus() ? "Group by project" : "Sort by status: what needs you first"}
+          aria-label="Sort sessions by status"
+          aria-pressed={byStatus()}
+        >
+          <Icon name="updown" size={14} />
+        </button>
         <button class="icon-btn small" aria-label="Project display" title="Project display" onClick={(e) => options(e.currentTarget)}>
           <Icon name="more" />
         </button>
@@ -346,7 +455,10 @@ export function Sidebar() {
       </div>
 
       <div class="projects">
-        <For each={groups()}>
+        <Show when={byStatus()}>
+          <ByStatus standalone={standalone()} collapsed={collapsed()} fold={fold} />
+        </Show>
+        <For each={byStatus() ? [] : groups()}>
           {(g) => {
             const p = () => g.projects[0];
             const ids = () => g.projects.map((x) => x.id);
@@ -368,6 +480,9 @@ export function Sidebar() {
               const dir = x.repos[0]?.path ?? "";
               return `${on(x.id)} (${home && dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir}, ${twins.indexOf(x) + 1})`;
             };
+            const phases = () => threads().flatMap(withTabs).map(phase);
+            const top = () => urgent(phases());
+            const waiting = () => phases().filter((x) => NEEDS_YOU.includes(x)).length;
             const menu = (): MenuItem[] =>
               g.projects.length === 1
                 ? [
@@ -410,6 +525,14 @@ export function Sidebar() {
                   >
                     {g.name}
                   </button>
+                  <Show when={collapsed()[g.key] && top()}>
+                    <span
+                      class={`dot ${phaseDot(top()!)}`}
+                      role="img"
+                      aria-label={waiting() ? `${waiting()} waiting on you` : "Working"}
+                      title={waiting() ? `${waiting()} waiting on you` : "Working"}
+                    />
+                  </Show>
                   <Show
                     when={machines().length > 1}
                     fallback={

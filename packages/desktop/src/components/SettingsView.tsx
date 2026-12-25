@@ -10,7 +10,9 @@ import { EnvironmentsPane } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
 import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
-import { ThreadPane } from "./ThreadPane.tsx";
+import { Row, ThreadPane, Toggle, set } from "./ThreadPane.tsx";
+import { type SidebarOrder, prefs } from "../prefs.ts";
+import { play } from "../sound.ts";
 import { BrowserSettings } from "./BrowserSettings.tsx";
 import { DeviceSettings } from "./DeviceSettings.tsx";
 import { SnapshotsPane } from "./SnapshotsPane.tsx";
@@ -288,6 +290,42 @@ function General() {
             <ThemeSelect />
           </span>
         </div>
+      </div>
+      <h2 class="label">Sidebar</h2>
+      <div class="group">
+        <Row
+          label="Sessions"
+          hint={
+            prefs().sidebar_order === "project"
+              ? "Under their project, newest first."
+              : "Those waiting on you first, then those working, then the rest."
+          }
+        >
+          <Segmented<SidebarOrder>
+            label="Sessions"
+            value={prefs().sidebar_order}
+            onChange={(v) => set({ sidebar_order: v })}
+            options={[
+              { id: "project", label: "By project" },
+              { id: "status", label: "By status" },
+            ]}
+          />
+        </Row>
+      </div>
+      <h2 class="label">Sounds</h2>
+      <div class="group">
+        <Row label="When an agent needs you" hint="It asks for an approval or has a question.">
+          <button class="btn small" onClick={() => play("input")}>
+            Play
+          </button>
+          <Toggle label="Play a sound when an agent needs you" checked={prefs().sound_input} onChange={(on) => set({ sound_input: on })} />
+        </Row>
+        <Row label="When an agent is done" hint="Not for the session in front of you.">
+          <button class="btn small" onClick={() => play("done")}>
+            Play
+          </button>
+          <Toggle label="Play a sound when an agent is done" checked={prefs().sound_done} onChange={(on) => set({ sound_done: on })} />
+        </Row>
       </div>
       <h2 class="label">This machine</h2>
       <div class="group">
