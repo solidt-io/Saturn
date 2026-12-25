@@ -24,6 +24,8 @@ import {
 import { columns, modes, type Mode } from "../paneLayout.ts";
 import { Terminal } from "./Terminal.tsx";
 import { Chat } from "./Chat.tsx";
+import { WindowBar } from "./WindowBar.tsx";
+import { windowMode } from "../windowMode.ts";
 import { Welcome } from "./Welcome.tsx";
 import { title } from "../keys.ts";
 const Editor = lazy(() => import("./Editor.tsx"));
@@ -101,7 +103,10 @@ export function Workspace() {
   };
   let grid!: HTMLDivElement;
   return (
-    <div class="workspace-stack">
+    <div class="workspace-stack" classList={{ "window-mode": windowMode() }}>
+      <Show when={windowMode()}>
+        <WindowBar />
+      </Show>
       <Show when={st.active && st.sessions[st.active]}>
         <div class="pane-controls" role="toolbar" aria-label="Session panes">
           <For each={keys()}>

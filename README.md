@@ -439,6 +439,8 @@ Use **+** on the inner tab bar to open a terminal, add an editor, attach another
 
 | Shortcut | Action |
 | --- | --- |
+| Ctrl+Shift+Space | Control the windows with plain keys |
+| Ctrl+C | The same, outside terminals and editors and with nothing selected |
 | Ctrl+Alt+T | Split terminal |
 | Ctrl+Alt+E | Toggle editor |
 | Ctrl+Alt+Arrow | Focus a neighboring pane |
@@ -446,6 +448,8 @@ Use **+** on the inner tab bar to open a terminal, add an editor, attach another
 | Ctrl+Alt+Enter | Zoom or restore |
 | Ctrl+Alt+L | Cycle layout |
 | Ctrl+Alt+W | Hide focused secondary pane |
+
+While you control the windows, a bar lists the keys and the focused pane has a frame. Arrows or **H J K L** focus a pane, and with Shift they move it. **1–9** go to a pane, **+** and **−** resize two panes, **Z** zooms, **Space** changes the layout, **T** splits a terminal, **E** toggles the editor, **X** hides the pane, and **N** and **P** switch session tabs. **Esc** or Enter returns to the pane.
 
 ### Session editor
 
@@ -512,7 +516,7 @@ Nothing is written to `~/.claude`, `~/.codex` or other agents' config folders, s
 
 ## Project threads and Settled
 
-On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. **Settled** below the projects folds out the threads you settled, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
+On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. **Settled** at the bottom of the sidebar folds out the threads you settled, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
 
 When a session is done, **Settle** (Ctrl+Shift+E, the session panel, or `saturn settle` inside it) writes a markdown file to the project's wiki folder, stops the session and archives it:
 

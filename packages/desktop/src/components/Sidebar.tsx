@@ -585,8 +585,8 @@ export function Sidebar() {
         <Show when={!st.projects.length && st.conn === "open"}>
           <div class="hint">Add a folder to start. A project can hold several repos.</div>
         </Show>
-        <SettledThreads />
       </div>
+      <SettledThreads />
 
       <Slot name="sidebar.bottom" />
       <Footer />
