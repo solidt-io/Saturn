@@ -174,6 +174,14 @@ struct WorktreesSet {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Import {
+    path: Option<String>,
+    #[serde(default)]
+    dry_run: bool,
+}
+
+#[derive(Deserialize)]
 struct Archive {
     id: String,
     archived: bool,
@@ -807,6 +815,16 @@ impl Core {
                     a.notes.as_deref().unwrap_or(""),
                     a.dry_run.unwrap_or(false),
                 )?)
+            }
+
+            "import.t3" => {
+                let a: Import = p(params)?;
+                let me = self.clone();
+                ok(tokio::task::spawn_blocking(move || {
+                    let path = a.path.as_deref().map(expand_home);
+                    me.import_t3(path.as_deref(), a.dry_run)
+                })
+                .await??)
             }
 
             "pty.attach" => {

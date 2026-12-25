@@ -539,6 +539,17 @@ Use ↑ and ↓ to select a session in search, Enter to open it and Escape to re
 
 **Thread history** (Ctrl+Shift+S, or `saturn search <words>`) searches every session, live, archived or settled, by title, prompt and settle summary. A settled session has **Continue**, which opens the composer on the same project, branch and agent with the summary attached.
 
+### Moving from T3 Code
+
+```sh
+saturn import t3 --dry-run   # what would come over
+saturn import t3
+```
+
+This brings the machine's T3 Code threads over as sessions: open ones as open chats, settled ones under **Settled**, and a project for each folder Saturn does not have yet. T3's own data is only read, and running it again only brings what is new. Claude and Codex threads continue the same conversation as long as the agent still has it. Otherwise the text comes over, and your next message points the agent at it. Other agents' threads come over as text; switch to an agent with a chat view to continue one. Subagents' threads are left out.
+
+Continue each thread in one app only, since both would write to the same conversation.
+
 ## Snapshots
 
 If an upload fails, reopen Snapshots in the original session and choose **Retry upload**, **Retry and send** or **Discard local copy**. Keep the desktop app open. The retry window lasts 15 minutes from the first upload attempt. Saturn never automatically repeats a delivery to an agent after losing the response. Check the conversation before sending again. Updated servers hide unfinished transfers and clean up stale parts when listing snapshots or starting another upload.

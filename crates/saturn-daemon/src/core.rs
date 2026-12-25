@@ -169,7 +169,7 @@ impl Core {
         let archive = Mutex::new(saturn_hub::Archive::open(&dir.join("history.db"))?);
         let hub = Mutex::new(saturn_hub::issues::Hub::open(&dir.join("issues.db"))?);
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
-            let chat = crate::chat::hub(me.clone(), images.clone());
+            let chat = crate::chat::hub(me.clone(), images.clone(), paths.data.join("chats"));
             let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());
             Core {
                 store,
@@ -713,7 +713,23 @@ impl Core {
             anyhow::bail!("this session is shown as a terminal");
         }
         self.chat_command(s)?;
-        self.chat.send(s, prompt)
+        let carry = crate::import::carry_key(&s.id);
+        let Some(file) = self.store.get(&carry) else {
+            return self.chat.send(s, prompt);
+        };
+        self.chat.state(s);
+        self.chat.send(
+            s,
+            saturn_chat::driver::Prompt {
+                text: format!(
+                    "{}\n\n(This continues an earlier conversation you do not have. It is in {file}; read it first.)",
+                    prompt.text
+                ),
+                ..prompt
+            },
+        )?;
+        self.store.del(&carry);
+        Ok(())
     }
 
     pub async fn set_chat_effort(&self, sid: &str, effort: Option<Effort>) -> R<Session> {
@@ -787,7 +803,7 @@ impl Core {
     pub async fn switch_chat(&self, sid: &str, agent: &str, model: Option<String>) -> R<Session> {
         let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
-        if s.view != SessionView::Chat || s.driver.is_none() {
+        if s.view != SessionView::Chat {
             anyhow::bail!("this session has no chat to switch");
         }
         if s.archived {
@@ -842,6 +858,9 @@ impl Core {
             x.refs = refs;
         })
         .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
+        if !same {
+            self.store.del(&crate::import::carry_key(sid));
+        }
         if !same && self.session(sid)?.ref_.is_none() && !transcript.is_empty() {
             let cur = self.session(sid)?;
             let prompt = format!(

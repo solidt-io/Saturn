@@ -422,6 +422,29 @@ pub struct SessionHit {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportedThread {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub agent: String,
+    pub settled: bool,
+    /// The agent still has the conversation. Without it the text is kept, and handed to the agent with the next message.
+    pub resumes: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    pub dry_run: bool,
+    pub source: String,
+    pub projects: Vec<Project>,
+    pub threads: Vec<ImportedThread>,
+    /// Threads an earlier import already brought over; they are left as they are.
+    pub existing: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SettleResult {
     pub session: Session,
     pub path: String,

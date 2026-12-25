@@ -9,7 +9,7 @@ use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{Paths, normalize, paths};
 use saturn_base::protocol::{
     Build, InstallMethod, UpdateJobState, UpdateStatus,
-    Hello, Project, Session, SessionHit, SettleResult, TestRun, TestStatus, Usage, WikiStatus,
+    Hello, Project, Session, SessionHit, ImportResult, SettleResult, TestRun, TestStatus, Usage, WikiStatus,
 };
 use saturn_base::token::read_token;
 use serde_json::{Map, Value, json};
@@ -28,6 +28,8 @@ usage:
   saturn ls [--archived]                 list sessions
   saturn search <words> [-p project]     search all sessions, including settled ones
   saturn settle [id] [--notes TEXT]      summary to the project wiki, then archive (default: this session)
+  saturn import t3 [--dry-run] [--from FILE]
+                                         bring over T3 Code's threads; T3 itself is only read
   saturn new [-a agent] [-m model] [-p project] [-b branch] <prompt>
   saturn shell [-p project] [-b branch]  open a shell session
   saturn open <file[:line]>              open a file in the editor (inside a session)
@@ -848,6 +850,20 @@ async fn command(
             };
             say!(out, "settled to {}{writing}", r.path);
         }
+        "import" => {
+            if args.first() != Some("t3") {
+                anyhow::bail!("import from where? e.g. saturn import t3 --dry-run");
+            }
+            let dry_run = args.has("--dry-run");
+            let path = args.opt(&["--from"]).map(|p| ctx.resolve(&p));
+            let r: ImportResult = c
+                .call_as(
+                    "import.t3",
+                    params(&[("path", some(path)), ("dryRun", Some(dry_run.into()))]),
+                )
+                .await?;
+            say_all(out, import_lines(&r));
+        }
         "new" => {
             let agent = args
                 .opt(&["--agent", "-a"])
@@ -983,6 +999,39 @@ async fn command(
         _ => anyhow::bail!("unknown command {cmd}. Try: saturn help"),
     }
     Ok(0)
+}
+
+fn import_lines(r: &ImportResult) -> Vec<String> {
+    let mut out: Vec<String> = r
+        .projects
+        .iter()
+        .map(|p| {
+            let path = p.repos.first().map_or("", |r| r.path.as_str());
+            format!("project  {}  {path}", p.name)
+        })
+        .collect();
+    out.extend(r.threads.iter().map(|t| {
+        format!(
+            "{}  {}  {}  {}{}",
+            if t.settled { "settled" } else { "open   " },
+            t.project,
+            t.agent,
+            t.title,
+            if t.resumes { "" } else { "  (text only)" }
+        )
+    }));
+    let open = r.threads.iter().filter(|t| !t.settled).count();
+    out.push(format!(
+        "{} {} threads ({open} open, {} settled), {} already here",
+        if r.dry_run { "would import" } else { "imported" },
+        r.threads.len(),
+        r.threads.len() - open,
+        r.existing
+    ));
+    if !r.dry_run && open > 0 {
+        out.push("Continue each open thread in one app only: both would write to the same conversation.".into());
+    }
+    out
 }
 
 #[cfg(test)]

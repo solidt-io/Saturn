@@ -258,18 +258,17 @@ pub fn facts_block(f: &SettleFacts) -> String {
     out.join("\n")
 }
 
-pub fn settle_markdown(f: &SettleFacts) -> String {
-    let s = &f.session;
+fn front_matter(s: &Session, project: &str, settled_at: i64) -> Vec<String> {
     let agent = [s.agent.as_deref(), s.model.as_deref()]
         .into_iter()
         .flatten()
         .filter(|x| !x.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
-    let front = [
+    vec![
         "---".to_string(),
         format!("session: {}", s.id),
-        format!("project: {}", yaml(Some(&f.project.name))),
+        format!("project: {}", yaml(Some(project))),
         format!("repo: {}", yaml(Some(&s.repo))),
         format!("branch: {}", yaml(s.branch.as_deref())),
         format!("kind: {}", s.kind.as_str()),
@@ -278,9 +277,13 @@ pub fn settle_markdown(f: &SettleFacts) -> String {
             yaml(Some(agent.as_str()).filter(|a| !a.is_empty()))
         ),
         format!("started: {}", iso(s.created_at)),
-        format!("settled: {}", iso(f.settled_at)),
+        format!("settled: {}", iso(settled_at)),
         "---".to_string(),
-    ];
+    ]
+}
+
+pub fn settle_markdown(f: &SettleFacts) -> String {
+    let s = &f.session;
     let body = [
         format!("# {}", s.title),
         String::new(),
@@ -296,10 +299,19 @@ pub fn settle_markdown(f: &SettleFacts) -> String {
         "```".into(),
         String::new(),
     ];
-    let mut all: Vec<String> = front.into();
+    let mut all = front_matter(s, &f.project.name, f.settled_at);
     all.push(String::new());
     all.extend(body);
     all.join("\n")
+}
+
+/// A thread settled in another app: its whole conversation, since there is no other copy to go back to.
+pub fn imported_markdown(s: &Session, project: &Project, at: i64, conversation: &str) -> String {
+    let front = front_matter(s, &project.name, at).join("\n");
+    format!(
+        "{front}\n\n# {}\n\n## Conversation\n\n{conversation}\n",
+        s.title
+    )
 }
 
 pub fn summary_prompt(f: &SettleFacts) -> String {
