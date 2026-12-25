@@ -851,6 +851,7 @@ export interface WorkerTarget { followups?:boolean; machine: string; projectId: 
 export interface BotProfile {
   id?: string;
   name: string;
+  /** Empty for an orchestrator, which works across every project. */
   projectId: string;
   agent: string;
   model: string;
@@ -876,9 +877,13 @@ export const botSchedules = [
 ];
 
 export const orchestratorName = "J.A.R.V.I.S";
+/** `projectId` of the orchestrators' own threads. No such project is listed. */
+export const orchestratorProject = "orchestrator";
 
+/** Without a project only an orchestrator can be made. */
 export function newBot(projectId: string, agent: string): BotProfile {
-  return { name: "", projectId, agent, model: "", instructions: "", memory: "", task: "", intervalHours: 0 };
+  const bot = { projectId, agent, model: "", instructions: "", memory: "", task: "", intervalHours: 0 };
+  return projectId ? { ...bot, name: "" } : { ...bot, name: orchestratorName, orchestrator: true };
 }
 
 export interface GitSnapshot {

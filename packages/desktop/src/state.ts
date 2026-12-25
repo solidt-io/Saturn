@@ -885,8 +885,9 @@ export function focusedId(): string | null {
 
 export function currentProject(): Project | null {
   const s = activeSession();
-  const id = (st.view === "project" ? st.focusProject : s?.projectId) ?? st.focusProject ?? st.projects.find((p) => p.id !== "wiki")?.id ?? st.projects[0]?.id;
-  return st.projects.find((p) => p.id === id) ?? null;
+  const find = (id?: string | null) => st.projects.find((p) => p.id === id);
+  // An orchestrator's thread belongs to no project.
+  return find(st.view === "project" ? st.focusProject : s?.projectId) ?? find(st.focusProject) ?? st.projects.find((p) => p.id !== "wiki") ?? st.projects[0] ?? null;
 }
 
 export function openSession(id: string): void {

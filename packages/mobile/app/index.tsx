@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { TextInput, Pressable, RefreshControl, SectionList, StyleSheet, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { ago } from "@saturn/protocol/format";
-import type { Session } from "@saturn/protocol";
+import { orchestratorProject, type Session } from "@saturn/protocol";
 import { reload, useStore } from "../src/store.ts";
 import type { Machine } from "../src/store.ts";
 import { describe, toneColor, toneLabel, toneOf } from "../src/status.ts";
@@ -21,6 +21,10 @@ interface Section {
   data: Row[];
 }
 
+function title(m: Machine, project: string): string {
+  return m.projects.find((p) => p.id === project)?.name ?? (project === orchestratorProject ? "Orchestrator" : "Other");
+}
+
 /** Sessions by project, the one with the latest activity first; tasks an agent started show in their parent's chat. */
 function sections(machines: Record<string, Machine>, filter: string, query: string): Section[] {
   const many = Object.keys(machines).length > 1;
@@ -32,13 +36,13 @@ function sections(machines: Record<string, Machine>, filter: string, query: stri
       if (filter === "threads" && s.kind !== "agent") continue;
       if (filter === "terminals" && s.kind === "agent") continue;
       if (filter === "waiting" && !m.live[s.id]?.approvals.length) continue;
-      const project = m.projects.find((p) => p.id === s.projectId)?.name;
+      const project = title(m, s.projectId);
       if (![project, s.title, s.branch, s.agent, name].join(" ").toLowerCase().includes(query.trim().toLowerCase())) continue;
       byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), { machine: name, session: s }]);
     }
     for (const [pid, rows] of byProject) {
       rows.sort((a, b) => b.session.lastActivity - a.session.lastActivity);
-      const project = m.projects.find((p) => p.id === pid)?.name ?? "Other";
+      const project = title(m, pid);
       out.push({ key: `${name}/${pid}`, title: many ? `${project} · ${name}` : project, data: rows, at: rows[0].session.lastActivity });
     }
   }

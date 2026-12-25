@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { newBot } from "@saturn/protocol";
+import { newBot, orchestratorProject } from "@saturn/protocol";
 import { SaturnClient } from "@saturn/protocol/client";
 import { readToken, saturn, spawnDaemon } from "./saturnd.ts";
 import { useTestSockets } from "./sockets.ts";
@@ -78,10 +78,15 @@ test("an orchestrator bot steers chats on every machine, but only after the user
     await hub.client.call("machines.add", { name: "desk", url: desk.url, token: readToken(desk.home) });
     await until(async () => (await hub.client.call("hub.environments", {}))[0]?.online);
 
-    const profile = { ...newBot(hub.project.id, "fake"), name: "Boss", model: "m", task: "Hi" };
-    await expect(hub.client.call("bots.save", profile)).rejects.toThrow("instructions");
-    const bot = await hub.client.call("bots.save", { ...profile, orchestrator: true });
+    const profile = { ...newBot("", "fake"), name: "Boss", model: "m", task: "Hi" };
+    expect(profile.orchestrator).toBe(true);
+    await expect(hub.client.call("bots.save", { ...profile, orchestrator: false })).rejects.toThrow("instructions");
+    await expect(hub.client.call("bots.save", { ...profile, orchestrator: false, instructions: "Help" })).rejects.toThrow("Select a project");
+    const bot = await hub.client.call("bots.save", { ...profile, projectId: hub.project.id });
+    expect(bot.projectId).toBe("");
     const thread = await hub.client.call("bots.run", { id: bot.id });
+    expect(thread).toMatchObject({ projectId: orchestratorProject, cwd: join(hub.home, "data", "orchestrator") });
+    expect((await hub.client.call("projects.list", {})).map((p) => p.id)).toEqual([hub.project.id]);
     const plain = await hub.client.call("compose.start", { projectId: hub.project.id, agent: "fake", model: "m", prompt: "hello", view: "chat" });
     expect(await mcp(hub, plain.id).names()).not.toContain("sessions_overview");
     await expect(hub.client.call("orchestrator.overview" as never, { parent: plain.id } as never)).rejects.toThrow("Only an orchestrator");
@@ -134,7 +139,7 @@ test("an orchestrator bot steers chats on every machine, but only after the user
     expect(made).toMatchObject({ access: "ask", agent: "fake", view: "chat" });
 
     await expect(boss.tool("session_send", { machine: here, session: thread.id, text: "yes" })).rejects.toThrow("orchestrator");
-    await hub.client.call("bots.save", { ...bot, instructions: "Help", orchestrator: false });
+    await hub.client.call("bots.save", { ...bot, instructions: "Help", orchestrator: false, projectId: hub.project.id });
     await expect(boss.tool("sessions_overview")).rejects.toThrow();
   } finally {
     for (const stop of cleanup.reverse()) await stop();

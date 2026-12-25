@@ -19,6 +19,8 @@ use crate::util::{exists, id, now, title_from};
 
 pub const VERSION: &str = "0.1.0";
 pub const WIKI_PROJECT: &str = "wiki";
+/// Home of the orchestrators' own threads. Never stored or listed, since it is no project of the user's.
+pub const ORCHESTRATOR_PROJECT: &str = "orchestrator";
 pub const MAX_IMAGES: usize = 10;
 /// Uploads ride in one websocket message, which saturnd caps at 16 MB.
 pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
@@ -354,7 +356,27 @@ impl Core {
         self.pty.shutdown();
     }
 
+    fn orchestrator_project(&self) -> R<Project> {
+        let path = self.paths.data.join("orchestrator");
+        std::fs::create_dir_all(&path)?;
+        Ok(Project {
+            id: ORCHESTRATOR_PROJECT.into(),
+            name: "Orchestrator".into(),
+            repos: vec![Repo {
+                name: "orchestrator".into(),
+                path: path.to_string_lossy().into_owned(),
+                remote: None,
+            }],
+            wiki: None,
+            created_at: 0,
+            hidden: vec![],
+        })
+    }
+
     pub fn project(&self, pid: &str) -> R<Project> {
+        if pid == ORCHESTRATOR_PROJECT {
+            return self.orchestrator_project();
+        }
         self.store
             .project(pid)
             .ok_or_else(|| anyhow::anyhow!("unknown project {pid}"))

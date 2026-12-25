@@ -379,9 +379,14 @@ fn place(names: &HashMap<String, String>, s: &Session) -> String {
         .filter(|b| !b.is_empty())
         .map(|b| format!("@{b}"))
         .unwrap_or_default();
+    let none = if s.project_id == "orchestrator" {
+        "orchestrator"
+    } else {
+        "?"
+    };
     format!(
         "{}{branch}",
-        names.get(&s.project_id).map_or("?", String::as_str)
+        names.get(&s.project_id).map_or(none, String::as_str)
     )
 }
 
