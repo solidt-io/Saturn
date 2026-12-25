@@ -23,7 +23,7 @@ pub enum ClientState {
 
 type Handler = Arc<dyn Fn(&Value) + Send + Sync>;
 type StateHandler = Arc<dyn Fn(ClientState) + Send + Sync>;
-type Pending = oneshot::Sender<Result<Value, String>>;
+type Pending = Box<dyn FnOnce(Result<Value, String>) + Send>;
 
 #[derive(Default)]
 struct Shared {
@@ -116,30 +116,43 @@ impl SaturnClient {
     }
 
     pub async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
-        let rx = {
-            let mut g = self.inner.lock();
-            let Some(conn) = g.conn.clone() else {
-                anyhow::bail!("not connected to saturnd")
-            };
-            let id = self.inner.seq.fetch_add(1, Ordering::Relaxed) + 1;
-            let (tx, rx) = oneshot::channel();
-            g.pending.insert(id, tx);
-            if conn
-                .send(Message::text(
-                    json!({ "id": id, "method": method, "params": params }).to_string(),
-                ))
-                .is_err()
-            {
-                g.pending.remove(&id);
-                anyhow::bail!("not connected to saturnd");
-            }
-            rx
-        };
+        let (tx, rx) = oneshot::channel();
+        self.call_then(method, params, move |r| {
+            let _ = tx.send(r);
+        });
         match rx.await {
-            Ok(Ok(v)) => Ok(v),
-            Ok(Err(message)) => Err(anyhow::anyhow!(message)),
+            Ok(r) => r.map_err(|message| anyhow::anyhow!(message)),
             Err(_) => Err(anyhow::anyhow!("connection closed")),
         }
+    }
+
+    /// Calls `f` with the answer before any later message is read, so an answer and the events around it keep the
+    /// order saturnd sent them in.
+    pub fn call_then(
+        &self,
+        method: &str,
+        params: Value,
+        f: impl FnOnce(Result<Value, String>) + Send + 'static,
+    ) {
+        let id = self.inner.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let request = json!({ "id": id, "method": method, "params": params }).to_string();
+        let refused: Pending = {
+            let mut g = self.inner.lock();
+            match g.conn.clone() {
+                None => Box::new(f),
+                Some(conn) => {
+                    g.pending.insert(id, Box::new(f));
+                    if conn.send(Message::text(request)).is_ok() {
+                        return;
+                    }
+                    match g.pending.remove(&id) {
+                        Some(p) => p,
+                        None => return,
+                    }
+                }
+            }
+        };
+        refused(Err("not connected to saturnd".into()));
     }
 
     pub async fn call_as<T: DeserializeOwned>(
@@ -248,7 +261,7 @@ fn closed(inner: &Arc<Inner>, generation: u64) {
         g.pending.drain().map(|(_, p)| p).collect()
     };
     for p in pending {
-        let _ = p.send(Err("connection closed".into()));
+        p(Err("connection closed".into()));
     }
     inner.set_state(ClientState::Closed);
     schedule_retry(inner);
@@ -305,7 +318,7 @@ fn receive(inner: &Inner, raw: &str) {
             .to_string()),
         None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
     };
-    let _ = p.send(reply);
+    p(reply);
 }
 
 fn truthy(v: &Value) -> bool {
@@ -396,6 +409,37 @@ mod tests {
         c.close();
         assert_eq!(srx.recv().await, Some(ClientState::Closed));
         assert!(c.call("hello", json!({})).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn answers_and_events_keep_their_order() {
+        let fake = Fake::start("tok", |_, params| {
+            Reply::ok(params.clone()).event("ping", params.clone())
+        })
+        .await;
+        let c = SaturnClient::new(&fake.url(), Some("tok"), false).unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let events = tx.clone();
+        let _ = c.on("ping", move |d| {
+            let _ = events.send(("event", d.clone()));
+        });
+        let early = tx.clone();
+        c.call_then("a", json!(0), move |r| {
+            assert_eq!(r.unwrap_err(), "not connected to saturnd");
+            let _ = early.send(("refused", json!(0)));
+        });
+        assert_eq!(rx.recv().await, Some(("refused", json!(0))));
+        c.connect().await.unwrap();
+        for i in 0..50 {
+            let answers = tx.clone();
+            c.call_then("a", json!(i), move |r| {
+                let _ = answers.send(("answer", r.unwrap()));
+            });
+        }
+        for i in 0..50 {
+            assert_eq!(rx.recv().await, Some(("answer", json!(i))));
+            assert_eq!(rx.recv().await, Some(("event", json!(i))));
+        }
     }
 
     #[tokio::test]

@@ -1,0 +1,8 @@
+[package]
+name = "chat-terminal"
+version = "0.1.0"
+description = "The chat as a terminal shows it"
+edition = "2024"
+publish = false
+
+[workspace]
