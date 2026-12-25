@@ -50,4 +50,12 @@ describe("groupProjects", () => {
     const g = groupProjects([project("y", "dup", "git@h:x/d"), project("c", "dup on odin", "git@h:x/d"), project("z", "dup", "git@h:x/d")], machineOf);
     expect(g.map((x) => [x.key, x.projects.map((p) => p.id)])).toEqual([["y", ["y", "z", "c"]]]);
   });
+
+  it("hands back the groups that did not change, so their rows stay in place", () => {
+    const [a, d] = [project("a", "one", "git@h:x/one"), project("d", "two", "git@h:x/two")];
+    const before = groupProjects([a, d], machineOf);
+    const after = groupProjects([{ ...a }, { ...d, name: "renamed" }, project("c", "new")], machineOf, before);
+    expect(after[0]).toBe(before[0]);
+    expect(after.map((g) => g.name)).toEqual(["one", "renamed", "new"]);
+  });
 });

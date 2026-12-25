@@ -1272,8 +1272,10 @@ describe("Saturn desktop", () => {
   });
 
   it("shows and drives sessions on another machine", async () => {
+    const demo = await page.locator(".project-head", { hasText: "demo" }).elementHandle();
     await odinClient.call("projects.add", { paths: [odinRepo] });
     await page.locator(".project-on", { hasText: "odin" }).waitFor();
+    expect(await demo!.evaluate((el) => el.isConnected)).toBe(true);
     await page.getByRole("button", { name: "New shell in infra" }).click();
     const shell = await eventually("a shell on odin", async () => (await odinClient.call("sessions.list", {})).find((s) => s.kind === "shell"));
     expect((await sessions()).some((s) => s.id === shell.id)).toBe(false);

@@ -35,7 +35,7 @@ import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
 import { ProjectSettled, SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
-import { groupProjects } from "../groups.ts";
+import { groupProjects, type Group } from "../groups.ts";
 import { NEEDS_YOU, type Phase, phaseDot, phaseLabel, urgent } from "../phase.ts";
 import { prefs } from "../prefs.ts";
 import { set } from "./ThreadPane.tsx";
@@ -377,7 +377,7 @@ export function Sidebar() {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
     } catch {}
   };
-  const groups = createMemo(() => groupProjects(st.projects, machineOf));
+  const groups = createMemo<Group[]>((before) => groupProjects(st.projects, machineOf, before), []);
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
