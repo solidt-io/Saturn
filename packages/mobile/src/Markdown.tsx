@@ -3,6 +3,8 @@ import type { ReactNode } from "react";
 import { Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import { blocks, spans } from "@saturn/protocol/markdown";
 import type { Block, Span } from "@saturn/protocol/markdown";
+import { FileImage } from "./Images.tsx";
+import type { FileSource } from "./Images.tsx";
 import { mono, useColors } from "./theme.ts";
 import type { Colors } from "./theme.ts";
 
@@ -35,12 +37,24 @@ function inline(text: string, c: Colors): ReactNode[] {
             {s.kids.map(draw)}
           </Text>
         );
+      case "image":
+        return s.alt || s.path;
     }
   };
   return spans(text).map(draw);
 }
 
-function block(b: Block, i: number, c: Colors): ReactNode {
+type Picture = Extract<Span, { t: "image" }>;
+
+/** The images in a text, drawn under it since a Text cannot hold them. */
+function Pictures({ text, from }: { text: string; from?: FileSource }) {
+  if (!from) return null;
+  return spans(text)
+    .filter((x): x is Picture => x.t === "image")
+    .map((x, i) => <FileImage key={i} from={from} path={x.path} alt={x.alt} />);
+}
+
+function block(b: Block, i: number, c: Colors, from?: FileSource): ReactNode {
   const body = { color: c.text, fontSize: 16, lineHeight: 23 };
   switch (b.t) {
     case "code":
@@ -65,9 +79,12 @@ function block(b: Block, i: number, c: Colors): ReactNode {
           {b.items.map((it, j) => (
             <View key={j} style={{ flexDirection: "row", gap: 8 }}>
               <Text style={[body, { color: c.sec, minWidth: b.ordered ? 20 : 10 }]}>{b.ordered ? `${j + 1}.` : "•"}</Text>
-              <Text selectable style={[body, { flex: 1 }]}>
-                {inline(it, c)}
-              </Text>
+              <View style={{ flex: 1, gap: 6 }}>
+                <Text selectable style={body}>
+                  {inline(it, c)}
+                </Text>
+                <Pictures text={it} from={from} />
+              </View>
             </View>
           ))}
         </View>
@@ -98,17 +115,20 @@ function block(b: Block, i: number, c: Colors): ReactNode {
       );
     case "p":
       return (
-        <Text key={i} selectable style={body}>
-          {inline(b.text, c)}
-        </Text>
+        <View key={i} style={{ gap: 6 }}>
+          <Text selectable style={body}>
+            {inline(b.text, c)}
+          </Text>
+          <Pictures text={b.text} from={from} />
+        </View>
       );
   }
 }
 
-export const Markdown = memo(function Markdown(p: { text: string }) {
+export const Markdown = memo(function Markdown(p: { text: string; from?: FileSource }) {
   const c = useColors();
-  return <View style={{ gap: 10 }}>{blocks(p.text).map((b, i) => block(b, i, c))}</View>;
-});
+  return <View style={{ gap: 10 }}>{blocks(p.text).map((b, i) => block(b, i, c, p.from))}</View>;
+}, (a, b) => a.text === b.text && a.from?.item === b.from?.item && a.from?.session === b.from?.session && a.from?.machine === b.from?.machine);
 
 const s = StyleSheet.create({
   code: { borderRadius: 8, borderWidth: StyleSheet.hairlineWidth, flexGrow: 0 },

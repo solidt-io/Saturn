@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use rusqlite::{Connection, OpenFlags, Params};
 use saturn_base::git::current_branch;
+use saturn_base::images::ImageStore;
 use saturn_base::paths::home;
 use saturn_base::protocol::*;
 use saturn_chat::claude::{claude_transcript, projects_dir};
@@ -58,31 +59,44 @@ fn json_rows(db: &Connection, sql: &str, args: impl Params) -> R<Vec<Value>> {
     Ok(out)
 }
 
-fn item(m: &Value) -> Option<ChatItem> {
+/// T3 names an attachment's file after its id and its kind.
+fn attached(a: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<String> {
+    let id = a["id"].as_str().filter(|_| a["type"] == "image")?;
+    ["png", "jpg", "jpeg", "gif", "webp"]
+        .iter()
+        .find_map(|ext| store?.file(&dir.join(format!("{id}.{ext}")).to_string_lossy()))
+}
+
+fn item(m: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<ChatItem> {
     let id = m["id"].as_str()?.to_string();
     let mut parts: Vec<String> = text(&m["text"]).into_iter().collect();
+    let mut images = Vec::new();
     for a in m["attachments"].as_array().into_iter().flatten() {
+        if let Some(id) = attached(a, dir, store) {
+            images.push(id);
+            continue;
+        }
         parts.push(format!(
             "[attached: {}]",
             a["name"].as_str().unwrap_or("file")
         ));
     }
     let text = parts.join("\n\n");
-    if text.trim().is_empty() {
+    if text.trim().is_empty() && images.is_empty() {
         return None;
     }
     match m["role"].as_str()? {
         "user" => Some(ChatItem::User {
             id,
             text,
-            images: None,
+            images: (!images.is_empty()).then_some(images),
         }),
         "assistant" => Some(ChatItem::Assistant { id, text }),
         _ => None,
     }
 }
 
-fn thread(db: &Connection, t: &Value) -> R<Option<Thread>> {
+fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) -> R<Option<Thread>> {
     if !t["deletedAt"].is_null() || t["lineage"]["relationshipToParent"] == "subagent" {
         return Ok(None);
     }
@@ -122,7 +136,7 @@ fn thread(db: &Connection, t: &Value) -> R<Option<Thread>> {
         [&id],
     )?
     .iter()
-    .filter_map(item)
+    .filter_map(|m| item(m, dir, store))
     .collect();
     if items.is_empty() && ref_.is_none() {
         return Ok(None);
@@ -157,12 +171,13 @@ fn thread(db: &Connection, t: &Value) -> R<Option<Thread>> {
     }))
 }
 
-fn read(file: &Path) -> R<T3> {
+fn read(file: &Path, store: Option<&ImageStore>) -> R<T3> {
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("cannot open {}", file.display()))?;
     db.busy_timeout(std::time::Duration::from_secs(10))?;
     // One transaction, so a T3 that is still running cannot change what is read halfway.
     db.execute_batch("begin")?;
+    let dir = file.with_file_name("attachments");
     let load = || -> R<T3> {
         let mut st =
             db.prepare("select project_id, title, workspace_root from projection_projects")?;
@@ -175,7 +190,7 @@ fn read(file: &Path) -> R<T3> {
             "select payload_json from orchestration_v2_projection_threads order by created_at",
             [],
         )? {
-            threads.extend(thread(&db, &t)?);
+            threads.extend(thread(&db, &t, &dir, store)?);
         }
         Ok(T3 { projects, threads })
     };
@@ -203,7 +218,7 @@ impl Core {
     /// Sessions keep an id made from the T3 thread's, so running this again only brings what is new.
     pub fn import_t3(&self, file: Option<&str>, dry_run: bool) -> R<ImportResult> {
         let file = file.map_or_else(|| home().join(".t3/userdata/statev2.sqlite"), PathBuf::from);
-        let t3 = read(&file)?;
+        let t3 = read(&file, (!dry_run).then_some(&self.images))?;
         let mut out = ImportResult {
             dry_run,
             source: file.to_string_lossy().into_owned(),

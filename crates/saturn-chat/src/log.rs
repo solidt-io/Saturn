@@ -31,6 +31,7 @@ pub enum ChatEvent {
         session_id: String,
         busy: bool,
         approvals: Vec<ChatApproval>,
+        background: usize,
     },
     Ref {
         session_id: String,
@@ -80,9 +81,10 @@ impl ChatEvent {
                 session_id,
                 busy,
                 approvals,
+                background,
             } => (
                 "chat.status",
-                json!({ "sessionId": session_id, "busy": busy, "approvals": approvals }),
+                json!({ "sessionId": session_id, "busy": busy, "approvals": approvals, "background": background }),
             ),
             Self::PlanLimits { .. }
             | Self::Ref { .. }
@@ -168,6 +170,7 @@ impl Items for ItemBuffer {
                 detail,
                 output: Some(o),
                 status,
+                images,
             } if !o.is_empty() => ChatItem::Tool {
                 id,
                 name,
@@ -175,6 +178,7 @@ impl Items for ItemBuffer {
                 detail,
                 output: Some(tail(o)),
                 status,
+                images,
             },
             other => other,
         };
@@ -212,6 +216,7 @@ pub struct ChatLog {
     buf: ItemBuffer,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
+    background: usize,
     pub ready: bool,
     session_id: String,
     sink: Sink,
@@ -233,6 +238,7 @@ fn mask_item(item: ChatItem, secrets: &[String]) -> ChatItem {
             detail,
             output,
             status,
+            images,
         } => ChatItem::Tool {
             id,
             name,
@@ -240,6 +246,7 @@ fn mask_item(item: ChatItem, secrets: &[String]) -> ChatItem {
             detail: m(detail),
             output: output.map(m),
             status,
+            images,
         },
         ChatItem::User { id, text, images } => ChatItem::User {
             id,
@@ -266,6 +273,7 @@ impl ChatLog {
             buf: ItemBuffer::new(),
             busy: false,
             approvals: Vec::new(),
+            background: 0,
             ready: false,
             session_id: session_id.into(),
             sink,
@@ -303,6 +311,7 @@ impl ChatLog {
             items: self.buf.items().to_vec(),
             busy: self.busy,
             approvals: self.approvals.clone(),
+            background: self.background,
             ready: self.ready,
         }
     }
@@ -372,6 +381,17 @@ impl ChatLog {
         self.status();
     }
 
+    pub fn background(&self) -> usize {
+        self.background
+    }
+
+    pub fn set_background(&mut self, n: usize) {
+        if n != self.background {
+            self.background = n;
+            self.status();
+        }
+    }
+
     pub fn ask(&mut self, a: ChatApproval) {
         self.approvals.retain(|x| x.id != a.id);
         self.approvals.push(a);
@@ -395,6 +415,7 @@ impl ChatLog {
             session_id: self.session_id.clone(),
             busy: self.busy,
             approvals: self.approvals.clone(),
+            background: self.background,
         });
     }
 
@@ -474,6 +495,7 @@ mod tests {
             detail: "".into(),
             output: Some("x".repeat(OUTPUT_LIMIT)),
             status: ToolStatus::Running,
+            images: vec![],
         });
         b.append("t", "yz");
         let Some(ChatItem::Tool {
@@ -559,6 +581,7 @@ mod tests {
             detail: "".into(),
             output: Some("\"Token?\"=\"sk-123\"".into()),
             status: ToolStatus::Done,
+            images: vec![],
         });
         log.upsert(ChatItem::Assistant {
             id: "a".into(),

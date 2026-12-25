@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
 import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion } from "@saturn/protocol";
+import { StoredImages } from "./Images.tsx";
+import type { FileSource } from "./Images.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { call, useStore } from "./store.ts";
 import { toneColor, toneLabel, toneOf } from "./status.ts";
@@ -10,12 +12,14 @@ import { mono, useColors } from "./theme.ts";
 type Tool = Extract<ChatItem, { kind: "tool" }>;
 type User = Extract<ChatItem, { kind: "user" }>;
 
-export function UserBubble({ item }: { item: User }) {
+/** Without `machine` it is a saved copy, which has no images. */
+export function UserBubble({ item, machine }: { item: User; machine?: string }) {
   const c = useColors();
   const n = item.images?.length ?? 0;
   return (
     <View style={[s.user, { backgroundColor: c.userBubble }]}>
-      {n > 0 && <Text style={{ color: c.text, opacity: 0.8, fontSize: 13 }}>{n === 1 ? "1 image" : `${n} images`}</Text>}
+      {n > 0 && machine && <StoredImages machine={machine} ids={item.images!} />}
+      {n > 0 && !machine && <Text style={{ color: c.text, opacity: 0.8, fontSize: 13 }}>{n === 1 ? "1 image" : `${n} images`}</Text>}
       {!!item.text && (
         <Text selectable style={{ color: c.text, fontSize: 16, lineHeight: 23 }}>
           {item.text}
@@ -25,10 +29,10 @@ export function UserBubble({ item }: { item: User }) {
   );
 }
 
-export function Assistant({ text }: { text: string }) {
+export function Assistant({ text, from }: { text: string; from?: FileSource }) {
   return (
     <View style={s.assistant}>
-      <Markdown text={text} />
+      <Markdown text={text} from={from} />
     </View>
   );
 }
@@ -60,12 +64,12 @@ function Pre({ text }: { text: string }) {
   );
 }
 
-export function ToolRow({ item, expanded }: { item: Tool; expanded: boolean }) {
+export function ToolRow({ item, expanded, machine }: { item: Tool; expanded: boolean; machine: string }) {
   const c = useColors();
   const [open, setOpen] = useState(expanded);
   const icon = item.status === "running" ? "…" : item.status === "error" ? "✗" : "✓";
   const color = item.status === "error" ? c.red : item.status === "running" ? c.acc : c.ter;
-  return (
+  const row = (
     <Fold
       open={open}
       onToggle={() => setOpen(!open)}
@@ -83,6 +87,15 @@ export function ToolRow({ item, expanded }: { item: Tool; expanded: boolean }) {
       {!!item.detail && item.detail !== item.summary && <Pre text={item.detail} />}
       {!!item.output && <Pre text={item.output} />}
     </Fold>
+  );
+  if (!item.images?.length) return row;
+  return (
+    <View style={{ gap: 6 }}>
+      {row}
+      <View style={{ paddingHorizontal: 38 }}>
+        <StoredImages machine={machine} ids={item.images} />
+      </View>
+    </View>
   );
 }
 

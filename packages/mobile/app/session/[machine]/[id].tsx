@@ -15,7 +15,7 @@ import { describe } from "../../../src/status.ts";
 import { useColors } from "../../../src/theme.ts";
 import { HeaderButton, Banner, Button } from "../../../src/ui.tsx";
 
-type Row = { key: string; item: ChatItem; task: string | null } | { key: string; working: true };
+type Row = { key: string; item: ChatItem; task: string | null } | { key: string; working: boolean };
 
 /** ACP agents can only be opened in their CLI, or back, when their config says how. */
 function canSwitch(s: Session, m: Machine): boolean {
@@ -178,9 +178,9 @@ function ChatView({ machine, id, draft }: { machine: string; id: string; draft: 
       if (it.kind === "reasoning" && (reasoning === "hidden" || !it.text) && !(chat.busy && it.id === lastId)) continue;
       out.push({ key: it.id, item: it, task: tasks.get(it.id) ?? null });
     }
-    if (chat.busy && !chat.approvals.length) out.push({ key: "working", working: true });
+    if (!chat.approvals.length && (chat.busy || chat.background)) out.push({ key: "working", working: chat.busy });
     return out.reverse();
-  }, [chat.items, chat.busy, chat.approvals.length, tools, reasoning, tasks, lastId]);
+  }, [chat.items, chat.busy, chat.background, chat.approvals.length, tools, reasoning, tasks, lastId]);
 
   return (
     <KeyboardAvoidingView behavior="padding" keyboardVerticalOffset={header} style={{ flex: 1 }}>
@@ -196,21 +196,21 @@ function ChatView({ machine, id, draft }: { machine: string; id: string; draft: 
           if ("working" in r)
             return (
               <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 16, alignItems: "center" }}>
-                <ActivityIndicator size="small" />
-                <Text style={{ color: c.sec }}>Working…</Text>
+                {r.working && <ActivityIndicator size="small" />}
+                <Text style={{ color: c.sec }}>{r.working ? "Working…" : `${chat.background} running in the background`}</Text>
               </View>
             );
           const it = r.item;
           if (r.task) return <TaskRow machine={machine} id={r.task} />;
           switch (it.kind) {
             case "user":
-              return <UserBubble item={it} />;
+              return <UserBubble item={it} machine={machine} />;
             case "assistant":
-              return <Assistant text={it.text} />;
+              return <Assistant text={it.text} from={{ machine, session: id, item: it.id }} />;
             case "reasoning":
               return <Reasoning text={it.text} live={chat.busy && it.id === lastId} expanded={reasoning === "expanded"} />;
             case "tool":
-              return <ToolRow item={it} expanded={tools === "expanded"} />;
+              return <ToolRow item={it} machine={machine} expanded={tools === "expanded"} />;
             case "notice":
               return <Notice text={it.text} tone={it.tone} />;
           }

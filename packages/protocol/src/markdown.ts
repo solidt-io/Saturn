@@ -13,7 +13,9 @@ export type Span =
   | { t: "code"; text: string }
   | { t: "strong"; kids: Span[] }
   | { t: "em"; kids: Span[] }
-  | { t: "link"; href: string; kids: Span[] };
+  | { t: "link"; href: string; kids: Span[] }
+  /** An image file on the agent's machine. */
+  | { t: "image"; path: string; alt: string };
 
 const cells = (line: string): string[] =>
   line
@@ -87,7 +89,18 @@ export function blocks(src: string): Block[] {
   return out;
 }
 
-const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(([^)\s]+)\)|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+/** A web image becomes a link: loading it by itself would tell its server what the chat holds. */
+function image(alt: string, src: string): Span {
+  if (/^https?:/i.test(src)) return { t: "link", href: src, kids: [{ t: "text", text: alt || src }] };
+  if (/^data:/i.test(src)) return { t: "text", text: alt || "image" };
+  let path = src.replace(/^file:\/\//i, "");
+  try {
+    path = decodeURI(path);
+  } catch {}
+  return { t: "image", path, alt };
+}
+
+const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|!\[([^\]\n]*)\]\((?:<([^>\n]+)>|((?:[^()\n]|\([^()\n]*\))+?))(?:\s+"[^"\n]*")?\)|\*\*([^*]+)\*\*|__([^_]+)__|\[([^\]]+)\]\(([^)\s]+)\)|(?<![\w*])\*(?!\s)([^*\n]+?)\*(?!\w)|(?<!\w)_(?!\s)([^_\n]+?)_(?!\w)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
 
 export function spans(text: string): Span[] {
   const out: Span[] = [];
@@ -95,10 +108,11 @@ export function spans(text: string): Span[] {
   for (const m of text.matchAll(INLINE)) {
     if (m.index > last) out.push({ t: "text", text: text.slice(last, m.index) });
     if (m[1]) out.push({ t: "code", text: m[2] });
-    else if (m[3] || m[4]) out.push({ t: "strong", kids: spans(m[3] ?? m[4]) });
-    else if (m[5]) out.push({ t: "link", href: m[6], kids: spans(m[5]) });
-    else if (m[7] || m[8]) out.push({ t: "em", kids: spans(m[7] ?? m[8]) });
-    else if (m[9]) out.push({ t: "link", href: m[9], kids: [{ t: "text", text: m[9] }] });
+    else if (m[4] || m[5]) out.push(image(m[3], (m[4] ?? m[5]).trim()));
+    else if (m[6] || m[7]) out.push({ t: "strong", kids: spans(m[6] ?? m[7]) });
+    else if (m[8]) out.push({ t: "link", href: m[9], kids: spans(m[8]) });
+    else if (m[10] || m[11]) out.push({ t: "em", kids: spans(m[10] ?? m[11]) });
+    else if (m[12]) out.push({ t: "link", href: m[12], kids: [{ t: "text", text: m[12] }] });
     last = m.index + m[0].length;
   }
   if (last < text.length) out.push({ t: "text", text: text.slice(last) });

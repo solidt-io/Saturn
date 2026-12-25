@@ -54,7 +54,28 @@ if (!args.includes("--input-format")) {
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
-      else if (text.includes("question")) {
+      else if (text.startsWith("picture")) {
+        // Reads an image, links to a file, and leaves a command running.
+        const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        const call = { type: "assistant", uuid: `p${process.pid}-${n}`, message: { id: `pm${process.pid}-${n}`, role: "assistant", content: [{ type: "tool_use", id: `tu-pic${n}`, name: "Read", input: { file_path: "shot.png" } }] } };
+        const result = { type: "user", uuid: `r${process.pid}-${n}`, message: { role: "user", content: [{ type: "tool_result", tool_use_id: `tu-pic${n}`, content: [{ type: "image", source: { type: "base64", media_type: "image/png", data } }] }] } };
+        for (const m of [call, result]) {
+          out(m);
+          log(m);
+        }
+        out({ type: "system", subtype: "background_tasks_changed", tasks: [{ id: "b1" }] });
+        reply("Here it is: ![the shot](shot.png)");
+      } else if (text === "keep working") {
+        out({ type: "stream_event", event: { type: "message_start", message: { id: `busy${process.pid}` } } });
+      } else if (text === "wake up") {
+        // What the real CLI does when a background command ends after the turn.
+        reply("on it");
+        setTimeout(() => {
+          out({ type: "system", subtype: "background_tasks_changed", tasks: [] });
+          out({ type: "stream_event", event: { type: "message_start", message: { id: `own${process.pid}` } } });
+          setTimeout(() => reply("the command ended"), 300);
+        }, 300);
+      } else if (text.includes("question")) {
         const input = {
           questions: [
             { question: "Which color?", header: "Color", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue", description: "cold" }] },

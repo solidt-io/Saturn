@@ -292,7 +292,7 @@ async function loadLive(machine: string | null): Promise<void> {
   setSt(
     produce((d) => {
       for (const id of Object.keys(d.live)) if ((d.owner[id] ?? null) === machine) delete d.live[id];
-      for (const x of list) d.live[x.sessionId] = { busy: x.busy, approvals: x.approvals };
+      for (const x of list) d.live[x.sessionId] = { busy: x.busy, background: x.background, approvals: x.approvals };
     }),
   );
 }
@@ -590,7 +590,7 @@ function wire(c: SaturnClient, machine: string | null): void {
   });
   c.on("chat.reset", (x) => {
     setSt("chats", x.sessionId, reconcile(x));
-    setSt("live", x.sessionId, { busy: x.busy, approvals: x.approvals });
+    setSt("live", x.sessionId, { busy: x.busy, background: x.background, approvals: x.approvals });
   });
   c.on("chat.item", ({ sessionId, item }) => {
     if (!st.chats[sessionId]) return;
@@ -623,9 +623,9 @@ function wire(c: SaturnClient, machine: string | null): void {
   c.on("chat.suggestion", ({ sessionId, enabled, text }) => {
     if (st.chats[sessionId]) setSt("chats", sessionId, { suggestions: enabled, suggestion: text });
   });
-  c.on("chat.status", ({ sessionId, busy, approvals }) => {
-    if (st.chats[sessionId]) setSt("chats", sessionId, { busy, approvals, ...(busy ? { suggestion: null } : {}) });
-    setSt("live", sessionId, { busy, approvals });
+  c.on("chat.status", ({ sessionId, busy, background, approvals }) => {
+    if (st.chats[sessionId]) setSt("chats", sessionId, { busy, background, approvals, ...(busy ? { suggestion: null } : {}) });
+    setSt("live", sessionId, { busy, background, approvals });
   });
   c.on("project.changed", (p) => {
     if (machine && p.id === WIKI) return;
@@ -833,7 +833,7 @@ export function loadChat(id: string): Promise<void> {
   const load = call("chat.get", { id })
     .then((c) => {
       setSt("chats", id, reconcile(c));
-      setSt("live", id, { busy: c.busy, approvals: c.approvals });
+      setSt("live", id, { busy: c.busy, background: c.background, approvals: c.approvals });
     })
     .catch((e: Error) => toast(e.message, "error"))
     .finally(() => loadingChats.delete(id));

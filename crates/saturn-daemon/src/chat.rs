@@ -72,6 +72,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                 session_id,
                 busy,
                 approvals,
+                ..
             } => {
                 if let Some((name, data)) = ev.wire() {
                     c.emitter().emit(name, &data);

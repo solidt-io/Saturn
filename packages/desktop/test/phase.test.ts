@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ChatApproval, Session } from "@saturn/protocol";
-import { cue, phaseOf, urgent } from "../src/phase.ts";
+import { cue, phaseLabel, phaseOf, urgent } from "../src/phase.ts";
 
 const session = (over: Partial<Session> = {}): Session => ({
   id: "s1",
@@ -57,6 +57,15 @@ describe("phaseOf", () => {
     expect(phaseOf(session({ lastActivity: 200 }), undefined, undefined)).toBe("idle");
   });
 
+  it("tells what runs in the background apart from working, once its answer is seen", () => {
+    const live = { busy: false, background: 2, approvals: [] };
+    expect(phaseOf(session(), live, 100)).toBe("background");
+    expect(phaseLabel("background", session(), live)).toBe("2 running in the background");
+    expect(phaseOf(session(), { ...live, busy: true }, 100)).toBe("working");
+    expect(phaseOf(session({ lastActivity: 200 }), live, 100)).toBe("done");
+    expect(phaseLabel("done", session(), live)).toBe("Done · 2 running in the background");
+  });
+
   it("never marks a shell done", () => {
     expect(phaseOf(session({ kind: "shell", lastActivity: 200 }), undefined, 100)).toBe("idle");
   });
@@ -84,6 +93,8 @@ describe("cue", () => {
   it("chimes when an agent's turn ends, but not for a shell", () => {
     expect(cue("working", "done", true)).toBe("done");
     expect(cue("working", "idle", true)).toBe("done");
+    expect(cue("working", "background", true)).toBe("done");
+    expect(cue("background", "idle", true)).toBe(null);
     expect(cue("working", "idle", false)).toBe(null);
     expect(cue("approval", "working", true)).toBe(null);
   });

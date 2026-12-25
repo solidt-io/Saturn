@@ -2,13 +2,14 @@ pub(crate) mod bots;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use saturn_base::agents::{agent_binary, with_installed};
+use saturn_base::agents::with_installed;
 use saturn_base::argv::{display, fill_template, quote, vars};
 use saturn_base::config::{
     app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
 };
 use saturn_base::git::{branches, current_branch, default_branch};
 use saturn_base::pair::{local_only, pair_link, reach_url};
+use saturn_base::images::read_picture;
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
 use saturn_base::token::read_token;
@@ -30,6 +31,12 @@ fn ok<T: serde::Serialize>(v: T) -> R<Value> {
 #[derive(Deserialize)]
 struct Id {
     id: String,
+}
+
+#[derive(Deserialize)]
+struct ImageFile {
+    id: String,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -974,6 +981,17 @@ impl Core {
                 let a: Id = p(params)?;
                 ok(c.images.read(&a.id)?)
             }
+            "images.file" => {
+                let a: ImageFile = p(params)?;
+                let s = c.session(&a.id)?;
+                let path = if a.path.starts_with("~/") {
+                    expand_home(&a.path)
+                } else {
+                    a.path
+                };
+                let path = std::path::Path::new(&s.cwd).join(path);
+                ok(read_picture(&path)?)
+            }
             "chat.switch" => {
                 let a: ChatSwitch = p(params)?;
                 c.workers.revoke(&a.id).await;
@@ -1268,15 +1286,7 @@ impl Core {
 
             "agents.list" => {
                 let mut list = with_installed(&c.config().agents, None);
-                for a in list.iter_mut().filter(|a| {
-                    a.chat == Some(ChatDriver::Pi)
-                        && a.models.is_empty()
-                        && a.installed == Some(true)
-                }) {
-                    if let Some(bin) = agent_binary(&a.run) {
-                        a.models = saturn_chat::pi::pi_models(&bin).await;
-                    }
-                }
+                saturn_chat::models::fill_models(&mut list).await;
                 ok(list)
             }
             "compose.preview" => {

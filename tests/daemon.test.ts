@@ -401,6 +401,44 @@ describe("saturnd", () => {
     await expect(client.call("chat.switch", { id: sid, agent: "echo" })).rejects.toThrow(/no chat view/);
   });
 
+  it("shows the images an agent reads and links to, and what it left in the background", async () => {
+    const png = { mediaType: "image/png", data: PNG };
+    const quiet = (sid: () => string) => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid() && !e.busy && resolve()));
+    let sid = "";
+    const first = quiet(() => sid);
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "picture please", view: "chat" });
+    sid = s.id;
+    await first;
+    const chat = await client.call("chat.get", { id: sid });
+    const tool = chat.items.find((i) => i.kind === "tool")!;
+    expect(tool).toMatchObject({ name: "Read", status: "done", output: "" });
+    expect(await client.call("images.get", { id: tool.images![0] })).toMatchObject({ mediaType: "image/png" });
+    expect(chat).toMatchObject({ busy: false, background: 1 });
+    expect((await client.call("chat.statuses", {})).find((x) => x.sessionId === sid)).toMatchObject({ busy: false, background: 1 });
+
+    writeFileSync(join(s.cwd, "shot.png"), Buffer.from(PNG, "base64"));
+    writeFileSync(join(s.cwd, "secret.txt"), "no");
+    expect(await client.call("images.file", { id: sid, path: "shot.png" })).toEqual(png);
+    expect(await client.call("images.file", { id: sid, path: join(s.cwd, "shot.png") })).toEqual(png);
+    await expect(client.call("images.file", { id: sid, path: "secret.txt" })).rejects.toThrow();
+    await expect(client.call("images.file", { id: sid, path: "gone.png" })).rejects.toThrow();
+    rmSync(join(s.cwd, "shot.png"));
+    rmSync(join(s.cwd, "secret.txt"));
+
+    // Claude goes on by itself when a background command ends.
+    const states: string[] = [];
+    client.on("chat.status", (e) => e.sessionId === sid && states.push(`${e.busy} ${e.background}`));
+    await client.call("chat.send", { id: sid, text: "wake up" });
+    for (let i = 0; i < 80 && (await client.call("chat.get", { id: sid })).items.at(-1)!.kind !== "notice"; i++) {
+      const last = (await client.call("chat.get", { id: sid })).items.at(-1)!;
+      if ("text" in last && last.text === "the command ended") break;
+      await Bun.sleep(50);
+    }
+    await Bun.sleep(100);
+    expect(states.filter((x, i) => x !== states[i - 1])).toEqual(["true 1", "false 1", "false 0", "true 0", "false 0"]);
+    await client.call("sessions.archive", { id: sid, archived: true });
+  });
+
   it("sends images to chat agents and keeps them in the history", async () => {
     const png = { mediaType: "image/png", data: PNG };
     const bytes = Buffer.from(PNG, "base64").length;

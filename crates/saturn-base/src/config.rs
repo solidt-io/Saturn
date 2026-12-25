@@ -107,6 +107,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             "claude",
             "claude --model {model} {prompt}",
             &[
+                "claude-opus-5-6",
                 "claude-opus-5-5",
                 "claude-sonnet-5-5",
                 "claude-fable-5-2",
@@ -120,6 +121,7 @@ pub fn default_agents() -> Vec<AgentDef> {
             "codex",
             "codex -m {model} {prompt}",
             &[
+                "gpt-6.3-astra",
                 "gpt-6.2-sol",
                 "gpt-6.2-astra",
                 "gpt-6.1-sol",

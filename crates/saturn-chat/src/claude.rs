@@ -103,11 +103,12 @@ fn tool_detail(name: &str, input: &Json) -> String {
     }
 }
 
-fn result_text(content: &Value) -> String {
+fn result_text(content: &Value, pictured: bool) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(a) => a
             .iter()
+            .filter(|c| !pictured || obj(c).str("type") != "image")
             .map(|c| match obj(c).str("type") {
                 "text" => obj(c).str("text").to_string(),
                 "image" => "[image]".into(),
@@ -176,12 +177,57 @@ impl ClaudeReader {
         }
     }
 
+    fn image(&self, block: &Json) -> Option<String> {
+        let src = block.obj("source");
+        if block.str("type") != "image" || src.str("type") != "base64" {
+            return None;
+        }
+        self.images
+            .as_ref()?
+            .inline(src.str("media_type"), src.str("data"))
+    }
+
+    /// What the user sent while a turn ran: Claude Code writes it as an attachment, not as a user message.
+    fn queued(&mut self, items: &mut dyn Items, m: &Json) {
+        let a = m.obj("attachment");
+        if a.str("type") != "queued_command" || a.str("commandMode") != "prompt" {
+            return;
+        }
+        let mut images = Vec::new();
+        let text = match a.val("prompt") {
+            Value::String(s) => s.clone(),
+            Value::Array(blocks) => {
+                images.extend(blocks.iter().filter_map(|b| self.image(obj(b))));
+                blocks
+                    .iter()
+                    .map(obj)
+                    .filter(|b| b.str("type") == "text")
+                    .map(|b| b.str("text"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            _ => return,
+        };
+        if hidden_user_text(&text) || text.is_empty() && images.is_empty() {
+            return;
+        }
+        let id = self.fallback_id(m);
+        items.upsert(ChatItem::User {
+            id,
+            text,
+            images: (!images.is_empty()).then_some(images),
+        });
+    }
+
     pub fn message(&mut self, items: &mut dyn Items, m: &Json) {
         if m.val("isSidechain") == &Value::Bool(true)
             || m.val("isMeta") == &Value::Bool(true)
             || truthy(m.val("parent_tool_use_id"))
         {
             return;
+        }
+        if m.str("type") == "attachment" {
+            return self.queued(items, m);
         }
         let msg = m.obj("message");
         let content = msg.val("content");
@@ -238,28 +284,24 @@ impl ClaudeReader {
                             } else {
                                 ToolStatus::Done
                             };
+                            let images: Vec<String> = c
+                                .arr("content")
+                                .iter()
+                                .filter_map(|b| self.image(obj(b)))
+                                .collect();
                             items.upsert(ChatItem::Tool {
                                 id,
                                 name,
                                 summary,
                                 detail,
-                                output: Some(result_text(c.val("content"))),
+                                output: Some(result_text(c.val("content"), !images.is_empty())),
                                 status,
+                                images,
                             });
                         }
                     }
                     "text" if !hidden_user_text(c.str("text")) => texts.push(c.str("text").into()),
-                    "image" => {
-                        if let Some(store) = &self.images {
-                            let src = c.obj("source");
-                            if src.str("type") == "base64"
-                                && let Some(id) =
-                                    store.inline(src.str("media_type"), src.str("data"))
-                            {
-                                images.push(id);
-                            }
-                        }
-                    }
+                    "image" => images.extend(self.image(c)),
                     _ => {}
                 }
             }
@@ -305,9 +347,14 @@ impl ClaudeReader {
                 "tool_use" => {
                     let name = c.str("name");
                     let input = c.obj("input");
-                    let (output, status) = match items.get(c.str("id")) {
-                        Some(ChatItem::Tool { output, status, .. }) => (output.clone(), *status),
-                        _ => (None, ToolStatus::Running),
+                    let (output, status, images) = match items.get(c.str("id")) {
+                        Some(ChatItem::Tool {
+                            output,
+                            status,
+                            images,
+                            ..
+                        }) => (output.clone(), *status, images.clone()),
+                        _ => (None, ToolStatus::Running, Vec::new()),
                     };
                     items.upsert(ChatItem::Tool {
                         id: c.str("id").into(),
@@ -316,6 +363,7 @@ impl ClaudeReader {
                         detail: tool_detail(name, input),
                         output,
                         status,
+                        images,
                     });
                 }
                 _ => {}
@@ -616,8 +664,20 @@ impl Shared {
         };
         match m.str("type") {
             "rate_limit_event" => log.plan_limits("claude", m.val("rate_limit_info").clone()),
-            "stream_event" => st.reader.stream(&mut *log, m),
+            "stream_event" => {
+                // Claude starts a turn by itself when something it left in the background ends.
+                if m.obj("event").str("type") == "message_start"
+                    && !truthy(m.val("parent_tool_use_id"))
+                    && !self.stopping.load(Ordering::SeqCst)
+                {
+                    log.set_busy(true);
+                }
+                st.reader.stream(&mut *log, m)
+            }
             "user" | "assistant" => st.reader.message(&mut *log, m),
+            "system" if m.str("subtype") == "background_tasks_changed" => {
+                log.set_background(m.arr("tasks").len())
+            }
             "prompt_suggestion" if !self.stopping.load(Ordering::SeqCst) => {
                 log.suggest(m.str("suggestion"))
             }
@@ -708,6 +768,7 @@ impl Shared {
         // A stopped driver may already have a successor writing to the same log.
         if !stopping && let Ok(mut log) = self.hooks.log.lock() {
             log.set_busy(false);
+            log.set_background(0);
         }
         (self.hooks.exit)(exit_message("claude", stopping, code, stderr));
     }
@@ -890,6 +951,33 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn shows_what_was_sent_while_a_turn_ran() {
+        let mut buf = ItemBuffer::new();
+        let mut r = ClaudeReader::new("/repo", None);
+        let queued = |id: &str, mode: &str, prompt: Value| {
+            m(
+                json!({ "type": "attachment", "uuid": id, "attachment": { "type": "queued_command", "commandMode": mode, "prompt": prompt } }),
+            )
+        };
+        r.message(&mut buf, &queued("a", "prompt", json!("also this")));
+        r.message(&mut buf, &queued("b", "task-notification", json!("done")));
+        r.message(
+            &mut buf,
+            &queued(
+                "c",
+                "prompt",
+                json!([{ "type": "text", "text": "and that" }]),
+            ),
+        );
+        let user = |id: &str, text: &str| ChatItem::User {
+            id: id.into(),
+            text: text.into(),
+            images: None,
+        };
+        assert_eq!(buf.items(), [user("a", "also this"), user("c", "and that")]);
     }
 
     #[test]

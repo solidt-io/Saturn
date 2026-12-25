@@ -298,6 +298,9 @@ pub enum ChatItem {
         detail: String,
         output: Option<String>,
         status: ToolStatus,
+        /// Pictures in the result, such as a screenshot the agent took or an image it read.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<String>,
     },
     Notice {
         id: String,
@@ -376,6 +379,9 @@ pub struct ChatState {
     pub items: Vec<ChatItem>,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
+    /// Commands and agents still running in the background, also after the turn that started them ended.
+    #[serde(default)]
+    pub background: usize,
     /// False while the history is still being loaded from the agent.
     pub ready: bool,
 }
@@ -387,6 +393,8 @@ pub struct ChatStatus {
     pub session_id: String,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
+    #[serde(default)]
+    pub background: usize,
 }
 
 /// The delegate tool answers with this phrase; the chat finds the task's card by it, also in history loaded from the agent.

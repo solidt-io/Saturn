@@ -200,7 +200,7 @@ function SessionRow({ row }: { row: Row }) {
         <Text numberOfLines={1} style={{ color: t === "waiting" ? c.orange : c.sec, fontSize: 14 }}>
           {offline
             ? "Offline · Read only"
-            : t === "waiting" || t === "working"
+            : t === "waiting" || t === "working" || t === "background"
               ? toneLabel[t]
               : [describe(s), s.branch].filter(Boolean).join(" · ")}
         </Text>

@@ -13,6 +13,7 @@ import { createStore } from "solid-js/store";
 import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, ImageUpload } from "@saturn/protocol";
 import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st, toast } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
+import { behind } from "../phase.ts";
 import { Markdown } from "./Markdown.tsx";
 import { ACCESS } from "./Composer.tsx";
 import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
@@ -29,7 +30,7 @@ type User = Extract<ChatItem, { kind: "user" }>;
 const txt = (it: ChatItem): string => ("text" in it ? it.text : "");
 const tone = (it: ChatItem): string => (it.kind === "notice" ? it.tone : "");
 
-function ToolRow(p: { item: Tool }) {
+function ToolRow(p: { item: Tool; machine: string | null }) {
   const [open, setOpen] = createSignal(prefs().tool_calls === "expanded");
   const icon = () => (p.item.status === "running" ? "…" : p.item.status === "error" ? "✗" : "✓");
   return (
@@ -48,6 +49,9 @@ function ToolRow(p: { item: Tool }) {
         <Show when={p.item.output}>
           <pre class="chat-pre chat-out">{p.item.output}</pre>
         </Show>
+      </Show>
+      <Show when={p.item.images?.length}>
+        <MessageImages ids={p.item.images!} machine={p.machine} />
       </Show>
     </div>
   );
@@ -300,7 +304,7 @@ function TaskCard(p: { id: string }) {
         </div>
         <Show when={answer()}>
           <div class={`chat-task-body ${answer()!.kind === "notice" ? "notice-error" : ""}`}>
-            <Markdown text={txt(answer()!)} />
+            <Markdown text={txt(answer()!)} from={{ session: p.id, item: answer()!.id }} />
           </div>
         </Show>
         <For each={chat()?.approvals ?? []}>{(a) => <Approval id={p.id} a={a} />}</For>
@@ -340,14 +344,14 @@ function TaskPeek(p: { id: string }) {
               </Match>
               <Match when={it.kind === "assistant"}>
                 <div class="chat-assistant">
-                  <Markdown text={txt(it)} />
+                  <Markdown text={txt(it)} from={{ session: p.id, item: it.id }} />
                 </div>
               </Match>
               <Match when={it.kind === "reasoning"}>
                 <Reasoning text={txt(it)} live={!!chat()?.busy && last() === it.id} />
               </Match>
               <Match when={it.kind === "tool"}>
-                <ToolRow item={it as Tool} />
+                <ToolRow item={it as Tool} machine={machineOf(p.id)} />
               </Match>
               <Match when={it.kind === "notice"}>
                 <div class={`chat-notice notice-${tone(it)}`}>{txt(it)}</div>
@@ -540,15 +544,17 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
       },
     ),
   );
-  onMount(() =>
+  onMount(() => {
+    // An image takes its height only once it has loaded.
+    list.addEventListener("load", () => stick && toBottom(), true);
     list.addEventListener("scroll", () => {
       const below = list.scrollHeight - list.scrollTop;
       stick = below - list.clientHeight < 40;
       if (!list.clientHeight || list.scrollTop > 1200 || !view().start) return;
       setPages(pages() + 1);
       list.scrollTop = list.scrollHeight - below;
-    }),
-  );
+    });
+  });
 
   const resize = () => {
     ta.style.height = "auto";
@@ -733,7 +739,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                   </Match>
                   <Match when={it.kind === "assistant"}>
                     <div class="chat-assistant">
-                      <Markdown text={txt(it)} />
+                      <Markdown text={txt(it)} from={{ session: p.id, item: it.id }} />
                     </div>
                   </Match>
                   <Match when={it.kind === "reasoning" && (txt(it) || (chat()!.busy && lastId() === it.id))}>
@@ -741,7 +747,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                   </Match>
                   <Match when={tasks().get(it.id)}>{(task) => <TaskCard id={task()} />}</Match>
                   <Match when={it.kind === "tool"}>
-                    <ToolRow item={it as Tool} />
+                    <ToolRow item={it as Tool} machine={machineOf(p.id)} />
                   </Match>
                   <Match when={it.kind === "notice"}>
                     <div class={`chat-notice notice-${tone(it)}`}>{txt(it)}</div>
@@ -753,6 +759,11 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
             <Show when={chat()!.busy && !chat()!.approvals.length}>
               <div class="chat-working muted">
                 <span class="dot dot-busy" aria-hidden="true" /> Working…
+              </div>
+            </Show>
+            <Show when={!chat()!.busy && chat()!.background}>
+              <div class="chat-working muted">
+                <span class="dot dot-back" aria-hidden="true" /> {behind(chat())}
               </div>
             </Show>
           </Show>

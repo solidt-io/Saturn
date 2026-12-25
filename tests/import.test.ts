@@ -9,6 +9,8 @@ import { useTestSockets } from "./sockets.ts";
 
 useTestSockets();
 
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
 interface Fixture {
   id: string;
   driver: string;
@@ -51,7 +53,7 @@ function t3(file: string, root: string, threads: Fixture[]): void {
       JSON.stringify({ driver: t.driver, nativeThreadRef: { nativeId: t.ref ?? `gone-${t.id}` } }),
     ]);
     for (const [role, text] of [["user", `ask ${t.id}`], ["assistant", `papaya ${t.id}`]]) {
-      const m = { id: `${t.id}-${role}`, role, text, attachments: [] };
+      const m = { id: `${t.id}-${role}`, role, text, attachments: role === "user" && t.id === "other" ? [{ type: "image", id: "pic1", name: "a.png" }, { type: "image", id: "lost1", name: "b.png" }] : [] };
       db.run("insert into orchestration_v2_projection_messages values (?, ?, ?, ?)", [m.id, t.id, at, JSON.stringify(m)]);
     }
   }
@@ -77,6 +79,8 @@ test("T3 threads come over once, with their history, and T3's data is left alone
     { id: "other", driver: "antigravity", settled: true },
     { id: "child", driver: "claudeAgent", parent: "live" },
   ]);
+  mkdirSync(join(root, "attachments"));
+  writeFileSync(join(root, "attachments", "pic1.png"), Buffer.from(PNG, "base64"));
   const before = readFileSync(path);
   const daemon = await spawnDaemon();
   const client = new SaturnClient("ws://127.0.0.1:" + daemon.port, readToken(join(root, "home")), false);
@@ -111,7 +115,10 @@ test("T3 threads come over once, with their history, and T3's data is left alone
     const texts = async (id: string) =>
       (await client.call("chat.get", { id })).items.flatMap((i) => (i.kind === "user" || i.kind === "assistant" ? [i.text] : []));
     expect(await texts("t3-live")).toEqual(["from claude's own file"]);
-    expect(await texts("t3-other")).toEqual(["ask other", "papaya other"]);
+    expect(await texts("t3-other")).toEqual(["ask other\n\n[attached: b.png]", "papaya other"]);
+    const asked = (await client.call("chat.get", { id: "t3-other" })).items.find((i) => i.kind === "user")!;
+    expect(asked.images).toHaveLength(1);
+    expect(await client.call("images.get", { id: asked.images![0] })).toEqual({ mediaType: "image/png", data: PNG });
 
     const hits = await client.call("sessions.search", { query: "papaya", settledOnly: true });
     expect(hits.map((h) => h.session.id).sort()).toEqual(["t3-done", "t3-other"]);

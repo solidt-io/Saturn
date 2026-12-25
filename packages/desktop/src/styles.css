@@ -397,6 +397,10 @@ kbd {
   box-shadow: 0 0 0 3px var(--acc-soft);
   animation: dot-pulse 1.4s ease-in-out infinite;
 }
+.dot-back {
+  background: var(--acc-soft);
+  border: 1.5px solid var(--acc);
+}
 .dot-wait {
   background: var(--orange);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange) 22%, transparent);
@@ -420,8 +424,25 @@ kbd {
     opacity: 0.35;
   }
 }
+.spin,
+.srow.ph-working .srow-ic::after {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--acc-soft);
+  border-top-color: var(--acc);
+  border-right-color: var(--acc);
+  border-radius: 50%;
+  animation: turn 0.9s linear infinite;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .dot-busy {
+  .dot-busy,
+  .spin,
+  .srow.ph-working .srow-ic::after {
     animation: none;
   }
 }
@@ -710,6 +731,21 @@ kbd {
   bottom: -1px;
   box-shadow: 0 0 0 2px var(--side);
 }
+.srow.ph-working .srow-ic::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  width: auto;
+  height: auto;
+  border-width: 2px;
+}
+.srow.ph-working .srow-ic .dot {
+  display: none;
+}
+.srow.ph-idle:not(.on) .session-title,
+.srow.ph-ended:not(.on) .session-title {
+  color: var(--sec);
+}
 .session-body {
   display: flex;
   flex-direction: column;
@@ -742,7 +778,8 @@ kbd {
 .srow .phase {
   font-weight: 500;
 }
-.srow.ph-working .phase {
+.srow.ph-working .phase,
+.srow.ph-background .phase {
   color: var(--acc);
 }
 .srow.ph-approval .phase,
@@ -764,8 +801,18 @@ kbd {
 .srow.ph-question:not(.on) {
   background: color-mix(in srgb, var(--orange) 9%, transparent);
 }
-.project-head > .dot {
+.project-now {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
   margin: 0 4px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--sec);
+}
+.project-now.is-working {
+  color: var(--acc);
 }
 .srow-settle {
   position: absolute;
@@ -3131,7 +3178,33 @@ button.img-thumb:focus-visible {
   box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
 }
 
+.chat-tool > .img-strip {
+  margin: 4px 0 2px 24px;
+}
+
 /* markdown */
+.md-img {
+  display: block;
+  max-width: 100%;
+  margin: 6px 0;
+  padding: 0;
+  border: 1px solid var(--sep-2);
+  border-radius: 6px;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+.md-img:focus-visible {
+  outline: 2px solid var(--acc);
+}
+.md-img img {
+  display: block;
+  max-width: 100%;
+  max-height: 360px;
+}
+.md-noimg {
+  color: var(--sec);
+  font-size: 12px;
+}
 .md > :first-child {
   margin-top: 0;
 }

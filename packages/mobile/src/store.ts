@@ -24,6 +24,7 @@ import type { Pairing } from "./pairing.ts";
 /** Busy and approvals come for every chat session, also ones whose conversation is not loaded. */
 export interface Live {
   busy: boolean;
+  background?: number;
   approvals: ChatApproval[];
 }
 
@@ -196,7 +197,7 @@ async function load(name: string): Promise<void> {
       call(name, "chat.statuses", {}).catch(() => []),
     ]);
     if (!current()) return;
-    const live = Object.fromEntries(statuses.map((x) => [x.sessionId, { busy: x.busy, approvals: x.approvals }]));
+    const live = Object.fromEntries(statuses.map((x) => [x.sessionId, { busy: x.busy, background: x.background, approvals: x.approvals }]));
     patch(name, () => ({ hello, projects, sessions: Object.fromEntries(sessions.map((s) => [s.id, s])), app, chats: {}, live, error: null }));
   } catch (e) {
     if (current()) patch(name, () => ({ error: (e as Error).message }));
@@ -211,7 +212,7 @@ export async function loadChat(name: string, id: string): Promise<void> {
   const generation = loads.get(name);
   const chat = await call(name, "chat.get", { id });
   if (generation !== loads.get(name) || state.machines[name]?.conn !== "open") return;
-  patch(name, (m) => ({ chats: { ...m.chats, [id]: chat }, live: { ...m.live, [id]: { busy: chat.busy, approvals: chat.approvals } } }));
+  patch(name, (m) => ({ chats: { ...m.chats, [id]: chat }, live: { ...m.live, [id]: { busy: chat.busy, background: chat.background, approvals: chat.approvals } } }));
 }
 
 function editItems(name: string, id: string, fn: (items: ChatItem[]) => ChatItem[] | null): void {
@@ -267,7 +268,7 @@ function wire(c: SaturnClient, name: string, remote?: string): () => void {
   on("chat.reset", (chat) =>
     patch(name, (m) => ({
       chats: m.chats[chat.sessionId] ? { ...m.chats, [chat.sessionId]: chat } : m.chats,
-      live: { ...m.live, [chat.sessionId]: { busy: chat.busy, approvals: chat.approvals } },
+      live: { ...m.live, [chat.sessionId]: { busy: chat.busy, background: chat.background, approvals: chat.approvals } },
     })),
   );
   on("chat.suggestion", ({ sessionId, enabled, text }) =>
@@ -275,10 +276,10 @@ function wire(c: SaturnClient, name: string, remote?: string): () => void {
       chats: m.chats[sessionId] ? { ...m.chats, [sessionId]: { ...m.chats[sessionId], suggestions: enabled, suggestion: text } } : m.chats,
     })),
   );
-  on("chat.status", ({ sessionId, busy, approvals }) =>
+  on("chat.status", ({ sessionId, busy, background, approvals }) =>
     patch(name, (m) => ({
-      live: { ...m.live, [sessionId]: { busy, approvals } },
-      chats: m.chats[sessionId] ? { ...m.chats, [sessionId]: { ...m.chats[sessionId], busy, approvals, ...(busy ? { suggestion: null } : {}) } } : m.chats,
+      live: { ...m.live, [sessionId]: { busy, background, approvals } },
+      chats: m.chats[sessionId] ? { ...m.chats, [sessionId]: { ...m.chats[sessionId], busy, background, approvals, ...(busy ? { suggestion: null } : {}) } } : m.chats,
     })),
   );
   on("chat.item", ({ sessionId, item }) =>

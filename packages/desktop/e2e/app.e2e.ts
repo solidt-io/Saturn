@@ -772,6 +772,43 @@ describe("Saturn desktop", () => {
     await row.waitFor({ state: "detached" });
   });
 
+  it("shows which chats work, which left something running, and the images an agent shows", async () => {
+    const project = (await client.call("projects.list", {})).find((p) => p.repos[0]?.path === repo)!;
+    const start = (prompt: string) => client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt, view: "chat" });
+    const picture = await start("picture please");
+    const png = await page.evaluate(() => {
+      const c = document.createElement("canvas");
+      [c.width, c.height] = [640, 400];
+      const g = c.getContext("2d")!;
+      g.fillStyle = "#4a7dd6";
+      g.fillRect(0, 0, 640, 400);
+      return c.toDataURL("image/png").split(",")[1];
+    });
+    const shot = join(picture.cwd, "shot.png");
+    writeFileSync(shot, Buffer.from(png, "base64"));
+    const busy = await start("keep working");
+    const row = (text: string) => page.locator(".srow", { hasText: text });
+    await page.locator(".srow.ph-working", { hasText: "keep working" }).locator(".phase", { hasText: "Working" }).waitFor();
+    await page.locator(".project-head", { has: page.getByRole("img", { name: "1 working", exact: true }) }).waitFor();
+
+    await row("picture please").locator("button.session").click();
+    const chat = page.locator(".chat:not(.hidden)");
+    await chat.locator(".chat-tool button.img-thumb img").waitFor();
+    const image = chat.getByRole("button", { name: "Open image the shot" }).locator("img");
+    await eventually("the linked image", () => image.evaluate((img: HTMLImageElement) => img.naturalWidth === 640));
+    await chat.locator(".chat-working", { hasText: "1 running in the background" }).waitFor();
+    await page.locator(".srow.ph-background", { hasText: "picture please" }).waitFor();
+    if (process.env.SATURN_STATUS_SHOT) await page.screenshot({ path: process.env.SATURN_STATUS_SHOT });
+    await image.click();
+    await page.getByRole("dialog", { name: "Image" }).waitFor();
+    await page.keyboard.press("Escape");
+
+    rmSync(shot);
+    for (const s of [picture, busy]) await client.call("sessions.archive", { id: s.id, archived: true });
+    await row("picture please").waitFor({ state: "detached" });
+    await page.locator(".tab-title", { hasText: "first message" }).click();
+  });
+
   it("keeps tabs and the conversation across a reload", async () => {
     const before = await page.locator(".tab-title").allTextContents();
     await page.reload();

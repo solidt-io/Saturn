@@ -84,7 +84,12 @@ fn tool_status(v: &Value) -> ToolStatus {
 }
 
 /// Merges a tool_call or tool_call_update into the chat item it describes; an update only carries what changed.
-pub fn acp_tool(u: &Json, prev: Option<&ChatItem>, cwd: &str) -> ChatItem {
+pub fn acp_tool(
+    u: &Json,
+    prev: Option<&ChatItem>,
+    cwd: &str,
+    store: Option<&ImageStore>,
+) -> ChatItem {
     static TASK: LazyLock<Regex> = LazyLock::new(|| Regex::new(TASK_STARTED).unwrap());
     static DELEGATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)delegate").unwrap());
     let p = match prev {
@@ -123,9 +128,20 @@ pub fn acp_tool(u: &Json, prev: Option<&ChatItem>, cwd: &str) -> ChatItem {
             format!("{}\n{before}{}", rel(c.str("path")), c.str("newText"))
         })
         .collect();
+    let fresh: Vec<String> = content
+        .iter()
+        .map(|c| c.obj("content"))
+        .filter(|b| b.str("type") == "image")
+        .filter_map(|b| store?.inline(b.str("mimeType"), b.str("data")))
+        .collect();
+    let images = match prev {
+        Some(ChatItem::Tool { images, .. }) if fresh.is_empty() => images.clone(),
+        _ => fresh,
+    };
     let texts: Vec<String> = content
         .iter()
         .filter(|c| c.str("type") == "content")
+        .filter(|c| images.is_empty() || c.obj("content").str("type") != "image")
         .map(|c| block_text(c.val("content")))
         .collect();
     let raw_out = if !u.has("rawOutput") {
@@ -195,6 +211,7 @@ pub fn acp_tool(u: &Json, prev: Option<&ChatItem>, cwd: &str) -> ChatItem {
         } else {
             p.map_or(ToolStatus::Running, |p| p.4)
         },
+        images,
     }
 }
 
@@ -906,7 +923,7 @@ impl Shared {
                 }
                 st.open = None;
                 with_target(&mut st, &mut live, |target, _, _| {
-                    let item = acp_tool(u, target.get(id), &self.cwd);
+                    let item = acp_tool(u, target.get(id), &self.cwd, Some(&self.images));
                     target.upsert(item);
                 });
             }
@@ -991,7 +1008,7 @@ impl Shared {
                 if call_id.is_empty() {
                     return None;
                 }
-                let item = acp_tool(call, target.get(call_id), &self.cwd);
+                let item = acp_tool(call, target.get(call_id), &self.cwd, Some(&self.images));
                 target.upsert(item);
                 target.get(call_id).cloned()
             });
@@ -1318,6 +1335,7 @@ mod tests {
             ),
             None,
             "/r",
+            None,
         );
         let ChatItem::Tool {
             name,
@@ -1341,6 +1359,7 @@ mod tests {
             ),
             Some(&first),
             "/r",
+            None,
         );
         assert!(
             matches!(&done, ChatItem::Tool { name, summary, status: ToolStatus::Done, output: Some(o), .. } if name == "Edit" && summary == "Edit src/a.ts" && o == "ok")
@@ -1352,6 +1371,7 @@ mod tests {
             ),
             None,
             "/r",
+            None,
         );
         assert!(
             matches!(&task, ChatItem::Tool { name, output: Some(o), .. } if name == "saturn.delegate" && o == "Started task Ab_12 with codex.")
