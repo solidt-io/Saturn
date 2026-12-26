@@ -1,11 +1,11 @@
-//! One organization per server. Member credentials only grant issue access.
+//! One organization per server. Member credentials grant access to shared issues and pages.
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
-pub struct Hub(Connection, String);
+pub struct Hub(pub(crate) Connection, String);
 
 #[derive(Serialize, Deserialize)]
 pub struct Settings {
@@ -104,6 +104,8 @@ impl Hub {
         CREATE TABLE IF NOT EXISTS issue_activity(issue INTEGER NOT NULL REFERENCES issues(id), version INTEGER NOT NULL, author TEXT, created INTEGER NOT NULL, summary TEXT NOT NULL, PRIMARY KEY(issue,version));
         CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY, issue INTEGER NOT NULL REFERENCES issues(id), author TEXT, created INTEGER NOT NULL, body TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS comments_by_issue ON comments(issue,id);")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        crate::docs::init(&db)?;
         Ok(Self(db, uuid::Uuid::new_v4().simple().to_string()))
     }
 
@@ -221,7 +223,16 @@ impl Hub {
         ensure!(enabled, "Hub disabled");
         // All board writes use this connection. The instance id invalidates
         // cached revisions after reopening the database or switching Hubs.
-        let revision = || format!("{}-{}", self.1, self.0.total_changes());
+        let revision = || {
+            format!(
+                "{}-{}-{}",
+                self.1,
+                self.0.total_changes(),
+                self.0
+                    .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
+                    .unwrap_or_default()
+            )
+        };
         if let Request::Poll { revision: previous } = &req
             && *previous == revision()
         {

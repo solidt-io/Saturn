@@ -45,6 +45,12 @@ jobs:
       - run: bunx playwright install --with-deps ${{ matrix.browser }}
         working-directory: packages/desktop
       - run: cargo build -p saturn-daemon
+      - name: Check Spaces against a standalone server
+        if: matrix.browser == 'chromium'
+        run: |
+          bun --filter @saturn/desktop build:spaces
+          SATURN_SPACES_UI="$PWD/packages/desktop/dist-spaces" cargo build --locked -p saturn-spaces -p saturn-cli
+          bun test ./packages/desktop/e2e/spaces.e2e.ts
       - run: bun run e2e
         env:
           SATURN_E2E_BROWSER: ${{ matrix.browser }}

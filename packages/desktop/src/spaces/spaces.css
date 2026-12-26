@@ -1,0 +1,58 @@
+.spaces-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  --space: var(--acc);
+}
+.spaces-bar {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--sep);
+  background: var(--side);
+}
+.spaces-bar svg,
+.spaces-login svg {
+  color: var(--acc);
+}
+.spaces-login {
+  margin: auto;
+  width: min(420px, 95vw);
+  padding: 32px;
+  border: 1px solid var(--sep);
+  background: var(--elev);
+  border-radius: 16px;
+  display: grid;
+  gap: 18px;
+  overflow: auto;
+}
+.spaces-login h1,
+.spaces-login p {
+  margin: 0;
+}
+.spaces-login p {
+  color: var(--sec);
+  line-height: 1.6;
+}
+.spaces-shell [role="alert"] {
+  color: var(--red);
+}
+.spaces-login .btn {
+  justify-content: center;
+  min-height: 36px;
+}
+@media (max-width: 680px) {
+  .spaces-shell .board-page {
+    overflow: auto;
+  }
+  .spaces-shell .board {
+    min-height: 320px;
+  }
+  .spaces-shell .issue-modal .field-row {
+    flex-wrap: wrap;
+  }
+  .spaces-shell .issue-modal {
+    max-width: 100%;
+  }
+}

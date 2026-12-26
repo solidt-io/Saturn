@@ -7,6 +7,8 @@ use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use saturn_base::protocol::{ChatItem, ChatState};
 
+pub mod api;
+pub mod docs;
 pub mod issues;
 
 pub struct Archive(Connection);

@@ -15,7 +15,8 @@ The daemon, CLI and native Linux host use Rust. The UI uses TypeScript.
 crates/
   saturn-base/      protocol types, paths, config, git, images
   saturn-chat/      chat drivers for Claude Code, Codex, pi and ACP agents
-  saturn-hub/       organization issues, member keys and transcript storage
+  saturn-hub/       organization issues, documents, member keys and transcript storage
+  saturn-spaces/    standalone team tasks and docs server
   saturn-forge/     GitHub/Forgejo and plan usage
   saturn-repo/      saturn.toml and detection, test runs, compose services, logs
   saturn-tools/     settle, wiki, keybindings

@@ -1944,16 +1944,33 @@ impl Core {
                     token: String,
                 }
                 let a: Join = p(params)?;
-                remote_board(&a.url, &a.token, json!({"action":"list"})).await?;
+                remote_hub("hub.issues", &a.url, &a.token, json!({"action":"list"})).await?;
                 ok(c.hub.lock().unwrap().join(&a.url, &a.token)?)
             }
             "hub.leave" => ok(c.hub.lock().unwrap().leave()?),
-            "hub.issues" => {
+            "board.docs" => {
+                #[derive(Deserialize)]
+                struct LocalDocs {
+                    project: String,
+                    request: saturn_hub::docs::Request,
+                }
+                let a: LocalDocs = p(params)?;
+                ok(c.hub
+                    .lock()
+                    .unwrap()
+                    .documents(Some(&a.project), a.request, None)?)
+            }
+            "hub.issues" | "hub.docs" => {
                 let joined = c.hub.lock().unwrap().joined()?;
                 if let Some((url, token)) = joined {
-                    return remote_board(&url, &token, params).await;
+                    return remote_hub(method, &url, &token, params).await;
                 }
-                ok(c.hub.lock().unwrap().board(p(params)?, None)?)
+                let mut hub = c.hub.lock().unwrap();
+                if method == "hub.docs" {
+                    ok(hub.documents(None, p(params)?, None)?)
+                } else {
+                    ok(hub.board(p(params)?, None)?)
+                }
             }
             "machines.list" => ok(resolve_machines(&c.config().machines)),
             "machines.add" => {
@@ -2449,7 +2466,7 @@ fn compose_start(
     )?)
 }
 
-async fn remote_board(origin: &str, token: &str, request: Value) -> R<Value> {
+async fn remote_hub(method: &str, origin: &str, token: &str, request: Value) -> R<Value> {
     let mut url = url::Url::parse(origin)?;
     let local = matches!(url.host_str(), Some("127.0.0.1" | "[::1]"));
     anyhow::ensure!(
@@ -2468,7 +2485,11 @@ async fn remote_board(origin: &str, token: &str, request: Value) -> R<Value> {
         token.starts_with("sat_") && token.len() == 68,
         "Enter a Hub member key, never a machine token"
     );
-    url.set_path("/hub/issues");
+    url.set_path(if method == "hub.docs" {
+        "/hub/docs"
+    } else {
+        "/hub/issues"
+    });
     let response = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(12))
@@ -2483,6 +2504,9 @@ async fn remote_board(origin: &str, token: &str, request: Value) -> R<Value> {
         "Hub returned {}. Check access or refresh the board.",
         response.status()
     );
-    let board: saturn_hub::issues::Board = response.json().await?;
-    ok(board)
+    if method == "hub.docs" {
+        ok(response.json::<saturn_hub::docs::Library>().await?)
+    } else {
+        ok(response.json::<saturn_hub::issues::Board>().await?)
+    }
 }

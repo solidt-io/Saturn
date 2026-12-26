@@ -64,11 +64,11 @@ pub async fn start_daemon(p: Paths, host: &str, port: u16) -> anyhow::Result<Dae
         token: Arc::new(token),
     };
     let router = Router::new()
-        .route("/hub/issues", axum::routing::post(issues))
         .route("/health", get(health))
         .route("/", get(root))
         .fallback(|| async { StatusCode::NOT_FOUND })
-        .with_state(app);
+        .with_state(app)
+        .merge(saturn_hub::api::router(core.hub.clone()));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ = axum::serve(
@@ -256,33 +256,5 @@ async fn handle(core: &Arc<Core>, c: &Arc<Client>, req: RpcRequest) {
     };
     if let Ok(s) = serde_json::to_string(&reply) {
         let _ = c.tx.send(s);
-    }
-}
-
-// Member tokens never enter the machine RPC dispatcher. Hold the lock through
-// the operation so revocation cannot race a previously authorized write.
-async fn issues(
-    State(app): State<App>,
-    headers: axum::http::HeaderMap,
-    axum::Json(request): axum::Json<saturn_hub::issues::Request>,
-) -> Response {
-    let Some(token) = headers
-        .get("authorization")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-    else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    let mut hub = app.core.hub.lock().unwrap();
-    let Ok(Some(member)) = hub.member(token) else {
-        return StatusCode::UNAUTHORIZED.into_response();
-    };
-    match hub.board(request, Some(&member)) {
-        Ok(board) => axum::Json(board).into_response(),
-        Err(_) => (
-            StatusCode::CONFLICT,
-            "Check the issue fields or refresh the board",
-        )
-            .into_response(),
     }
 }

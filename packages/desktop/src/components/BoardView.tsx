@@ -1,3 +1,4 @@
+import { Documents } from "../spaces/Documents.tsx";
 import { projectColor, setProjectColor } from "../projectColors.ts";
 import { ProjectPicker, Swatches } from "./ProjectPicker.tsx";
 import { openSettings } from "./SettingsView.tsx";
@@ -338,6 +339,10 @@ function TaskPanel(p: { at: string; close: () => void }) {
           History
         </button>
         <span class="grow" />
+        <button disabled={editing()} onClick={() => navigate("Docs", undefined, p.at)}>
+          <Icon name="wiki" size={14} />
+          Linked docs
+        </button>
         <button class="icon-btn" aria-label="Close task" onClick={p.close}>
           <Icon name="x" />
         </button>
@@ -678,9 +683,10 @@ function NewTask(p: { status: BoardStatus; projectId: string; close: (task?: Boa
 }
 
 type Facet = { type: "module" | "label"; name: string };
-type Section = "Overview" | "Work items" | "Areas" | "Labels";
+type Section = "Docs" | "Overview" | "Work items" | "Areas" | "Labels";
 const [section, setSection] = createSignal<Section>("Work items");
 const [facet, setFacet] = createSignal<Facet>();
+const [docTask, setDocTask] = createSignal<string>();
 const [shared, setShared] = createSignal(false);
 const [available, setAvailable] = createSignal(false);
 const [priorityFilter, setPriorityFilter] = createSignal("");
@@ -688,8 +694,9 @@ const [sort, setSort] = createSignal("Recently updated");
 const [showAll, setShowAll] = createSignal(localStorage.getItem("saturn.tasks.allColumns") === "true");
 const tint = () => projectColor(project());
 export const taskProject = () => project();
-function navigate(next: Section, filter?: Facet) {
+function navigate(next: Section, filter?: Facet, docRef?: string) {
   setShared(false);
+  setDocTask(docRef);
   setInbox(false);
   setOpen(null);
   setFacet(filter);
@@ -785,6 +792,7 @@ export function TaskNavigation() {
   const links = [
     ["Overview", "overview"],
     ["Work items", "lanes"],
+    ["Docs", "wiki"],
     ["Areas", "cube"],
     ["Labels", "tag"],
   ] as const;
@@ -1074,7 +1082,27 @@ export function BoardView() {
     setOpen(null);
   });
   return (
-    <Show when={shared()} fallback={<LocalBoard />}>
+    <Show
+      when={shared()}
+      fallback={
+        <Show when={section() === "Docs" ? (project() ? "project:" + project() : "general") : ""} keyed fallback={<LocalBoard />}>
+          {(scope) => (
+            <Documents
+              draftKey={scope}
+              filter={docTask()}
+              name={project() ? projectName(project()) : "All projects"}
+              tasks={scoped().map((t) => ({ id: t.ref, title: t.ref + " · " + t.title }))}
+              request={(request) => call("board.docs", { project: scope, request })}
+              back={(ref) => {
+                navigate("Work items");
+                const task = scoped().find((t) => t.ref === ref);
+                if (task) inspect(task);
+              }}
+            />
+          )}
+        </Show>
+      }
+    >
       <HubIssues close={() => setShared(false)} />
     </Show>
   );

@@ -4,6 +4,8 @@ Local project boards, markdown task files, the shared wiki, AGENTS.md and skills
 
 ## Tasks
 
+Open **Tasks › Docs** for private project pages or **Tasks › Shared tasks › Docs** for team pages. See [Saturn Spaces](spaces.md) for Markdown editing, linked tasks and standalone hosting.
+
 Open **Tasks** and click **+** beside the project name to create a project. Choose a name and a color. Saturn creates a working folder under its data directory in `workspaces/` unless you choose an existing folder. In the project menu you can search by name, switch boards and see each project's task count. The project color follows that project's sessions and is stored on this device.
 
 On the Kanban board, use **Filter by priority** to show urgent, high, medium, low or unprioritized work. Use the project selector for **All projects** or switch to **List** for a compact view. **Overview** shows deadlines, work in progress and items awaiting review. Open a card to edit its details alongside the board. Use **Area** to group related tasks under **Areas** in the sidebar. Each task can have one area and several comma-separated labels. The Markdown key for **Area** is still `module`. **Saved views** remembers a search, filters, sort order and layout on this device.

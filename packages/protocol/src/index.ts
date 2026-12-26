@@ -864,6 +864,31 @@ export interface HubActivity {
   created: number;
   summary: string;
 }
+export interface DocPage {
+  id: number;
+  version: number;
+  parent: number | null;
+  task: string | null;
+  title: string;
+  body: string;
+}
+export interface DocRevision {
+  version: number;
+  title: string;
+  updated: number;
+  author: string | null;
+}
+export type DocEntry = Omit<DocPage, "body"> & DocRevision;
+export type DocRequest =
+  | { action: "list"; query?: string }
+  | { action: "read"; id: number; version?: number }
+  | { action: "save"; page: DocPage }
+  | { action: "remove"; id: number; version: number };
+export interface DocLibrary {
+  pages: DocEntry[];
+  page: DocPage | null;
+  history: DocRevision[];
+}
 export interface HubBoard {
   activity?: HubActivity[];
   revision: string;
@@ -1021,6 +1046,8 @@ export interface Methods {
   "hub.revoke": { params: { name: string }; result: HubSettings };
   "hub.join": { params: { url: string; token: string }; result: HubSettings };
   "hub.leave": { params: Record<string, never>; result: HubSettings };
+  "board.docs": { params: { project: string; request: DocRequest }; result: DocLibrary };
+  "hub.docs": { params: DocRequest; result: DocLibrary };
   "hub.issues": { params: { action: "list" } | {action:"poll"; revision:string} | { action: "save"; issue: HubIssue } | { action:"thread"; issue:number } | { action:"comment"; issue:number; body:string }; result: HubBoard };
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };

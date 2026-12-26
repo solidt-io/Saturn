@@ -10,3 +10,4 @@ packages/desktop/build/
 packages/desktop/artifacts/
 .cottontail-tmp/
 target/
+packages/desktop/dist-spaces/

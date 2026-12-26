@@ -3,8 +3,7 @@
 The Solid desktop runs in a Linux wry host. The Expo app
 opens one connection per paired machine in packages/mobile/src/store.ts. Each
 saturnd owns its sessions and push registrations. Keep direct mode working
-throughout migration. Hub is a server setting in the existing app. The first implementation hosts
-one organization with revocable, issue-only member keys and a Kanban board.
+throughout migration. Hub is a server setting in the existing app. A Hub hosts one organization with revocable member keys, a Kanban board and shared Markdown pages. [Spaces](spaces.md) can host the same board and pages independently.
 When hosting is enabled the Hub connects to the owner's configured machines.
 Pairing the phone to only that Hub multiplexes calls and events on one socket
 and consolidates Android and iOS notifications under that pairing. The upstream

@@ -1,0 +1,14 @@
+**
+!Cargo.toml
+!Cargo.lock
+!package.json
+!bun.lock
+!tsconfig.base.json
+!tests/package.json
+!crates/*/Cargo.toml
+!crates/*/build.rs
+!crates/*/src/**
+!packages/*/package.json
+!packages/desktop/spaces.vite.config.ts
+!packages/desktop/src/**
+!packages/protocol/src/**

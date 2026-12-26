@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "build:renderer": "bunx --bun vite build",
+    "build:spaces": "bunx --bun vite build --config spaces.vite.config.ts",
     "build": "bunx --bun vite build && cargo build -p saturn-desktop -p saturn-daemon",
     "start": "bunx --bun vite build && cargo build -p saturn-daemon && cargo run -p saturn-desktop",
     "dev": "cargo build -p saturn-daemon && SATURN_DEV_URL=http://localhost:5199 cargo run -p saturn-desktop",
@@ -37,6 +38,7 @@
     "codemirror": "^6.0.2",
     "dompurify": "^3.4.17",
     "katex": "^0.19.2",
+    "marked": "17.0.6",
     "pele": "^1.8.0",
     "remark-parse": "11",
     "solid-js": "1.9.20",

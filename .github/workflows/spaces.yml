@@ -1,0 +1,65 @@
+name: Spaces downloads
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t spaces -f packaging/spaces/Dockerfile .
+      - run: |
+          id=$(docker create spaces)
+          docker cp "$id:/saturn-spaces" .
+          docker rm -v "$id"
+          ./saturn-spaces --help
+          tar -czf Spaces-server-linux-x86_64.tar.gz saturn-spaces docs/spaces.md LICENSE LICENSE-T3
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spaces-server-linux-x86_64
+          path: Spaces-server-linux-x86_64.tar.gz
+          if-no-files-found: error
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-latest, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - run: bun install --frozen-lockfile
+      - run: bun --filter @saturn/desktop build:spaces
+      - working-directory: packaging/desktop
+        shell: bash
+        run: |
+          npm ci --ignore-scripts
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            npx electron-builder --config spaces-builder.cjs --mac --universal --publish never
+          else
+            npx electron-builder --config spaces-builder.cjs --publish never
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spaces-${{ runner.os }}
+          if-no-files-found: error
+          path: |
+            packaging/desktop/release-spaces/*.AppImage
+            packaging/desktop/release-spaces/*.dmg
+            packaging/desktop/release-spaces/*.exe

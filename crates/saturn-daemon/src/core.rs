@@ -89,7 +89,7 @@ pub struct Core {
     pub(crate) archive: Mutex<saturn_hub::Archive>,
     pub(crate) relay: crate::relay::Relay,
     usage_poll: tokio::sync::Mutex<()>,
-    pub(crate) hub: Mutex<saturn_hub::issues::Hub>,
+    pub(crate) hub: saturn_hub::api::SharedHub,
     pub pty: Arc<PtyManager>,
     pub chat: Arc<saturn_chat::hub::ChatHub>,
     pub push: Arc<crate::push::Push>,
@@ -176,7 +176,9 @@ impl Core {
             .mode(0o700)
             .create(&dir)?;
         let archive = Mutex::new(saturn_hub::Archive::open(&dir.join("history.db"))?);
-        let hub = Mutex::new(saturn_hub::issues::Hub::open(&dir.join("issues.db"))?);
+        let hub = Arc::new(Mutex::new(saturn_hub::issues::Hub::open(
+            &dir.join("issues.db"),
+        )?));
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
             let chat = crate::chat::hub(me.clone(), images.clone(), paths.data.join("chats"));
             let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());

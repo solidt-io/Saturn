@@ -7,7 +7,7 @@ module.exports = {
   artifactName: "Saturn-${version}-${os}-${arch}.${ext}",
   directories: { output: "release" },
   extraMetadata: { version, saturnRepository: repository },
-  files: ["*.cjs", "!builder.cjs", "!*.check.cjs", "ui/**"],
+  files: ["*.cjs", "!spaces-*.cjs", "!builder.cjs", "!*.check.cjs", "ui/**"],
   extraResources: [{ from: "bin", to: "bin" }],
   npmRebuild: false,
   detectUpdateChannel: false,

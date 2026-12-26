@@ -69,6 +69,7 @@ The rest of the manual lives in [`docs/`](docs/README.md):
 - [Projects, tests, commands and services](docs/projects.md) — worktrees, detection, `saturn.toml`, Docker Compose
 - [Workspace, sessions and capture](docs/workspace.md) — panes, editor, snapshots, browser, emulator, voice
 - [Tasks and wiki](docs/tasks.md) — local boards, markdown tasks, shared wiki and skills
+- [Saturn Spaces](docs/spaces.md) — self-hosted team tasks and Markdown documents in a browser or separate desktop app
 - [Saturn Hub](docs/hub.md) — shared issues, one phone connection, personal workers
 - [Code review](docs/forge.md) — GitHub and Forgejo review, diffs, reviewers
 - [Usage](docs/usage.md) — plan limits, tokens and cost

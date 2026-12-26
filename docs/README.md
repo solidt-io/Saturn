@@ -17,6 +17,7 @@ Guides:
 - [Agents, chat and bots](agents.md)
 - [Workspace, sessions and capture](workspace.md)
 - [Tasks and wiki](tasks.md)
+- [Saturn Spaces, shared tasks and docs](spaces.md)
 - [Saturn Hub, shared issues and personal workers](hub.md)
 - [Code review](forge.md)
 - [Usage](usage.md)

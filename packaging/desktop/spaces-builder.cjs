@@ -1,0 +1,20 @@
+module.exports = {
+  appId: "dev.saturn.spaces",
+  productName: "Saturn Spaces",
+  artifactName: "Saturn-Spaces-${version}-${os}-${arch}.${ext}",
+  directories: { output: "release-spaces" },
+  extraMetadata: {
+    name: "saturn-spaces",
+    main: "spaces-main.cjs",
+    description: "Team tasks and documentation",
+    version: process.env.SPACES_VERSION || "0.1.0-preview.1",
+  },
+  files: ["spaces-main.cjs", { from: "../../packages/desktop/dist-spaces", to: "web", filter: ["**/*"] }],
+  extraResources: [{ from: "../../", to: "licenses", filter: ["LICENSE", "LICENSE-T3"] }],
+  npmRebuild: false,
+  publish: null,
+  linux: { executableName: "saturn-spaces", target: ["AppImage"], category: "Office" },
+  mac: { target: ["dmg"], category: "public.app-category.productivity", identity: "-" },
+  win: { target: ["nsis"] },
+  nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true },
+};

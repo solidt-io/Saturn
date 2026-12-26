@@ -1,0 +1,94 @@
+# Saturn Spaces
+
+Spaces runs a team board and a Markdown library on one server. A teammate can open the web client in a browser, use the separate Spaces desktop app or join from Saturn. The server needs no Saturn daemon, repository, agent, cloud account or central service. Each server hosts one organization.
+
+## Try it on Linux
+
+Extract the Linux x86-64 server archive, open a terminal in the extracted directory and run the following commands. The server binary includes the web client.
+
+```sh
+./saturn-spaces init "My team"
+./saturn-spaces invite "Alice"
+./saturn-spaces serve
+```
+
+Copy the key printed by the second command. Open <http://127.0.0.1:7490> and paste the key. The server uses the local directory `spaces-data` and listens on loopback by default. Stop it with Ctrl+C and run the last command again to resume. To keep the data somewhere else, pass the same `--data /path/to/private-directory` before each command.
+
+The optional Spaces desktop app only needs the server address and member key. On Linux, make the AppImage executable and launch it. On NixOS use `appimage-run ./Saturn-Spaces-*.AppImage`. The app remembers the server address and theme. The member key stays in memory until sign-out or window close. Sign out on shared devices. The preview has no automatic updater.
+
+## Docker Compose
+
+From the repository root, build and initialize the server once.
+
+```sh
+cd packaging/spaces
+docker compose build
+docker compose run --rm spaces init "My team"
+docker compose run --rm spaces invite "Alice"
+docker compose up -d
+```
+
+Compose publishes port 7490 on the host's loopback interface. The container runs as UID 10001 and stores the database in a named volume mounted at `/data`. Check the server with `curl --fail http://127.0.0.1:7490/health`. Use `docker compose down` to stop it. Removing the volume also deletes the workspace.
+
+For team use, put a TLS reverse proxy in front of this listener. Give Spaces its own HTTPS origin at the root path. Forward the Authorization header. An example Caddy configuration for a proxy running on the host follows.
+
+```caddyfile
+spaces.example.com {
+    reverse_proxy 127.0.0.1:7490
+}
+```
+
+Only publish the standalone Spaces listener. It serves the web application, health check, and two authenticated endpoints, `POST /hub/issues` and `POST /hub/docs`. It has no route to a shell, machine RPC, repository or chat history. Set limits on request rates and keep access logs free of credentials. Test your TLS endpoint before inviting the team.
+
+## Membership and backup
+
+A server administrator manages members from the host. For Compose, substitute `docker compose run --rm spaces` for `./saturn-spaces`.
+
+```sh
+./saturn-spaces members
+./saturn-spaces invite "Bob"
+./saturn-spaces revoke "Bob"
+```
+
+Each member has a unique key. Send it privately. Only its digest is stored on the server. To replace a lost key, revoke the member and invite them again. Revocation also clears their issue assignments. A page already loaded in a client can remain visible after revocation. Subsequent requests require a valid key.
+
+**Every member can read and edit all team tasks and pages, including deleting pages and reading their previous versions.** Existing Saturn Hub member keys gain the same access to shared pages when the Hub is upgraded. Use separate servers and data directories for teams that need isolation. Machine tokens are never needed in Spaces.
+
+Stop the server before copying its entire data directory, including `spaces.sqlite`, or use SQLite's online backup API. Keep backups private. Restore to a stopped server with the same directory permissions. Make a backup before replacing the binary or rebuilding the container. Run one server per database on local storage.
+
+## Connect Saturn
+
+Use a Saturn desktop and daemon build with Docs support. Under **Settings → Environments → Join a Hub or Spaces server**, enter the server origin and your own member key. For local testing, use `http://127.0.0.1:7490`. Open **Tasks → Shared tasks → Docs**. The browser and Saturn now see the same pages and tickets. A Saturn daemon can host its own Hub or join one server at a time. Joining leaves existing local data in place.
+
+**Tasks → Docs** in the project sidebar opens a private library on your own daemon. Each project and the general All projects view have their own library. Personal tasks and documents stay private. To share a document, export its Markdown and import it in the team library. A Markdown file contains the body. The page title supplies the filename. Set the parent and task again in the destination library and review internal links, which refer to local page IDs.
+
+## Write and share
+
+- Start from a blank page, a project brief, meeting notes or a decision record. Select a parent to nest the page. Search matches both titles and Markdown bodies.
+- Use **Preview** to check headings, tables, lists, task boxes, code and quotes. Raw HTML is displayed as text and remote images are suppressed. Page bodies have a 256 KiB limit.
+- Save with Ctrl+S or Cmd+S. Choose **Link page** for a reference that survives a rename. **Copy link** in Spaces produces a web address with a page ID. Recipients sign in with their own key.
+- Choose **Linked docs** on a saved task to see its pages or create one with the task already selected. The task button under the page title reopens the ticket.
+- Use **Refresh** to fetch a teammate's latest edit. If another member saved first, keep your draft with **Save a copy**. Use **History → Restore as draft** to restore earlier content as a new version. Page placement follows the current tree. Move children before deleting a page. Deletion removes the page and its revision history.
+
+This preview supports versioned edits. There is no live co-editing, per-page access policy, attachment storage or offline synchronization. The native Saturn mobile app does not include the new editor. The web client works at narrow screen sizes.
+
+## Build from source
+
+From the repository root, install Bun and Rust, then run the following commands.
+
+```sh
+bun install --frozen-lockfile
+bun --filter @saturn/desktop build:spaces
+SATURN_SPACES_UI="$PWD/packages/desktop/dist-spaces" cargo build --release --locked -p saturn-spaces
+./target/release/saturn-spaces --help
+```
+
+Without the UI environment variable Cargo builds an API-only binary. The desktop client is packaged separately after the web build.
+
+```sh
+cd packaging/desktop
+npm ci --ignore-scripts
+npx electron-builder --config spaces-builder.cjs --publish never
+```
+
+The manual **Spaces downloads** GitHub Actions workflow produces Linux AppImage, macOS universal DMG, Windows installer and Linux x86-64 server artifacts. It does not publish to the Saturn stable or nightly channels. Preview builds are unsigned on Windows and ad-hoc signed on macOS.

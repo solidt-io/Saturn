@@ -4,7 +4,9 @@ Host or join a Hub, share issues, pair a phone through one connection, place new
 
 ## Saturn Hub and shared issues
 
-On the machine that will host the board, open **Settings › Environments › Host on this machine**. Name the organization and create a member key per person. This enables issues in the existing daemon and keeps its current listener. For remote use, publish only POST `/hub/issues` behind HTTPS with an Authorization header. Other machines can join under **Settings › Environments** with the HTTPS origin and their personal key. Plain HTTP is accepted only for loopback IPs.
+Open **Tasks › Docs** for private project pages. Open **Tasks › Shared tasks › Docs** for the team library. All member keys, including existing keys, can read, edit and delete team pages. See [Saturn Spaces](spaces.md) for standalone hosting, access control, backups, Markdown editing and linked tasks.
+
+On the machine that will host the board, open **Settings › Environments › Host on this machine**. Name the organization and create a member key per person. This enables issues in the existing daemon and keeps its current listener. For remote use, publish only `/hub/issues` and `/hub/docs` behind HTTPS with POST and OPTIONS support and forward the Authorization header. Other machines can join under **Settings › Environments** with the HTTPS origin and their personal key. Plain HTTP is accepted only for loopback IPs.
 
 Open **Tasks › Shared tasks**. Press **C** to create a ticket or **/** to search by id, title, description, member or label. Switch between a Kanban board and a compact list grouped by status. Drag a card between columns or change status in the dialog. With a card focused, use the arrows to navigate, **Enter** to edit and **Shift+Left/Right** to move it to the previous or next status. Filter by priority, assignee and label. Each column puts urgent issues first. Open **Activity** on an issue to see up to 100 recent saves, their authors, changed fields and status transitions. The Hub starts recording changes after the upgrade. The activity log omits earlier description text. The desktop checks for changes every five seconds while the board is visible and no issue is open.
 
@@ -14,7 +16,7 @@ On a paired phone, go to **Machines › Hub issues** on the hosting or joined da
 
 Each daemon hosts one organization or joins one. Disabling hosting keeps its database and keys. Revoke a member to invalidate their key. The host stores key digests. A joining daemon keeps its own key in its private state directory. Protect that directory and its backups.
 
-**Keep machine tokens private.** They grant control over the user's daemon and shell. A member key only works on the issues endpoint. For two people on one physical server use two OS accounts, private homes, distinct daemon ports, separate checkouts and separate provider logins. Run each daemon as its owner. For example, Alice can host on port 43101 and Bob can run his daemon on port 43102 and join Alice’s Hub at `http://127.0.0.1:43101` with his issue key. Do not pair each other's machines to share a board. Provision the accounts outside Saturn. Provider sign-in stays on the executing machine. A shared board grants no access to personal workers.
+**Keep machine tokens private.** They grant control over the user's daemon and shell. A member key grants access to the shared task and document endpoints. For two people on one physical server use two OS accounts, private homes, distinct daemon ports, separate checkouts and separate provider logins. Run each daemon as its owner. For example, Alice can host on port 43101 and Bob can run his daemon on port 43102 and join Alice’s Hub at `http://127.0.0.1:43101` with his member key. Do not pair each other's machines to share a board. Provision the accounts outside Saturn. Provider sign-in stays on the executing machine. A shared board grants no access to personal workers.
 
 ### One connection from your phone
 
