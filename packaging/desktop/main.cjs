@@ -48,6 +48,11 @@ else {
 
 async function start() {
   const remote = process.env.SATURN_URL;
+  const localPort =
+    !smoke &&
+    process.platform === "linux" &&
+    !remote &&
+    process.env.SATURN_LOCAL_PORT;
   let conn;
   if (remote && !smoke) {
     if (!/^wss?:\/\//.test(remote)) throw Error("Invalid SATURN_URL");
@@ -57,6 +62,8 @@ async function start() {
       local: false,
       error: null,
     };
+  } else if (localPort) {
+    conn = require("./linux.cjs").localConnection(localPort);
   } else {
     const instance = service.start(
       app.isPackaged ? process.resourcesPath : __dirname,
@@ -76,6 +83,7 @@ async function start() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      additionalArguments: localPort ? ["--saturn-service-profile"] : [],
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -93,6 +101,24 @@ async function start() {
         throw Error("Invalid sender");
       return fn(value);
     });
+  if (localPort) {
+    ipcMain.on("linuxPreferences", (event) => {
+      if (
+        event.sender !== win.webContents ||
+        event.senderFrame !== win.webContents.mainFrame ||
+        event.senderFrame.url !== origin
+      ) {
+        event.returnValue = null;
+        return;
+      }
+      try {
+        event.returnValue = require("./linux.cjs").preferences();
+      } catch (e) {
+        event.returnValue = null;
+        console.warn("Could not import Linux desktop preferences", e.message);
+      }
+    });
+  }
   handle("connection", () => conn);
   handle("clipboardRead", () => clipboard.readText());
   handle("clipboardWrite", (text) => clipboard.writeText(String(text)));

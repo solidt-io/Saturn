@@ -145,7 +145,7 @@ export interface Host {
   voice?: { start(): Promise<number>; stop(id: number, discard: boolean): Promise<string> };
   browser?: BrowserHost;
   capture?: CaptureHost;
-  connection(): Promise<{ url: string; token: string | null; local: boolean; error: string | null; machines?: RemoteInfo[] }>;
+  connection(): Promise<{ url: string; token: string | null; local: boolean; bundled?: boolean; error: string | null; machines?: RemoteInfo[] }>;
   pickFolder(): Promise<string[]>;
   openExternal(url: string): Promise<void>;
   clipboardRead(): Promise<string>;
@@ -582,7 +582,7 @@ export async function init(): Promise<void> {
     return;
   }
   const c = await host.connection();
-  setSt("bundledService", !!host.desktopUpdates && c.local);
+  setSt("bundledService", !!host.desktopUpdates && c.local && c.bundled !== false);
   localUrl = c.url;
   localToken = c.token;
   if (c.error) setSt("error", c.error);

@@ -77,7 +77,9 @@ async function check(requested) {
       cancelId: 1,
       message: "Saturn is ready to update",
       detail:
-        "Save your work. Restarting also restarts the bundled daemon and its shells.",
+        process.env.SATURN_LOCAL_PORT || process.env.SATURN_URL
+          ? "Save your work. The separate Saturn service will keep running."
+          : "Save your work. Restarting also restarts the bundled daemon and its shells.",
     });
     if (install.response === 0) autoUpdater.quitAndInstall(false, true);
     return "Downloaded " + release.version;

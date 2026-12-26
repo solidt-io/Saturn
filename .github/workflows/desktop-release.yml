@@ -195,7 +195,7 @@ jobs:
         run: |
           (cd release && sha256sum -- * > ../SHA256SUMS)
           flags=(--latest)
-          notes="Windows requires WSL 2 with Ubuntu 24.04 for local projects. macOS is for Apple Silicon. Windows and macOS builds have no trusted publisher signature."
+          notes="Linux x86-64 users can follow the [installation and migration guide](https://github.com/$GITHUB_REPOSITORY/blob/$SHA/docs/linux-releases.md). Windows requires WSL 2 with Ubuntu 24.04 for local projects. macOS is for Apple Silicon. Windows and macOS builds have no trusted publisher signature."
           if [ "$CHANNEL" = nightly ]; then
             flags=(--prerelease)
             notes="Experimental nightly. Features may break. $notes"
