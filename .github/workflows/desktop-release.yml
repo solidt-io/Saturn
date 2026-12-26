@@ -7,6 +7,11 @@ on:
     types: [completed]
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: Runner for the universal Mac installer
+        type: choice
+        options: [macos-15-intel, macos-latest]
+        default: macos-15-intel
       channel:
         description: Preview builds artifacts only. Stable promotes the last published desktop nightly.
         type: choice
@@ -95,8 +100,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-latest, windows-2022]
-    runs-on: ${{ matrix.runner }}
+        runner: [ubuntu-24.04, mac, windows-2022]
+    runs-on: ${{ matrix.runner == 'mac' && (inputs.macos_runner || 'macos-15-intel') || matrix.runner }}
     timeout-minutes: 40
     defaults:
       run:
@@ -130,17 +135,23 @@ jobs:
         if: runner.os == 'macOS'
       - uses: Swatinem/rust-cache@v2
         if: runner.os == 'macOS'
-      - name: Build Apple Silicon service
+      - name: Build the service for both Mac architectures
         if: runner.os == 'macOS'
         working-directory: .
         run: |
-          test "$(uname -m)" = arm64
-          cargo build --locked --release -p saturn-daemon -p saturn-cli
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release -p saturn-daemon -p saturn-cli \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
           mkdir -p packaging/desktop/bin
-          cp target/release/saturnd target/release/saturn packaging/desktop/bin/
+          for bin in saturnd saturn; do
+            lipo -create target/{aarch64,x86_64}-apple-darwin/release/"$bin" -output "packaging/desktop/bin/$bin"
+          done
       - run: npm ci --ignore-scripts
       - run: node --test channels.check.cjs
-      - run: npm run pack
+      - if: runner.os == 'macOS'
+        run: npm run pack -- --mac --universal
+      - if: runner.os != 'macOS'
+        run: npm run pack
       - name: Launch the packaged Linux application
         if: runner.os == 'Linux'
         run: timeout 60 xvfb-run -a release/linux-unpacked/saturn-desktop --no-sandbox --disable-gpu --saturn-smoke
@@ -148,9 +159,12 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 2
         run: |
-          apps=(release/mac*/Saturn.app)
-          codesign --verify --deep --strict "${apps[0]}"
-          "${apps[0]}/Contents/MacOS/Saturn" --saturn-smoke
+          app=release/mac-universal/Saturn.app
+          codesign --verify --deep --strict "$app"
+          for file in "$app"/Contents/{MacOS/Saturn,Resources/bin/saturn,Resources/bin/saturnd}; do
+            lipo "$file" -verify_arch x86_64 arm64
+          done
+          "$app/Contents/MacOS/Saturn" --saturn-smoke
       - name: Verify the update feed and installer
         run: |
           feed=latest
@@ -195,7 +209,7 @@ jobs:
         run: |
           (cd release && sha256sum -- * > ../SHA256SUMS)
           flags=(--latest)
-          notes="Linux x86-64 users can follow the [installation and migration guide](https://github.com/$GITHUB_REPOSITORY/blob/$SHA/docs/linux-releases.md). Windows requires WSL 2 with Ubuntu 24.04 for local projects. macOS is for Apple Silicon. Windows and macOS builds have no trusted publisher signature."
+          notes="Linux x86-64 users can follow the [installation and migration guide](https://github.com/$GITHUB_REPOSITORY/blob/$SHA/docs/linux-releases.md). Windows requires WSL 2 with Ubuntu 24.04 for local projects. The universal macOS installer supports Apple Silicon and Intel. Windows and macOS builds have no trusted publisher signature."
           if [ "$CHANNEL" = nightly ]; then
             flags=(--prerelease)
             notes="Experimental nightly. Features may break. $notes"
