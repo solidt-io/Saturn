@@ -227,7 +227,7 @@ function Editor(p: { path: string; onRemoved(): void }) {
         <div class="error-text">{(file.error as Error).message}</div>
       </Show>
       <Show when={base()}>
-        <DocumentEditor path={p.path} text={text()} change={setText} save={()=>void save()} visible={mode()==="write"}/>
+        <DocumentEditor preview={()=>setMode("preview")} path={p.path} text={text()} change={setText} save={()=>void save()} visible={mode()==="write"}/>
         <Show when={mode()==="preview"}>
           <div class="wiki-preview">
             <Show when={text().trim()} fallback={<p class="muted">Nothing written yet.</p>}>

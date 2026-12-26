@@ -336,6 +336,7 @@ export function handleKey(e: KeyboardEvent): boolean {
     setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false, machinesOpen: false, updatesOpen: false });
     return true;
   }
+  if (c === "Escape" && e.target instanceof Element && e.target.closest(".document-editor .cm-editor")) return false;
   if (c === "Escape" && st.view !== "terminal") {
     setSt("view", "terminal");
     return true;

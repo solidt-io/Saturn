@@ -976,9 +976,17 @@ describe("saturnd", () => {
         "/api/v1/repos/o/demo/issues/7/comments?limit=50&page=1": [{body:"Why cache?",user:{login:"bo"}}],
         "/api/v1/repos/o/demo/pulls/7/reviews?limit=50&page=1": [{state:"APPROVED",user:{login:"amy"},comments_count:0}],
         "/api/v1/repos/o/demo/pulls/7/commits?limit=50&page=1": [{sha:"abc",commit:{message:"Cache data",author:{name:"ann"}}}],
-        "/api/v1/repos/o/demo/pulls/7": { body:"Cache **data**", head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
+        "/api/v1/repos/o/demo/collaborators?limit=50&page=1": [{login:"ann"},{login:"bo",full_name:"Bo"}],
+        "/api/v1/repos/o/demo/teams?limit=50&page=1": [{name:"infra"}],
+        "/api/v1/repos/o/demo/pulls/7": { requested_reviewers:[{login:"bo"}], requested_reviewers_teams:[{name:"infra"}],body:"Cache **data**", head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
         "/api/v1/repos/o/demo/commits/abc/status": { state: "pending", total_count: 1 },
       };
+      if (req.url?.endsWith("/requested_reviewers")) {
+        let body="";
+        req.on("data",d=>body+=d);
+        req.on("end",()=>{reviews.push(req.method+" "+body);res.writeHead(204).end()});
+        return;
+      }
       if (req.method === "POST") {
         let body = "";
         req.on("data", (d) => (body += d));
@@ -1031,6 +1039,16 @@ describe("saturnd", () => {
     const ref={forge:"home",repo:"o/demo",number:7};
     const detail=await client.call("forge.detail",ref);
     expect(detail.body).toBe("Cache **data**");
+    expect(detail.reviewers.map(r=>r.login)).toEqual(["bo","infra"]);
+    const choices=await client.call("forge.reviewerCandidates",ref);
+    expect(choices.candidates.map(c=>c.login)).toEqual(["bo","infra"]);
+    const change={...ref,requested:true,reviewers:choices.candidates};
+    await expect(client.call("forge.setReviewers",{...change,number:8})).rejects.toThrow("no longer");
+    await expect(client.call("forge.setReviewers",{...change,number:3})).rejects.toThrow("pull request");
+    await expect(client.call("forge.setReviewers",{...change,reviewers:[{login:"Ann",team:false}]})).rejects.toThrow("author");
+    await client.call("forge.setReviewers",change);
+    await client.call("forge.setReviewers",{...change,requested:false});
+    expect(reviews.splice(0)).toEqual(['POST {"reviewers":["bo"],"team_reviewers":["infra"]}', 'DELETE {"reviewers":["bo"],"team_reviewers":["infra"]}']);
     expect(detail.warnings).toEqual([]);
     expect(detail.commits[0].message).toBe("Cache data");
     expect(detail.comments.map(c=>c.author)).toEqual(["bo","amy"]);

@@ -432,8 +432,20 @@ describe("Saturn desktop", () => {
     await editor.getByLabel("File path").fill("example.txt");
     await editor.getByRole("button", { name: "Open" }).click();
     await editor.locator(".cm-content").waitFor();
-    await editor.getByRole("button", { name: "Vim on" }).click();
-    await editor.getByRole("button", { name: "Vim off" }).click();
+    expect(await editor.getByRole("button",{name:/^Vim/}).count()).toBe(0);
+    await editor.locator(".cm-content").focus();
+    await page.keyboard.press("Space");
+    const help=editor.getByRole("group",{name:"Space commands"});
+    await help.getByText("Toggle file tree").waitFor();
+    await page.keyboard.press("s");
+    await help.getByText("Find files").waitFor();
+    if(process.env.SATURN_TEST_VIEWS)await page.screenshot({path:join(process.env.SATURN_TEST_VIEWS,"commands.png")});
+    await page.keyboard.press("Escape");
+    await help.waitFor({state:"detached"});
+    await page.keyboard.type("A a");
+    await page.keyboard.press("Escape");
+    expect(await editor.locator(".cm-line").first().innerText()).toBe("before a");
+    await page.keyboard.press("u");
     const tree = editor.getByRole("tree");
     await page.keyboard.press("Control+h");
     await tree.locator('[role="treeitem"]:focus').waitFor();
@@ -1124,6 +1136,10 @@ describe("Saturn desktop", () => {
     await page.getByRole("button", { name: "Hide", exact: true }).click();
     await nav.getByRole("button", { name: "Keyboard" }).click();
     await page.getByRole("heading", { name: "Shortcuts", exact: true }).waitFor();
+    const vim=page.getByRole("switch",{name:"Vim mode"});
+    await vim.uncheck();
+    expect(await page.evaluate(()=>localStorage.getItem("saturn.editor.vim"))).toBe("0");
+    await vim.check();
     await nav.getByRole("button", { name: "General" }).click();
     await page.keyboard.press("Escape");
   });
@@ -2446,11 +2462,15 @@ describe("Saturn desktop", () => {
     await nav.getByRole("textbox", { name: "New page" }).press("Enter");
     const text = page.getByRole("textbox", { name: "Text of notes/plan.md" });
     await page.locator(".document-editor .cm-content").waitFor();
-    await page.locator(".document-editor").getByRole("button",{name:"Vim on"}).click();
+    await text.focus();
+    await page.keyboard.press("Space");
+    await page.locator(".document-editor .leader-guide").waitFor();
+    await page.keyboard.press("Escape");
     const replace = async (target:typeof text,value:string)=>{
       await target.focus();
-      await target.press("Control+a");
+      await page.keyboard.type("ggVGc");
       await page.keyboard.insertText(value);
+      await page.keyboard.press("Escape");
     };
     await replace(text,"# Plan\n\nShip **it**.\n");
     await text.press("Control+s");
@@ -2479,7 +2499,7 @@ describe("Saturn desktop", () => {
     const skill = page.getByRole("textbox", { name: "Text of skills/release/SKILL.md" });
     await replace(skill,"---\nname: release\ndescription: How we cut a release\n---\n\nTag, then push.\n");
     await page.getByRole("button", { name: "Save", exact: true }).click();
-    await page.locator(".document-editor").getByRole("button",{name:"Vim off"}).click();
+
     await nav.locator(".wiki-item-sub", { hasText: "How we cut a release" }).waitFor();
     expect(await client.call("wiki.guide", {})).toEqual({
       agents: "Use bun, never npm.\n",
@@ -2902,21 +2922,35 @@ describe("Saturn desktop", () => {
     git("-c","user.name=t","-c","user.email=t@t","commit","-qm","init");
     git("checkout","-qb","cache");
     writeFileSync(file,"export const size = 8;\nexport const cache = new Map();\n");
+    writeFileSync(join(project,"src/options.ts"),"export const enabled = true;\n");
+    git("add","src/options.ts");
     git("-c","user.name=t","-c","user.email=t@t","commit","-qam","Add cache");
     const sha=git("rev-parse","HEAD");
     const patch=git("diff","main...HEAD");
     git("checkout","-q","main");
     git("clone","-q","--bare",".",bare);
-    const forge=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){
+    const requested=new Set(["lee"]);
+    const mutations:string[]=[];
+    const forge=Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
       const {pathname,search,origin}=new URL(req.url);
       const path=pathname.slice("/api/v1".length);
       const pr="/repos/o/demo/pulls/7";
       if(path===pr+".diff")return new Response(patch);
+      if(path===pr+"/requested_reviewers"){
+        const body=await req.json() as {reviewers?:string[]};
+        for(const user of body.reviewers??[]){
+          mutations.push(req.method+" "+user);
+          if(req.method==="POST")requested.add(user);else requested.delete(user);
+        }
+        return new Response(null,{status:204});
+      }
       const routes:Record<string,unknown>={
         "/user":{login:"me"},
         "/user/repos":[{full_name:"o/demo",html_url:origin+"/o/demo",clone_url:origin+"/o/demo.git",updated_at:"2026-11-24T00:00:00Z",default_branch:"main"}],
         "/repos/issues/search":search.includes("review_requested=true")?[{number:7,title:"Speed up cache",html_url:origin+"/o/demo/pulls/7",user:{login:"ann"},updated_at:"2026-11-24T00:00:00Z",labels:[],repository:{full_name:"o/demo"},pull_request:{}}]:[],
-        [pr]:{body:"## Motivation\n\nReuse **cached data** for lookups.",head:{ref:"cache",sha,repo:{full_name:"o/demo"}},base:{ref:"main"},additions:1,deletions:0},
+        "/repos/o/demo/collaborators":[{login:"ann"},{login:"bo",full_name:"Bo Jensen"},{login:"lee"}],
+        "/repos/o/demo/teams":[{name:"infra"}],
+        [pr]:{requested_reviewers:[...requested].map(login=>({login})),body:"## Motivation\n\nReuse **cached data** for lookups.",head:{ref:"cache",sha,repo:{full_name:"o/demo"}},base:{ref:"main"},additions:1,deletions:0},
         [pr+"/reviews"]:[{id:12,state:"COMMENTED",user:{login:"amy"},comments_count:1}],
         [pr+"/reviews/12/comments"]:[{body:"Could this grow?",path:"src/cache.ts",new_position:2,user:{login:"amy"}}],
         [pr+"/commits"]:[{sha,commit:{message:"Add cache",author:{name:"ann"}}}],
@@ -2938,6 +2972,18 @@ describe("Saturn desktop", () => {
       const shot=async(name:string)=>{if(process.env.SATURN_TEST_VIEWS)await page.screenshot({path:join(process.env.SATURN_TEST_VIEWS,name+".png")})};
       await review.locator("strong",{hasText:"cached data"}).waitFor();
       await shot("review");
+      await page.keyboard.press("Space");
+      await review.locator(".leader-guide").waitFor();
+      await page.keyboard.press("r");
+      const people=page.getByRole("dialog",{name:"Reviewers"});
+      await people.getByRole("checkbox",{name:"@bo"}).check();
+      expect(await people.getByRole("checkbox",{name:"@ann"}).count()).toBe(0);
+      await people.getByRole("checkbox",{name:"@lee"}).uncheck();
+      await shot("people");
+      expect(mutations).toEqual([]);
+      await people.getByRole("button",{name:"Save reviewers"}).click();
+      await review.getByRole("button",{name:"@bo"}).waitFor();
+      expect(mutations).toEqual(["POST bo","DELETE lee"]);
       await section(/^Timeline/).click();
       await review.getByText("Could this grow?").waitFor();
       await section(/^Commits/).click();
@@ -2949,12 +2995,35 @@ describe("Saturn desktop", () => {
       await split.click();
       await review.locator(".diff-pair").getByRole("button",{name:"Open line 2"}).waitFor();
       await split.click();
-      await review.getByLabel("Viewed").check();
+      await review.locator(".review-diff").focus();
+      await page.keyboard.type(" r");
+      await people.getByRole("checkbox",{name:"Team · infra"}).check();
+      await people.getByRole("button",{name:"Cancel"}).click();
+      expect(mutations).toEqual(["POST bo","DELETE lee"]);
+      await review.locator(".review-diff").focus();
+      await page.keyboard.press("J");
+      await review.getByText("+export const enabled = true;",{exact:true}).waitFor();
+      await page.keyboard.press("K");
+      await review.getByText("+export const cache = new Map();",{exact:true}).waitFor();
+      await page.keyboard.type("gg");
+      await review.locator(".vim-line[data-kind=meta]").waitFor();
+      await page.keyboard.press("G");
+      await review.locator(".vim-line[data-kind=add]").waitFor();
+      await page.keyboard.press("k");
+      await review.locator(".vim-line[data-kind=context]").waitFor();
+      await page.keyboard.press("j");
+      await page.keyboard.press("Space");
+      await review.locator(".leader-guide").getByText("Toggle viewed").waitFor();
+      await page.keyboard.press("v");
+      expect(await review.getByLabel("Viewed").isChecked()).toBe(true);
       await shot("code");
       await review.getByRole("button",{name:"Open in Saturn"}).click();
       const editor=page.getByRole("region",{name:"Session editor"});
       await editor.getByText("1 viewed").waitFor();
-      await editor.getByRole("button",{name:"Open line 2"}).click();
+      await editor.locator(".review-diff").focus();
+      await page.keyboard.press("G");
+      await editor.locator(".vim-line[data-kind=add]").waitFor();
+      await page.keyboard.press("Enter");
       await editor.getByText("src/cache.ts · 2:1").waitFor();
       await editor.getByRole("treeitem",{name:"cache.ts"}).waitFor();
       await shot("review-editor");
@@ -2962,6 +3031,7 @@ describe("Saturn desktop", () => {
       expect(readFileSync(file,"utf8")).not.toContain("new Map");
       await editor.getByRole("button",{name:"PR #7"}).click();
       await editor.getByRole("button",{name:"Code review"}).click();
+      await review.locator("strong",{hasText:"cached data"}).waitFor();
       await section(/^Timeline/).click();
       await review.getByRole("button",{name:"src/cache.ts:2"}).click();
       await editor.getByText("src/cache.ts · 2:1").waitFor();

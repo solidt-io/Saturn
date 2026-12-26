@@ -59,6 +59,23 @@ fn comment(v: &Value) -> Value {
         "line":v["line"].as_u64().or(v["new_position"].as_u64()),"at":v["created_at"].as_str().or(v["submitted_at"].as_str())})
 }
 
+#[derive(serde::Deserialize)]
+pub struct Reviewer {
+    login: String,
+    team: bool,
+}
+
+fn reviewer(entry: &Value, team: bool) -> Option<Value> {
+    let login = if team {
+        entry["slug"].as_str().or(entry["name"].as_str())
+    } else {
+        entry["login"].as_str()
+    }?;
+    Some(
+        json!({"login":login,"team":team,"name":entry["name"].as_str().or(entry["full_name"].as_str())}),
+    )
+}
+
 impl Core {
     fn review_item(&self, forge: &str, repo: &str, n: u64) -> R<ForgeItem> {
         self.m()
@@ -70,8 +87,7 @@ impl Core {
             .context("This item is no longer in Code review. Refresh and try again.")
     }
 
-    pub async fn review_data(&self, forge: &str, repo: &str, n: u64, patch: bool) -> R<Value> {
-        let item = self.review_item(forge, repo, n)?;
+    fn review_api(&self, forge: &str, repo: &str) -> R<Api> {
         let account = self
             .config()
             .forge
@@ -79,11 +95,103 @@ impl Core {
             .into_iter()
             .find(|a| a.id == forge)
             .context("Unknown account")?;
-        let github = account.kind == ForgeKind::Github;
-        let api = Api {
+        Ok(Api {
             account,
             repo: repo.into(),
-        };
+        })
+    }
+
+    pub async fn reviewer_candidates(&self, forge: &str, repo: &str, n: u64) -> R<Value> {
+        let item = self.review_item(forge, repo, n)?;
+        ensure!(item.kind != ForgeItemKind::Issue, "Choose a pull request");
+        let api = self.review_api(forge, repo)?;
+        let (people, teams) = tokio::join!(api.pages("collaborators"), api.pages("teams"));
+        let mut warnings = Vec::new();
+        let mut candidates = Vec::new();
+        for (result, team) in [(people, false), (teams, true)] {
+            match result {
+                Ok(list) => {
+                    for entry in list {
+                        if let Some(person) = reviewer(&entry, team) {
+                            if !team && item.author.as_deref() == person["login"].as_str() {
+                                continue;
+                            }
+                            candidates.push(person);
+                        }
+                    }
+                }
+                Err(e) => warnings.push(format!("{}: {e}", if team { "Teams" } else { "People" })),
+            }
+        }
+        Ok(json!({"candidates":candidates,"warnings":warnings}))
+    }
+
+    pub async fn set_reviewers(
+        &self,
+        forge: &str,
+        repo: &str,
+        n: u64,
+        requested: bool,
+        reviewers: Vec<Reviewer>,
+    ) -> R<()> {
+        let item = self.review_item(forge, repo, n)?;
+        ensure!(item.kind != ForgeItemKind::Issue, "Choose a pull request");
+        let api = self.review_api(forge, repo)?;
+        ensure!(
+            (1..=15).contains(&reviewers.len()),
+            "Select 1–15 reviewers per batch"
+        );
+        let method = if requested { "POST" } else { "DELETE" };
+        let path = format!("/repos/{repo}/pulls/{n}/requested_reviewers");
+        let mut users = Vec::new();
+        let mut teams = Vec::new();
+        for person in reviewers {
+            let login = person.login;
+            ensure!(
+                !login.trim().is_empty()
+                    && login.len() <= 255
+                    && !login.contains(['/', '\\', '\0', '\n', '\r']),
+                "Invalid reviewer"
+            );
+            ensure!(
+                !requested
+                    || person.team
+                    || !item
+                        .author
+                        .as_ref()
+                        .is_some_and(|author| author.eq_ignore_ascii_case(&login)),
+                "The author cannot review their own pull request"
+            );
+            if person.team {
+                teams.push(login)
+            } else {
+                users.push(login)
+            }
+        }
+        if api.account.kind == ForgeKind::Github {
+            let mut args = vec![
+                "api".to_string(),
+                "--hostname".into(),
+                api.account.host,
+                "--method".into(),
+                method.into(),
+                path,
+            ];
+            args.extend(github_reviewer_fields(requested, &users, &teams));
+            forge::run("gh", &args).await?;
+        } else {
+            let body = json!({"reviewers":users,"team_reviewers":teams});
+            ForgejoApi::new(&api.account.url, forge::forge_token(&api.account))
+                .call::<Value>(&path, method, Some(&body))
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn review_data(&self, forge: &str, repo: &str, n: u64, patch: bool) -> R<Value> {
+        let item = self.review_item(forge, repo, n)?;
+        let api = self.review_api(forge, repo)?;
+        let github = api.account.kind == ForgeKind::Github;
         let issue = item.kind == ForgeItemKind::Issue;
         let path = if issue {
             format!("issues/{n}")
@@ -153,8 +261,22 @@ impl Core {
                 Value::Null
             }
         };
+        let reviewers: Vec<_> = [
+            "requested_reviewers",
+            "requested_teams",
+            "requested_reviewers_teams",
+        ]
+        .iter()
+        .flat_map(|key| {
+            info[*key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |v| reviewer(v, *key != "requested_reviewers"))
+        })
+        .collect();
         Ok(
-            json!({"body":info["body"],"head":info["head"]["sha"],"comments":comments,"commits":commits,"warnings":warnings}),
+            json!({"reviewers":reviewers,"body":info["body"],"head":info["head"]["sha"],"comments":comments,"commits":commits,"warnings":warnings}),
         )
     }
 
@@ -259,4 +381,51 @@ impl Core {
 fn git_status(cwd: &str) -> R<String> {
     try_git(cwd, &["status", "--porcelain", "--untracked-files=no"])
         .context("Cannot verify worktree status")
+}
+
+fn github_reviewer_fields(requested: bool, users: &[String], teams: &[String]) -> Vec<String> {
+    let mut args = Vec::new();
+    // GitHub requires the reviewers array on DELETE even for team-only changes.
+    if !requested && users.is_empty() {
+        args.extend(["--raw-field".into(), "reviewers[]".into()]);
+    }
+    for (field, values) in [("reviewers", users), ("team_reviewers", teams)] {
+        for value in values {
+            args.extend(["--raw-field".into(), format!("{field}[]={value}")]);
+        }
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn github_team_only_removal_sends_empty_user_array() {
+        assert_eq!(
+            github_reviewer_fields(false, &[], &["core".into()]),
+            [
+                "--raw-field",
+                "reviewers[]",
+                "--raw-field",
+                "team_reviewers[]=core"
+            ]
+        );
+    }
+    #[test]
+    fn github_requests_use_logins_and_team_slugs() {
+        let team = reviewer(&json!({"slug":"my-team","name":"My Team"}), true).unwrap();
+        assert_eq!(team["login"], "my-team");
+        assert_eq!(
+            github_reviewer_fields(true, &["alice".into(), "bob".into()], &["my-team".into()]),
+            [
+                "--raw-field",
+                "reviewers[]=alice",
+                "--raw-field",
+                "reviewers[]=bob",
+                "--raw-field",
+                "team_reviewers[]=my-team"
+            ]
+        );
+    }
 }

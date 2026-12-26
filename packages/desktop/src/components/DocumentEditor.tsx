@@ -1,20 +1,50 @@
+import { getCM, Vim } from "@replit/codemirror-vim";
+import { createLeader } from "./Leader.tsx";
+import { keyboard } from "../vimMode.ts";
 import { createEffect, on, onCleanup, onMount } from "solid-js";
-import { createBuffer, keyboard, toggleVim, updateMode } from "../codeBuffer.ts";
+import { createBuffer, updateMode } from "../codeBuffer.ts";
 export default function DocumentEditor(p: {
   path: string;
   text: string;
   save: () => void;
   change: (text: string) => void;
   visible: boolean;
+  preview: () => void;
 }) {
   let host!: HTMLDivElement;
   let view: ReturnType<typeof createBuffer>;
+  const leader = createLeader(() => [
+    { key: "w", label: "Save", run: p.save },
+    {
+      key: "/",
+      label: "Find in document",
+      run: () =>
+        getCM(view)?.operation(() => {
+          Vim.handleKey(getCM(view)!, "/", "user");
+        }),
+    },
+    { key: "p", label: "Preview", run: p.preview },
+  ]);
+  const shortcuts = (e: KeyboardEvent) => {
+    if (
+      !view ||
+      !(e.target instanceof Element) ||
+      e.target.closest("input,textarea") ||
+      getCM(view)?.state.vim?.insertMode
+    )
+      return;
+    leader.handle(e);
+  };
   onMount(() => {
+    host.addEventListener("keydown", shortcuts, true);
     view = createBuffer(host, p.path, p.text, p.save, (u) => {
       if (u.docChanged) p.change(u.state.sliceDoc());
     });
   });
-  onCleanup(() => view?.destroy());
+  onCleanup(() => {
+    host.removeEventListener("keydown", shortcuts, true);
+    view?.destroy();
+  });
   createEffect(
     on(
       keyboard,
@@ -44,19 +74,10 @@ export default function DocumentEditor(p: {
         }
       }}
     >
+      <leader.Panel />
       <div ref={host} class="editor-host" />
       <div class="editor-tools">
         <span>{p.path}</span>
-        <button
-          class="btn"
-          aria-pressed={keyboard()}
-          onClick={() => {
-            toggleVim();
-            view.focus();
-          }}
-        >
-          Vim {keyboard() ? "on" : "off"}
-        </button>
       </div>
     </div>
   );

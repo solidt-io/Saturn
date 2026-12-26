@@ -35,7 +35,7 @@ export function focusPane(key: string, focus = true) {
       if (document.activeElement?.matches(".pane-divider")) return;
       const pane = document.querySelector<HTMLElement>(".workspace-pane.current");
       (
-        pane?.querySelector<HTMLElement>(".editor-host:not(.hidden) .cm-editor:not(.hidden) .cm-content,.editor-review:not(.hidden) .review-diff,.xterm-helper-textarea,.chat-input textarea") ??
+        pane?.querySelector<HTMLElement>(".editor-host:not(.hidden) .cm-editor:not(.hidden) .cm-content,.editor-review:not(.hidden) .review-diff,.editor-empty,.xterm-helper-textarea,.chat-input textarea") ??
         pane?.querySelector(
           "input, .plugin-pane textarea, .plugin-pane button, .plugin-pane [tabindex], .plugin-pane [contenteditable=true]",
         )

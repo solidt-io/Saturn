@@ -486,7 +486,7 @@ While you control the windows, a bar lists the keys and the focused pane has a f
 
 ### Session editor
 
-Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from the tree, press **Ctrl+P** to search, or type a path relative to the session. Vim mode starts enabled for new profiles. The toggle is shared by session files, Skills, AGENTS.md and Wiki pages. **Ctrl+S** and Vim's `:w` save. **Add to chat** puts the selection or current line in the session's message draft.
+Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from the tree, press **Ctrl+P** to search, or type a path relative to the session. Vim mode starts enabled for new profiles. Change it in **Settings → Keyboard → Vim mode**. This setting applies to session files, Skills, AGENTS.md, Wiki pages and Code review. Press **Space** in normal mode to see the available commands. Type a key or click a command. **Backspace** goes up one level and **Esc** dismisses the menu. **Ctrl+S** and Vim's `:w` save. **Add to chat** puts the selection or current line in the session's message draft.
 
 | Keys | Action |
 | --- | --- |
@@ -497,6 +497,7 @@ Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from t
 | Space S F / Space S . | Find files / recent files |
 | Space S G / Space S W | Search the Git working copy / look up the word under the cursor |
 | Space Space / Space / | Switch buffers / find a line in the buffer |
+| Space W / Space X | Save / close the active buffer |
 
 Use the Space sequences in Vim normal mode. Working-copy search is literal and case-insensitive. It includes untracked files that Git does not ignore and returns up to 150 matches.
 
@@ -661,6 +662,10 @@ Closing the pane leaves the emulator running; the power button stops it. Saturn 
 **Code review** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Filter by repository, author, branch, title or number. Saturn matches cloned repositories to projects by their remote URL.
 
 Read the description and discussion in **Summary**, review comments in **Timeline**, and inspect the commit history in **Commits**. **Code** shows changed files and line comments in unified or split view. Mark files **Viewed** to track progress locally for this revision. Reading the review leaves your working copy alone.
+
+Choose **Reviewers** on a PR to see pending requests. Search for people and teams with repository access, or enter an exact username. Review the additions and removals and select **Save reviewers** to send them to the host. **Cancel** discards your selection. Your account needs permission to change review requests.
+
+With Vim mode enabled, **Space R** opens the reviewer picker in Code review. Use **J** and **K** (Shift held) for the next and previous inbox item, **j** and **k** to scroll, and **c** to open Code. In the diff, **j** and **k** move by line, **J** and **K** switch files, **]c** and **[c** jump between hunks, **gg** and **G** go to the ends, **v** toggles Viewed, and **Enter** opens the selected line in a local checkout. Press **q** to return to Summary.
 
 - **Review with agent** checks the branch out in a hidden worktree, opens a shell there and opens the composer with a review prompt and the diff against the base branch attached. The prompt tells the agent not to push or comment.
 - **Open in Saturn** opens the editor with a PR tab in a separate worktree at the fetched head. Open files from the diff or jump to a new line number or linked comment. Returning to the same revision reuses the worktree and preserves edits. Local edits are separate from the committed diff.

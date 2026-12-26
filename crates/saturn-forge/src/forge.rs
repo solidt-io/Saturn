@@ -545,7 +545,8 @@ impl ForgejoApi {
             };
             return Err(anyhow!("{} {path}{tail}", status.as_u16()));
         }
-        Ok(serde_json::from_slice(&r.bytes().await?)?)
+        let bytes = r.bytes().await?;
+        Ok(serde_json::from_slice(if bytes.is_empty(){b"null"}else{&bytes})?)
     }
 }
 

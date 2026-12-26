@@ -1,10 +1,14 @@
-import { For, Show, createMemo, createSignal, createEffect, on } from "solid-js";
+import { createLeader, type Command } from "./Leader.tsx";
+import { keyboard } from "../vimMode.ts";
+import { For, Show, createMemo, createSelector, createSignal, createEffect, on, onMount, onCleanup } from "solid-js";
 import type { ForgeDetail } from "@saturn/protocol";
 import { Markdown } from "./Markdown.tsx";
 import { numberedLines, splitPatch, pairedLines, type PatchLine } from "../reviewDiff.ts";
 import { Icon } from "../ui/Icon.tsx";
 
 export function ReviewDiff(p: {
+  summary?: () => void;
+  reviewers?: () => void;
   comments?: ForgeDetail["comments"];
   revision: string;
   diff: string;
@@ -41,8 +45,171 @@ export function ReviewDiff(p: {
   const filtered = createMemo(() => files().filter((f) => f.path.toLowerCase().includes(query().trim().toLowerCase())));
   const current = createMemo(() => filtered().find((f) => f.path === selected()) ?? filtered()[0]);
   const index = () => filtered().indexOf(current());
+  let root!: HTMLDivElement;
+  let firstG = 0;
+  let pending = "";
+  let deadline = 0;
+  const [cursor, setCursor] = createSignal(-1);
+  const isCurrent = createSelector(cursor);
+  const rows = createMemo(() => (current() ? numberedLines(current()) : []));
+  const [limit, setLimit] = createSignal(800);
+  function focus() {
+    root.focus({ preventScroll: true });
+  }
+  function move(index: number) {
+    const target = Math.min(rows().length - 1, Math.max(index, 0));
+    if (target < 0) return;
+    setLimit((prev) => Math.max(prev, target + 1));
+    setCursor(target);
+    focus();
+    queueMicrotask(() =>
+      root.querySelector(".diff-line.vim-line")?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+    );
+  }
+  createEffect(
+    on(current, () => {
+      setLimit(800);
+      setCursor(-1);
+      root.querySelector(".diff-scroll")?.scrollTo(0, 0);
+    }),
+  );
+  function adjacent(delta: number) {
+    const file = filtered()[index() + delta];
+    if (file) {
+      setSelected(file.path);
+      move(0);
+      root.querySelector(".diff-path[aria-current=true]")?.scrollIntoView({ block: "nearest" });
+    }
+  }
+  function change(delta: number) {
+    const all = rows();
+    for (let i = cursor() + delta; i >= 0 && i < all.length; i += delta) {
+      if (all[i].text.startsWith("@@ ")) {
+        move(i);
+        return;
+      }
+    }
+    adjacent(delta);
+  }
+  function openLine() {
+    const file = current();
+    if (!file || file.binary || file.kind === "deleted") return;
+    const line =
+      rows()[cursor()]?.line ??
+      rows()
+        .slice(Math.max(0, cursor()))
+        .find((r) => r.line)?.line ??
+      rows().findLast((r) => r.line)?.line;
+    p.open?.(file.path, line ?? 1);
+  }
+  function find() {
+    setList(true);
+    queueMicrotask(() => root.querySelector<HTMLInputElement>("input[type=search]")?.focus());
+  }
+  const leader = createLeader(() => {
+    const commands: Command[] = [
+      { key: "e", label: "Toggle changed files", run: () => setList((v) => !v) },
+      { key: "/", label: "Filter files", run: find },
+      { key: "s", label: "Split or unified", run: () => setSplit((v) => !v) },
+      { key: "j", label: "Next file", run: () => adjacent(1) },
+      { key: "k", label: "Previous file", run: () => adjacent(-1) },
+      {
+        key: "h",
+        label: "Changes",
+        children: [
+          { key: "n", label: "Next hunk", run: () => change(1) },
+          { key: "p", label: "Previous hunk", run: () => change(-1) },
+        ],
+      },
+    ];
+    if (current()) commands.push({ key: "v", label: "Toggle viewed", run: () => mark(current().path) });
+    if (p.open && current() && !current().binary && current().kind !== "deleted")
+      commands.push({ key: "o", label: "Open line in editor", run: openLine });
+    if (p.reviewers) commands.push({ key: "r", label: "Manage reviewers", run: p.reviewers });
+    if (p.summary) commands.push({ key: "q", label: "PR summary", run: () => p.summary?.() });
+    return commands;
+  });
+  function navigate(e: KeyboardEvent) {
+    if (
+      !keyboard() ||
+      e.defaultPrevented ||
+      e.metaKey ||
+      e.altKey ||
+      e.isComposing ||
+      !root.getClientRects().length ||
+      !(e.target instanceof Element)
+    )
+      return;
+    if (
+      e.target.closest("dialog,[role=dialog],[data-popover=open]") ||
+      document.querySelector("dialog[open],[data-popover=open]")
+    )
+      return;
+    if (e.target.matches("input[type=search]") && root.contains(e.target)) {
+      if (e.key === "Enter" || e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        if (e.key === "Escape") setQuery("");
+        move(0);
+        focus();
+      }
+      return;
+    }
+    if (e.target.closest("input,textarea,select,[contenteditable=true]")) return;
+    if (
+      !root.contains(e.target) &&
+      !(root.closest(".review-page") && (e.target === document.body || e.target.closest(".review-detail")))
+    )
+      return;
+    if (leader.handle(e)) return;
+    const key = e.key;
+    const before = Date.now() < deadline ? pending : "";
+    pending = "";
+    if (e.ctrlKey) {
+      if (key === "d" || key === "u") {
+        const half = Math.max(1, Math.floor((root.querySelector(".diff-scroll")?.clientHeight ?? 400) / 42));
+        move(cursor() + (key === "d" ? half : -half));
+      } else if (key === "h") {
+        setList(true);
+        queueMicrotask(() => root.querySelector<HTMLElement>(".diff-path[aria-current=true]")?.focus());
+      } else if (key === "l") move(Math.max(cursor(), 0));
+      else return;
+    } else if ((before === "[" || before === "]") && (key === "c" || key === "f")) {
+      const delta = before === "]" ? 1 : -1;
+      if (key === "c") change(delta);
+      else adjacent(delta);
+    } else if (key === "]" || key === "[") {
+      pending = key;
+      deadline = Date.now() + 1400;
+    } else if (key === "j" || key === "k") {
+      const delta = key === "j" ? 1 : -1;
+      if (e.target.closest(".diff-path")) {
+        adjacent(delta);
+        root.querySelector<HTMLElement>(".diff-path[aria-current=true]")?.focus();
+      } else move(cursor() + delta);
+    } else if (key === "J" || key === "K") adjacent(key === "J" ? 1 : -1);
+    else if (key === "h" || key === "l") root.querySelector(".diff-scroll")?.scrollBy(key === "l" ? 55 : -55, 0);
+    else if (key === "g") {
+      if (Date.now() - firstG < 1200) {
+        move(0);
+        firstG = 0;
+      } else firstG = Date.now();
+    } else if (key === "G") move(rows().length - 1);
+    else if (key === "Enter" || key === "o") {
+      if (key === "Enter" && e.target.closest("button")) return;
+      openLine();
+    } else if (key === "v" && current()) mark(current().path);
+    else if (key === "/") find();
+    else if (key === "q" && p.summary) p.summary();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  onMount(() => document.addEventListener("keydown", navigate, true));
+  onCleanup(() => document.removeEventListener("keydown", navigate, true));
   return (
-    <div class="review-diff" tabindex="-1">
+    <div class="review-diff" ref={root} tabindex="0" aria-label="Review diff" role="region">
+      <leader.Panel />
       <div class="diff-head">
         <button
           class="icon-btn"
@@ -83,7 +250,10 @@ export function ReviewDiff(p: {
           <aside aria-label="Changed files">
             <input
               type="search"
+              onFocus={(e) => (e.currentTarget.dataset.escape = "self")}
+              onBlur={(e) => delete e.currentTarget.dataset.escape}
               aria-label="Filter changed files"
+              value={query()}
               placeholder="Filter files"
               onInput={(e) => setQuery(e.currentTarget.value)}
             />
@@ -118,10 +288,10 @@ export function ReviewDiff(p: {
           }
         >
           {(f) => {
-            const rows = numberedLines(f);
-            const [limit, setLimit] = createSignal(800);
+            const lines = rows();
+            const positions = new Map(lines.map((r, i) => [r, i]));
             const canOpen = () => !!p.open && !f.binary && f.kind !== "deleted";
-            const pairs = createMemo(() => (split() ? pairedLines(rows) : []));
+            const pairs = createMemo(() => (split() ? pairedLines(lines) : []));
             const notes = createMemo(() => {
               const groups = new Map<number, ForgeDetail["comments"]>();
               for (const c of p.comments ?? []) {
@@ -143,7 +313,15 @@ export function ReviewDiff(p: {
             );
             function render(row: PatchLine, side?: "left" | "right") {
               return (
-                <div class="diff-line" data-kind={row.kind}>
+                <div
+                  class="diff-line"
+                  data-kind={row.kind}
+                  classList={{ "vim-line": keyboard() && isCurrent(positions.get(row)!) }}
+                  onClick={(e) => {
+                    if (keyboard() && !(e.target as Element).closest("button") && window.getSelection()?.isCollapsed)
+                      move(positions.get(row)!);
+                  }}
+                >
                   <Show when={side !== "right"}>
                     <span>{row.old}</span>
                   </Show>
@@ -162,7 +340,7 @@ export function ReviewDiff(p: {
                 </div>
               );
             }
-            const total = () => (split() ? pairs().length : rows.length);
+            const total = () => (split() ? pairs().length : lines.length);
             return (
               <section class="diff-file">
                 <div class="diff-head">
@@ -177,7 +355,7 @@ export function ReviewDiff(p: {
                   <Show when={canOpen()}>
                     <button
                       class="btn small"
-                      onClick={() => p.open?.(f.path, rows.find((r) => r.kind === "add")?.line ?? 1)}
+                      onClick={() => p.open?.(f.path, lines.find((r) => r.kind === "add")?.line ?? 1)}
                     >
                       <Icon name="pencil" size={12} />
                       Open file
@@ -186,7 +364,7 @@ export function ReviewDiff(p: {
                 </div>
                 <div class="diff-scroll">
                   <Show
-                    when={rows.length}
+                    when={lines.length}
                     fallback={
                       <p class="hint pad">
                         {f.binary
@@ -200,7 +378,7 @@ export function ReviewDiff(p: {
                     <Show
                       when={split()}
                       fallback={
-                        <For each={rows.slice(0, limit())}>
+                        <For each={lines.slice(0, limit())}>
                           {(row) => (
                             <>
                               {render(row)}

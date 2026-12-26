@@ -1,3 +1,6 @@
+import { openReviewSummary } from "./ForgeView.tsx";
+import { createLeader, type Command } from "./Leader.tsx";
+import { keyboard } from "../vimMode.ts";
 import { EditorFiles, EditorPicker, type PickerMode } from "./EditorFiles.tsx";
 import { ReviewDiff } from "./ReviewDiff.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -11,7 +14,7 @@ import {
   newChatTab,
 } from "../editors.ts";
 import { For, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
-import { createBuffer, keyboard, toggleVim, updateMode } from "../codeBuffer.ts";
+import { createBuffer, updateMode } from "../codeBuffer.ts";
 import { EditorView } from "@codemirror/view";
 import { getCM } from "@replit/codemirror-vim";
 import { attempt, call, st, setSt, toast } from "../state.ts";
@@ -88,7 +91,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     view?.requestMeasure();
     if (p.focused) {
       if (view) view.focus();
-      else input.focus();
+      else root.querySelector<HTMLElement>(".editor-empty")?.focus();
     }
   }
   async function close(path: string) {
@@ -155,7 +158,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
   function focusBuffer() {
     if (showReview()) root.querySelector<HTMLElement>(".review-diff")?.focus();
     else if (view) view.focus();
-    else input.focus();
+    else root.querySelector<HTMLElement>(".editor-empty")?.focus();
   }
   function tree(visible: boolean) {
     setBrowse(visible);
@@ -192,54 +195,94 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     focusPane("main");
   }
 
-  let prefix = "";
-  let deadline = 0;
+  const leader = createLeader(() => {
+    const search: Command[] = [
+      { key: "f", label: "Find files", run: () => setPicker("files") },
+      {
+        key: "g",
+        label: "Search in files",
+        run: () => {
+          setInitialQuery("");
+          setPicker("grep");
+        },
+      },
+      { key: ".", label: "Recent files", run: () => setPicker("recent") },
+    ];
+    const commands: Command[] = [
+      { key: "e", label: "Toggle file tree", run: () => tree(!browse()) },
+      { key: "s", label: "Search", children: search },
+    ];
+    if (view) {
+      search.push({
+        key: "w",
+        label: "Word under cursor",
+        run: () => {
+          const word = view!.state.wordAt(view!.state.selection.main.head);
+          setInitialQuery(word ? view!.state.sliceDoc(word.from, word.to) : "");
+          setPicker("grep");
+        },
+      });
+      commands.push(
+        { key: " ", label: "Switch buffer", run: () => setPicker("buffers") },
+        { key: "/", label: "Find line", run: () => setPicker("lines") },
+        { key: "w", label: "Save", run: () => void save() },
+        { key: "x", label: "Close buffer", run: () => void close(file()) },
+      );
+      if (st.sessions[p.id]?.view === "chat") {
+        const actions: Command[] = [
+          { key: "v", label: "Add to chat", run: () => ask() },
+          { key: "c", label: "Comment", run: () => setComment(selection() || null) },
+          { key: "s", label: "Ask in side chat", run: () => newChatTab(p.id, selection() || "") },
+        ];
+        if (notes().length)
+          actions.push({
+            key: "m",
+            label: "Send notes to draft",
+            run: () => {
+              ask(notes().join("\n\n"));
+              setNotes([]);
+            },
+          });
+        commands.push({ key: "a", label: "Chat", children: actions });
+      }
+    }
+    if (review())
+      commands.push({
+        key: "T",
+        label: "Code review",
+        children: [
+          {
+            key: "r",
+            label: "Show PR diff",
+            run: () => {
+              setShowReview(true);
+              focusBuffer();
+            },
+          },
+          { key: "s", label: "Show summary", run: () => openReviewSummary(review()!.item) },
+        ],
+      });
+    return commands;
+  });
+  let windowUntil = 0;
   function shortcuts(e: KeyboardEvent) {
-    if (e.isComposing || e.altKey || !(e.target instanceof Element) || e.target.closest("dialog")) return;
-    const inTree = !!e.target.closest(".file-browser");
-    const inBuffer = view?.dom.contains(e.target);
-    const inReview = !!e.target.closest(".review-diff") && !e.target.closest("input,textarea");
-    const key = e.key.toLowerCase();
+    if (e.isComposing || e.altKey || !(e.target instanceof Element) || e.target.closest("dialog,.review-diff")) return;
     const ctrl = e.ctrlKey || e.metaKey;
-    if (Date.now() > deadline) prefix = "";
-    const before = prefix;
-    prefix = "";
-    const sequence = before + e.key;
-    const wait = (value: string) => {
-      prefix = value;
-      deadline = Date.now() + 1400;
-    };
+    const key = e.key.toLowerCase();
+    const windowMotion = Date.now() < windowUntil;
+    windowUntil = 0;
     if (ctrl && !e.shiftKey && key === "s") void save();
-    else if (ctrl && key === "p") setPicker("files");
+    else if (ctrl && !e.shiftKey && key === "p") setPicker("files");
     else if (ctrl && key === "b") tree(!browse());
-    else if ((ctrl || before === "window") && key === "h") tree(true);
-    else if ((ctrl || before === "window") && key === "l") focusBuffer();
-    else if (ctrl && key === "w" && (inTree || inBuffer || inReview)) wait("window");
-    else if (
-      ctrl ||
-      !keyboard() ||
-      (!inTree && !inBuffer && !inReview) ||
-      (inBuffer && (getCM(view!)?.state.vim?.insertMode || e.target.closest("input,textarea")))
-    )
+    else if ((ctrl || windowMotion) && key === "h") tree(true);
+    else if ((ctrl || windowMotion) && key === "l") focusBuffer();
+    else if (ctrl && !e.shiftKey && key === "w" && !e.target.closest("input,textarea")) windowUntil = Date.now() + 1400;
+    else {
+      if (!e.target.closest("input,textarea") && (!view?.dom.contains(e.target) || !getCM(view)?.state.vim?.insertMode))
+        leader.handle(e);
       return;
-    else if ([" ", " s", " a"].includes(sequence)) wait(sequence);
-    else if (sequence === " e") tree(!browse());
-    else if (sequence === " sf") setPicker("files");
-    else if (sequence === " s.") setPicker("recent");
-    else if (sequence === " sg" || sequence === " sw") {
-      const word = sequence === " sw" && view?.state.wordAt(view.state.selection.main.head);
-      setInitialQuery(word ? view!.state.sliceDoc(word.from, word.to) : "");
-      setPicker("grep");
-    } else if (sequence === "  ") setPicker("buffers");
-    else if (sequence === " /" && view) setPicker("lines");
-    else if (!inBuffer || st.sessions[p.id]?.view !== "chat") return;
-    else if (sequence === " av") ask();
-    else if (sequence === " ac") setComment(selection() || null);
-    else if (sequence === " as") newChatTab(p.id, selection() || "");
-    else if (sequence === " am" && notes().length) {
-      ask(notes().join("\n\n"));
-      setNotes([]);
-    } else return;
+    }
+    leader.close();
     e.preventDefault();
     e.stopPropagation();
   }
@@ -293,6 +336,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
 
   return (
     <section class="session-editor" classList={{ hidden: !p.visible }} aria-label="Session editor" ref={root}>
+      <leader.Panel />
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -321,17 +365,6 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
           onClick={() => setPicker("files")}
         >
           <Icon name="search" />
-        </button>
-        <button
-          type="button"
-          class="btn"
-          aria-pressed={keyboard()}
-          onClick={() => {
-            toggleVim();
-            view?.focus();
-          }}
-        >
-          Vim {keyboard() ? "on" : "off"}
         </button>
       </form>
       <Show when={picker()} keyed>
@@ -467,7 +500,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
             </div>
           </Show>
           <Show when={!file() && !showReview()}>
-            <div class="editor-empty">
+            <div class="editor-empty" tabindex="-1">
               <Icon name="doc" size={30} />
               <strong>Open a file</strong>
               <button onClick={() => setPicker("files")}>
@@ -499,7 +532,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
                   <Icon name="forge" />
                   <strong>{r().item.title}</strong>
                   <code>{r().head.slice(0, 8)}</code>
-                  <button class="btn small" onClick={() => setSt("view", "forge")}>
+                  <button class="btn small" onClick={() => openReviewSummary(r().item)}>
                     Code review
                   </button>
                 </div>
@@ -507,6 +540,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
                   <div class="notice">Local edits in this checkout. The diff shows the committed revision.</div>
                 </Show>
                 <ReviewDiff
+                  summary={() => openReviewSummary(r().item)}
                   comments={r().comments}
                   revision={r().item.forge + ":" + r().item.repo + "#" + r().item.number + ":" + r().head}
                   diff={r().diff}

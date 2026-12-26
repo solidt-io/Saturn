@@ -1,4 +1,7 @@
-import { For, Show, createMemo, createResource, createSignal, onMount } from "solid-js";
+import { keyboard } from "../vimMode.ts";
+import { createLeader, type Command } from "./Leader.tsx";
+import { Reviewers } from "./Reviewers.tsx";
+import { For, Show, createMemo, createResource, createSignal, onMount, onCleanup } from "solid-js";
 import type { ForgeItem, ForgeRepo } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { ago, slugify } from "../format.ts";
@@ -133,6 +136,19 @@ const [filter, setFilter] = createSignal("all");
 const [scope, setScope] = createSignal("");
 const [query, setQuery] = createSignal("");
 const [cloning, setCloning] = createSignal(false);
+export function openReviewSummary(item: ForgeItem) {
+  const id = itemKey(item);
+  if (!st.forge?.items.some((i) => itemKey(i) === id)) {
+    toast("This PR is no longer in the inbox.");
+    return;
+  }
+  select(id);
+  setFilter("all");
+  setScope("");
+  setQuery("");
+  setTab("summary");
+  setSt("view", "forge");
+}
 async function clone(r: ForgeRepo) {
   setCloning(true);
   const project = await attempt(call("forge.clone", { forge: r.forge, repo: r.name }));
@@ -194,8 +210,97 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
   }
   const comments = () => data()?.comments.filter((c) => c.body || c.state?.toUpperCase() !== "COMMENTED");
   const current = () => (issue() && tab() !== "timeline" ? "summary" : tab());
+  let pane!: HTMLElement;
+  const manageReviewers = () => pane.querySelector<HTMLButtonElement>('[aria-label="Manage reviewers"]')?.click();
+  let previousG = 0;
+  function showTab(name: Tab) {
+    if (name === "code") setCode(true);
+    setTab(name);
+    queueMicrotask(() => pane.focus({ preventScroll: true }));
+  }
+  function nextPR(delta: number) {
+    const choices = Array.from(pane.closest(".review-page")?.querySelectorAll<HTMLButtonElement>(".frow") ?? []);
+    const next = choices[choices.findIndex((el) => el.getAttribute("aria-current") === "true") + delta];
+    if (next) {
+      next.click();
+      next.scrollIntoView({ block: "nearest" });
+    }
+  }
+  const commands = createLeader(() => {
+    const list: Command[] = [
+      { key: "s", label: "Summary", run: () => showTab("summary") },
+      { key: "t", label: "Timeline", run: () => showTab("timeline") },
+      { key: "j", label: "Next item", run: () => nextPR(1) },
+      { key: "k", label: "Previous item", run: () => nextPR(-1) },
+      {
+        key: "/",
+        label: "Search inbox",
+        run: () => pane.closest(".review-page")?.querySelector<HTMLInputElement>(".review-inbox input")?.focus(),
+      },
+    ];
+    if (!issue()) {
+      list.push(
+        { key: "c", label: "Code", run: () => showTab("code") },
+        { key: "m", label: "Commits", run: () => showTab("commits") },
+      );
+      if (data()) list.push({ key: "r", label: "Manage reviewers", run: manageReviewers });
+      if (local()) list.push({ key: "o", label: "Open in Saturn", run: () => void workspace() });
+    }
+    return list;
+  });
+  const navigate = (e: KeyboardEvent) => {
+    if (
+      !keyboard() ||
+      e.defaultPrevented ||
+      e.metaKey ||
+      e.altKey ||
+      e.isComposing ||
+      !pane.getClientRects().length ||
+      !(e.target instanceof Element)
+    )
+      return;
+    if (
+      document.querySelector("dialog[open],[data-popover=open]") ||
+      e.target.closest("dialog,[role=dialog],input,textarea,select,[contenteditable=true]")
+    )
+      return;
+    if (e.target !== document.body && !e.target.closest(".review-page")) return;
+    if (current() === "code" && !e.target.closest(".review-inbox")) return;
+    if (commands.handle(e)) return;
+    const scroll = pane.querySelector(".review-scroll");
+    if (e.ctrlKey) {
+      if (e.key === "d" || e.key === "u") scroll?.scrollBy(0, ((e.key === "d" ? 1 : -1) * scroll.clientHeight) / 2);
+      else return;
+    } else if (e.key === "J" || e.key === "K" || (["j", "k"].includes(e.key) && !!e.target.closest(".review-inbox")))
+      nextPR(e.key.toLowerCase() === "j" ? 1 : -1);
+    else if (e.key === "j" || e.key === "k") scroll?.scrollBy(0, e.key === "j" ? 50 : -50);
+    else if (e.key === "g") {
+      if (Date.now() - previousG < 1200) scroll?.scrollTo(0, 0);
+      previousG = Date.now();
+    } else if (e.key === "G") scroll?.scrollTo(0, scroll.scrollHeight);
+    else if (e.key === "h" || e.key === "l") {
+      const tabs = Array.from(pane.querySelectorAll<HTMLButtonElement>(".review-tabs button"));
+      tabs[tabs.findIndex((t) => t.getAttribute("aria-pressed") === "true") + (e.key === "h" ? -1 : 1)]?.click();
+    } else if (e.key === "c" && !issue()) showTab("code");
+    else if (e.key === "/")
+      pane.closest(".review-page")?.querySelector<HTMLInputElement>(".review-inbox input")?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  onMount(() => {
+    document.addEventListener("keydown", navigate, true);
+    if (
+      keyboard() &&
+      !document.activeElement?.matches("input,textarea,select") &&
+      !document.querySelector("dialog[open]")
+    )
+      pane.focus({ preventScroll: true });
+  });
+  onCleanup(() => document.removeEventListener("keydown", navigate, true));
   return (
-    <article class="review-detail">
+    <article class="review-detail" ref={pane} tabindex="-1">
+      <commands.Panel />
       <header>
         <div class="review-meta">
           {KIND[it().kind]} · {it().repo} #{it().number} {it().draft ? " · Draft" : ""} {it().fork ? " · Fork" : ""}
@@ -254,6 +359,9 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
               </Show>
             </Show>
           </Show>
+          <Show when={!issue() && data()}>
+            {(d) => <Reviewers item={it()} reviewers={d().reviewers ?? []} refresh={async () => refetch()} />}
+          </Show>
           <Show when={it().kind === "review"}>
             <button class="btn" onClick={() => void approve(it())}>
               Approve…
@@ -265,13 +373,7 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
         <For each={["summary", "code", "timeline", "commits"] as const}>
           {(name) => (
             <Show when={!issue() || name === "summary" || name === "timeline"}>
-              <button
-                aria-pressed={name === current()}
-                onClick={() => {
-                  if (name === "code") setCode(true);
-                  setTab(name);
-                }}
-              >
+              <button aria-pressed={name === current()} onClick={() => showTab(name)}>
                 {{ summary: "Summary", code: "Code", timeline: "Timeline", commits: "Commits" }[name]}
                 {name === "timeline"
                   ? " " + (comments()?.length ?? "")
@@ -379,6 +481,8 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
               fallback={<p class="hint pad">Loading changed files…</p>}
             >
               <ReviewDiff
+                summary={() => showTab("summary")}
+                reviewers={data() ? manageReviewers : undefined}
                 comments={data()?.comments}
                 diff={diff()!}
                 revision={itemKey(it()) + ":" + (data()?.head ?? it().updatedAt)}

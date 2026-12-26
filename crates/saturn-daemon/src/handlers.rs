@@ -2292,12 +2292,36 @@ impl Core {
                 if method == "forge.workspace" {
                     c.review_workspace(&a.forge, &a.repo, a.number).await
                 } else {
-                    c.review_data(&a.forge, &a.repo, a.number, method == "forge.patch").await
+                    c.review_data(&a.forge, &a.repo, a.number, method == "forge.patch")
+                        .await
                 }
             }
             "forge.open" => {
                 let a: ForgeOpen = p(params)?;
                 ok(c.forge_open(&a.forge, &a.repo, a.number, &a.mode).await?)
+            }
+            "forge.reviewerCandidates" => {
+                let a: ForgeRef = p(params)?;
+                c.reviewer_candidates(&a.forge, &a.repo, a.number).await
+            }
+            "forge.setReviewers" => {
+                #[derive(Deserialize)]
+                struct Reviewers {
+                    #[serde(flatten)]
+                    item: ForgeRef,
+                    reviewers: Vec<crate::review::Reviewer>,
+                    requested: bool,
+                }
+                let a: Reviewers = p(params)?;
+                c.set_reviewers(
+                    &a.item.forge,
+                    &a.item.repo,
+                    a.item.number,
+                    a.requested,
+                    a.reviewers,
+                )
+                .await?;
+                ok(())
             }
             "forge.approve" => {
                 let a: ForgeRef = p(params)?;

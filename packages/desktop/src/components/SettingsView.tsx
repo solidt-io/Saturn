@@ -1,3 +1,4 @@
+import {keyboard,setVimMode} from "../vimMode.ts";
 import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type { CustomBinding } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
@@ -135,6 +136,12 @@ function Keyboard() {
 
   return (
     <>
+      <h2 class="label">Editor</h2>
+      <div class="group">
+        <Row label="Vim mode" hint="Use Vim in the editor, Skills, Wiki and Code review. Press Space in normal mode for commands.">
+          <Toggle label="Vim mode" checked={keyboard()} onChange={setVimMode}/>
+        </Row>
+      </div>
       <Show when={st.keys?.error}>
         <div class="notice bad">{st.keys!.error}</div>
       </Show>

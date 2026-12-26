@@ -583,7 +583,9 @@ export interface ForgeState {
 }
 
 export type ForgeRef = Pick<ForgeItem,"forge"|"repo"|"number">;
+export interface ForgeReviewer { login: string; team: boolean; name: string | null }
 export interface ForgeDetail {
+  reviewers: ForgeReviewer[];
   head: string | null;
   body: string | null;
   comments: {author:string|null; body:string|null; state:string|null; path:string|null; line:number|null; at:string|null}[];
@@ -1211,6 +1213,8 @@ export interface Methods {
   "keys.get": { params: Record<string, never>; result: KeyConfig };
   "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[] }; result: KeyConfig };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
+  "forge.reviewerCandidates": { params: ForgeRef; result: {candidates: ForgeReviewer[]; warnings: string[]} };
+  "forge.setReviewers": { params: ForgeRef & {reviewers: Pick<ForgeReviewer,"login"|"team">[]; requested: boolean}; result: null };
   "forge.detail": { params: ForgeRef; result: ForgeDetail };
   "forge.patch": { params: ForgeRef; result: string };
   "forge.workspace": { params: ForgeRef; result: {session:Session; head:string; diff:string; dirty:boolean} };
