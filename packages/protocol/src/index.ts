@@ -9,7 +9,7 @@ export type SessionStatus = "running" | "idle" | "exited";
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
 export type ChatDriver = "claude" | "codex" | "pi" | "acp";
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 /** "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide what is safe; "full" never asks. */
 export type Access = "readonly" | "ask" | "auto" | "full";
 export const DEFAULT_ACCESS: Access = "auto";
@@ -224,6 +224,7 @@ export interface TestDef {
 }
 
 export interface AgentDef {
+  efforts?: Record<string, Effort[]>;
   name: string;
   run: string;
   models: string[];
@@ -579,6 +580,15 @@ export interface ForgeState {
   items: ForgeItem[];
   fetchedAt: number | null;
   loading: boolean;
+}
+
+export type ForgeRef = Pick<ForgeItem,"forge"|"repo"|"number">;
+export interface ForgeDetail {
+  head: string | null;
+  body: string | null;
+  comments: {author:string|null; body:string|null; state:string|null; path:string|null; line:number|null; at:string|null}[];
+  commits: {sha:string; message:string; author:string|null; at:string|null}[];
+  warnings:string[];
 }
 
 export interface ForgeOpened {
@@ -1116,6 +1126,7 @@ export interface Methods {
     result: Session;
   };
   "composer.paths": {params:({sessionId:string}|{projectId:string}) & {path:string};result:{name:string;directory:boolean}[]};
+  "editor.search": { params: { sessionId: string; query: string }; result: {path:string;line:number;text:string}[] };
   "editor.list": { params: { sessionId: string; path: string }; result: {name: string; directory: boolean}[] };
   "editor.read": { params: { sessionId: string; path: string }; result: { text: string; revision: string } };
   "editor.save": { params: { sessionId: string; path: string; revision: string; text: string }; result: { revision: string } };
@@ -1200,6 +1211,9 @@ export interface Methods {
   "keys.get": { params: Record<string, never>; result: KeyConfig };
   "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[] }; result: KeyConfig };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
+  "forge.detail": { params: ForgeRef; result: ForgeDetail };
+  "forge.patch": { params: ForgeRef; result: string };
+  "forge.workspace": { params: ForgeRef; result: {session:Session; head:string; diff:string; dirty:boolean} };
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
   "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };

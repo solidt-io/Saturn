@@ -25,6 +25,7 @@ export const effortLabels: Record<Effort, string> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 const standard: Effort[] = ["low", "medium", "high", "xhigh", "max"];
@@ -32,7 +33,7 @@ const gpt6: Effort[] = [...standard, "ultra"];
 const claude46: Effort[] = ["low", "medium", "high", "max"];
 const none: Effort[] = [];
 
-export function effortOptions(driver: ChatDriver | null | undefined, model: string): Effort[] {
+export function effortOptions(driver: ChatDriver | null | undefined, model: string, efforts?: AgentDef["efforts"]): Effort[] {
   const id = model.trim().toLowerCase().replace(/\[1m\]$/, "");
   if (driver === "claude") {
     if (/(?:opus|sonnet)[ -]4[.-]6/.test(id)) return claude46;
@@ -40,6 +41,8 @@ export function effortOptions(driver: ChatDriver | null | undefined, model: stri
   }
   if (driver === "pi") return standard;
   if (driver === "codex") {
+    if (efforts && Object.hasOwn(efforts,id)) return efforts[id];
+    if (id === "gpt-6.3-astra") return [...gpt6, "persistent"];
     if (/^gpt-6(?:\.\d+)?-(?:astra|sol|terra)$/.test(id)) return gpt6;
     if (!id || /^gpt-6(?:\.\d+)?-luna$/.test(id)) return standard;
   }
@@ -139,7 +142,7 @@ export function ModelPicker(p: {
   });
   const [highlight, setHighlight] = createSignal(0);
   const options = createMemo(() =>
-    p.reasoning !== false && p.agent === shown()?.name ? effortOptions(shown()?.chat, p.reportedModel ?? p.model) : none,
+    p.reasoning !== false && p.agent === shown()?.name ? effortOptions(shown()?.chat, p.reportedModel ?? p.model, shown()?.efforts) : none,
   );
   const effort = () => p.reportedEffort ?? (p.effort ? effortLabels[p.effort] : "");
   let search: HTMLInputElement | undefined;

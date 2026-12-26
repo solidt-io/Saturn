@@ -24,6 +24,7 @@ const repo = join(root, "demo");
 const env = {
   ...process.env,
   SATURN_WHISPER_MODEL: "test-model",
+  SATURN_E2E_FORGE:"fixture",
   PATH: root + ":" + process.env.PATH,
   SATURN_HOME: home,
   CLAUDE_CONFIG_DIR: join(root, "claude"),
@@ -90,7 +91,7 @@ beforeAll(async () => {
   mkdirSync(join(home, "config"), { recursive: true });
   writeFileSync(
     join(home, "config", "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "e2e"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.codex]\nmodels = ["gpt-6.3-astra", "gpt-6.2-sol"]\n\n[forge]\nclone_dir = "${join(root, "clones")}"\n\n[forge.github]\nenabled = false\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
   );
   mkdirSync(repo);
   writeFileSync(join(repo, "saturn.toml"), `[commands]\nhello = "echo hello-from-$((40+2))"\n`);
@@ -106,7 +107,7 @@ beforeAll(async () => {
   await client.connect();
 
   mkdirSync(join(odinHome, "config"), { recursive: true });
-  writeFileSync(join(odinHome, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "odin"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[update]\nrepo = "${repo}"\nagents = false\n`);
+  writeFileSync(join(odinHome, "config", "config.toml"), `[daemon]\nshell = "/bin/sh"\nname = "odin"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[forge.github]\nenabled = false\n\n[update]\nrepo = "${repo}"\nagents = false\n`);
   mkdirSync(odinRepo);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: odinRepo, stdio: "ignore" });
   const [o, odinPort] = await spawnDaemon(0, odinEnv);
@@ -431,13 +432,45 @@ describe("Saturn desktop", () => {
     await editor.getByLabel("File path").fill("example.txt");
     await editor.getByRole("button", { name: "Open" }).click();
     await editor.locator(".cm-content").waitFor();
+    await editor.getByRole("button", { name: "Vim on" }).click();
     await editor.getByRole("button", { name: "Vim off" }).click();
+    const tree = editor.getByRole("tree");
+    await page.keyboard.press("Control+h");
+    await tree.locator('[role="treeitem"]:focus').waitFor();
+    await page.keyboard.press("Control+l");
+    await editor.locator(".cm-content:focus").waitFor();
+    await page.keyboard.press("Space");
+    await page.keyboard.press("e");
+    await tree.waitFor({state:"hidden"});
+    await page.keyboard.press("Space");
+    await page.keyboard.press("e");
+    await tree.locator('[role="treeitem"]:focus').waitFor();
+    await page.keyboard.press("q");
+    await tree.waitFor({state:"hidden"});
+    await page.keyboard.press("Control+b");
+    await tree.getByRole("treeitem",{name:"example.txt"}).click();
+    await page.keyboard.type(" sf");
+    await page.getByRole("dialog",{name:"Find file"}).getByRole("textbox").fill("example.txt");
+    await page.getByRole("option",{name:"example.txt"}).click();
+    await editor.locator(".cm-content:focus").waitFor();
+    await page.keyboard.type(" /");
+    await page.getByRole("dialog",{name:"Find line"}).getByRole("option",{name:/before/}).click();
+    await page.keyboard.type(" sw");
+    await page.getByRole("dialog",{name:"Search in files"}).getByRole("option",{name:/example.txt:1.*before/}).click();
+    await page.keyboard.type(" sg");
+    await page.getByRole("dialog",{name:"Search in files"}).getByRole("textbox").fill("BEFORE");
+    await page.getByRole("option",{name:/example.txt:1/}).click();
+    await page.keyboard.type(" s.");
+    await page.getByRole("dialog",{name:"Recent files"}).getByRole("option",{name:"example.txt"}).click();
     await page.keyboard.type("A!");
     await page.keyboard.press("Escape");
     writeFileSync(join(repo,"other.txt"),"second");
     await editor.getByLabel("File path").fill("other.txt");
     await editor.getByRole("button",{name:"Open",exact:true}).click();
     await editor.getByRole("button",{name:"other.txt",exact:true}).waitFor();
+    await page.keyboard.type("  ");
+    await page.getByRole("dialog",{name:"Switch buffer"}).getByRole("option",{name:"example.txt"}).click();
+    await editor.locator(".cm-content:focus").waitFor();
     await editor.getByText("● example.txt",{exact:true}).click();
     expect(await page.locator(".navlink", {hasText:"Workspace"}).count()).toBe(0);
     await page.keyboard.press("Control+Shift+S");
@@ -1427,6 +1460,21 @@ describe("Saturn desktop", () => {
     await row.locator(".phase", { hasText: "Needs approval" }).waitFor();
     expect(await row.getAttribute("class")).toContain("ph-approval");
 
+    const active = await page.evaluate(()=>JSON.parse(localStorage.getItem("saturn.tabs")!).active);
+    const needsFilter = page.locator(".activity-summary button",{hasText:"Needs you"});
+    await needsFilter.click();
+    expect(await needsFilter.getAttribute("aria-pressed")).toBe("true");
+    await row.waitFor();
+    expect(await page.locator(".projects .srow:not(.ph-approval,.ph-question,.ph-done)").count()).toBe(0);
+    await page.locator(".activity-summary button",{hasText:"Working"}).click();
+    await row.waitFor({state:"detached"});
+    expect(await page.locator(".projects .srow:not(.ph-working,.ph-background)").count()).toBe(0);
+    await page.getByRole("button",{name:"Clear filter"}).click();
+    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem("saturn.tabs")!).active)).toBe(active);
+    await needsFilter.click();
+    await needsFilter.click();
+    expect(await needsFilter.getAttribute("aria-pressed")).toBe("false");
+
     await page.getByRole("button", { name: "Sort sessions by status" }).click();
     const needs = page.locator(".project", { has: page.locator(".project-name", { hasText: "Needs you" }) });
     await needs.locator(".srow", { hasText: "use a tool" }).waitFor();
@@ -2397,7 +2445,14 @@ describe("Saturn desktop", () => {
     await nav.getByRole("textbox", { name: "New page" }).fill("notes/plan");
     await nav.getByRole("textbox", { name: "New page" }).press("Enter");
     const text = page.getByRole("textbox", { name: "Text of notes/plan.md" });
-    await text.fill("# Plan\n\nShip **it**.\n");
+    await page.locator(".document-editor .cm-content").waitFor();
+    await page.locator(".document-editor").getByRole("button",{name:"Vim on"}).click();
+    const replace = async (target:typeof text,value:string)=>{
+      await target.focus();
+      await target.press("Control+a");
+      await page.keyboard.insertText(value);
+    };
+    await replace(text,"# Plan\n\nShip **it**.\n");
     await text.press("Control+s");
     await eventually("the page on disk", async () => readFileSync(join(wiki, "notes/plan.md"), "utf8").includes("Ship **it**."));
     await page.getByRole("radio", { name: "Preview" }).click();
@@ -2405,25 +2460,26 @@ describe("Saturn desktop", () => {
     await page.getByRole("radio", { name: "Write" }).click();
 
     writeFileSync(join(wiki, "notes/plan.md"), "edited by an agent\n");
-    await text.fill("mine");
+    await replace(text,"mine");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await page.locator(".toast", { hasText: "changed on disk" }).waitFor();
     expect(readFileSync(join(wiki, "notes/plan.md"), "utf8")).toBe("edited by an agent\n");
 
     await nav.getByRole("radio", { name: "Skills" }).click();
     await page.getByRole("alertdialog").getByRole("button",{name:"Cancel"}).click();
-    expect(await text.inputValue()).toBe("mine");
+    expect(await text.innerText()).toBe("mine");
     await nav.getByRole("radio", { name: "Skills" }).click();
     await page.getByRole("button", { name: "Discard" }).click();
     const agents = page.getByRole("textbox", { name: "Text of AGENTS.md" });
-    await agents.fill("Use bun, never npm.\n");
+    await replace(agents,"Use bun, never npm.\n");
     await page.getByRole("button", { name: "Save", exact: true }).click();
     await nav.getByRole("button", { name: "New skill" }).click();
     await nav.getByRole("textbox", { name: "New skill" }).fill("release");
     await nav.getByRole("textbox", { name: "New skill" }).press("Enter");
     const skill = page.getByRole("textbox", { name: "Text of skills/release/SKILL.md" });
-    await skill.fill("---\nname: release\ndescription: How we cut a release\n---\n\nTag, then push.\n");
+    await replace(skill,"---\nname: release\ndescription: How we cut a release\n---\n\nTag, then push.\n");
     await page.getByRole("button", { name: "Save", exact: true }).click();
+    await page.locator(".document-editor").getByRole("button",{name:"Vim off"}).click();
     await nav.locator(".wiki-item-sub", { hasText: "How we cut a release" }).waitFor();
     expect(await client.call("wiki.guide", {})).toEqual({
       agents: "Use bun, never npm.\n",
@@ -2815,6 +2871,105 @@ describe("Saturn desktop", () => {
       await shot("wiki");
     }
     for (const id of [side.id, dest.id, source.id]) await client.call("sessions.archive", {id,archived:true});
+  });
+
+  it("offers Persistent only for a supported Codex model", async () => {
+    await page.getByRole("button",{name:"New thread",exact:true}).click();
+    const sheet=page.getByRole("region",{name:"New thread"});
+    const picker=sheet.getByRole("button",{name:"Agent and model"});
+    await picker.click();
+    await sheet.getByRole("group",{name:"Agents"}).getByRole("menuitemradio",{name:"codex",exact:true}).click();
+    await sheet.getByRole("menuitemradio",{name:"codex gpt-6.3-astra",exact:true}).click();
+    const persistent=sheet.getByRole("menuitemradio",{name:"Persistent",exact:true});
+    await persistent.click();
+    expect(await picker.innerText()).toContain("Persistent");
+    await sheet.getByRole("menuitemradio",{name:"codex gpt-6.2-sol",exact:true}).click();
+    await persistent.waitFor({state:"detached"});
+    expect(await picker.innerText()).not.toContain("Persistent");
+    await picker.click();
+    await page.keyboard.press("Escape");
+  });
+
+  it("reads a pull request and opens its exact revision and line in the editor", async () => {
+    const project = join(root,"review-demo");
+    const bare = join(root,"review-demo.git");
+    mkdirSync(join(project,"src"),{recursive:true});
+    const git=(...args:string[])=>execFileSync("git",args,{cwd:project,encoding:"utf8"}).trim();
+    git("init","-q","-b","main");
+    const file=join(project,"src/cache.ts");
+    writeFileSync(file,"export const size = 8;\n");
+    git("add",".");
+    git("-c","user.name=t","-c","user.email=t@t","commit","-qm","init");
+    git("checkout","-qb","cache");
+    writeFileSync(file,"export const size = 8;\nexport const cache = new Map();\n");
+    git("-c","user.name=t","-c","user.email=t@t","commit","-qam","Add cache");
+    const sha=git("rev-parse","HEAD");
+    const patch=git("diff","main...HEAD");
+    git("checkout","-q","main");
+    git("clone","-q","--bare",".",bare);
+    const forge=Bun.serve({hostname:"127.0.0.1",port:0,fetch(req){
+      const {pathname,search,origin}=new URL(req.url);
+      const path=pathname.slice("/api/v1".length);
+      const pr="/repos/o/demo/pulls/7";
+      if(path===pr+".diff")return new Response(patch);
+      const routes:Record<string,unknown>={
+        "/user":{login:"me"},
+        "/user/repos":[{full_name:"o/demo",html_url:origin+"/o/demo",clone_url:origin+"/o/demo.git",updated_at:"2026-11-24T00:00:00Z",default_branch:"main"}],
+        "/repos/issues/search":search.includes("review_requested=true")?[{number:7,title:"Speed up cache",html_url:origin+"/o/demo/pulls/7",user:{login:"ann"},updated_at:"2026-11-24T00:00:00Z",labels:[],repository:{full_name:"o/demo"},pull_request:{}}]:[],
+        [pr]:{body:"## Motivation\n\nReuse **cached data** for lookups.",head:{ref:"cache",sha,repo:{full_name:"o/demo"}},base:{ref:"main"},additions:1,deletions:0},
+        [pr+"/reviews"]:[{id:12,state:"COMMENTED",user:{login:"amy"},comments_count:1}],
+        [pr+"/reviews/12/comments"]:[{body:"Could this grow?",path:"src/cache.ts",new_position:2,user:{login:"amy"}}],
+        [pr+"/commits"]:[{sha,commit:{message:"Add cache",author:{name:"ann"}}}],
+      };
+      return Response.json(path.endsWith("/status")?{state:"success",total_count:1}:routes[path]??[]);
+    }});
+    const config=join(home,"config","config.toml");
+    const before=readFileSync(config,"utf8");
+    try{
+      const url="http://127.0.0.1:"+forge.port;
+      git("remote","add","origin",url+"/o/demo.git");
+      git("config","url."+bare+".insteadOf",url+"/o/demo.git");
+      await client.call("projects.add",{paths:[project]});
+      writeFileSync(config,before+'\n[forge.fixture]\nkind="forgejo"\nurl="'+url+'"\ntoken_env="SATURN_E2E_FORGE"\n');
+      await client.call("forge.get",{refresh:true});
+      await page.locator(".navlink",{hasText:"Code review"}).click();
+      const review=page.locator(".review-detail");
+      const section=(name:RegExp)=>review.locator(".review-tabs").getByRole("button",{name});
+      const shot=async(name:string)=>{if(process.env.SATURN_TEST_VIEWS)await page.screenshot({path:join(process.env.SATURN_TEST_VIEWS,name+".png")})};
+      await review.locator("strong",{hasText:"cached data"}).waitFor();
+      await shot("review");
+      await section(/^Timeline/).click();
+      await review.getByText("Could this grow?").waitFor();
+      await section(/^Commits/).click();
+      await review.getByText("Add cache").waitFor();
+      await section(/^Code$/).click();
+      await review.getByText("+export const cache = new Map();",{exact:true}).waitFor();
+      await review.locator(".diff-note",{hasText:"Could this grow?"}).waitFor();
+      const split=review.getByRole("button",{name:"Split diff"});
+      await split.click();
+      await review.locator(".diff-pair").getByRole("button",{name:"Open line 2"}).waitFor();
+      await split.click();
+      await review.getByLabel("Viewed").check();
+      await shot("code");
+      await review.getByRole("button",{name:"Open in Saturn"}).click();
+      const editor=page.getByRole("region",{name:"Session editor"});
+      await editor.getByText("1 viewed").waitFor();
+      await editor.getByRole("button",{name:"Open line 2"}).click();
+      await editor.getByText("src/cache.ts · 2:1").waitFor();
+      await editor.getByRole("treeitem",{name:"cache.ts"}).waitFor();
+      await shot("review-editor");
+      expect(git("branch","--show-current")).toBe("main");
+      expect(readFileSync(file,"utf8")).not.toContain("new Map");
+      await editor.getByRole("button",{name:"PR #7"}).click();
+      await editor.getByRole("button",{name:"Code review"}).click();
+      await section(/^Timeline/).click();
+      await review.getByRole("button",{name:"src/cache.ts:2"}).click();
+      await editor.getByText("src/cache.ts · 2:1").waitFor();
+      expect((await sessions()).filter(s=>s.title.startsWith("Review #7"))).toHaveLength(1);
+    }finally{
+      forge.stop(true);
+      writeFileSync(config,before);
+    }
   });
 
   it("reconnects when saturnd restarts", async () => {

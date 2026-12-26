@@ -619,6 +619,7 @@ async fn applies_codex_effort_to_turns_even_if_the_server_keeps_the_old_setting_
     for (i, (effort, label)) in [
         (Effort::High, "effort: high"),
         (Effort::Xhigh, "effort: xhigh"),
+        (Effort::Persistent, "effort: persistent"),
         (Effort::Default, "effort: medium"),
     ]
     .into_iter()

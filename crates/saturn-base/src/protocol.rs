@@ -119,6 +119,7 @@ pub enum Effort {
     Xhigh,
     Max,
     Ultra,
+    Persistent,
 }
 
 impl Effort {
@@ -131,6 +132,7 @@ impl Effort {
             Self::Xhigh => "xhigh",
             Self::Max => "max",
             Self::Ultra => "ultra",
+            Self::Persistent => "persistent",
         }
     }
 
@@ -143,6 +145,7 @@ impl Effort {
             "xhigh" => Some(Self::Xhigh),
             "max" => Some(Self::Max),
             "ultra" => Some(Self::Ultra),
+            "persistent" => Some(Self::Persistent),
             _ => None,
         }
     }
@@ -150,7 +153,11 @@ impl Effort {
     pub fn validate(self, driver: Option<ChatDriver>) -> anyhow::Result<()> {
         match driver {
             Some(ChatDriver::Codex) => Ok(()),
-            Some(ChatDriver::Claude | ChatDriver::Pi) if self != Self::Ultra => Ok(()),
+            Some(ChatDriver::Claude | ChatDriver::Pi)
+                if !matches!(self, Self::Ultra | Self::Persistent) =>
+            {
+                Ok(())
+            }
             _ => anyhow::bail!("this agent does not support {} effort", self.as_str()),
         }
     }
@@ -515,6 +522,8 @@ pub struct TestDef {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AgentDef {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub efforts: BTreeMap<String, Vec<Effort>>,
     pub name: String,
     pub run: String,
     pub models: Vec<String>,

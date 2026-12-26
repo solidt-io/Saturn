@@ -1,0 +1,534 @@
+/* Editor and review share the same file and buffer layout. */
+.editor-body,
+.review-split,
+.diff-body {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.editor-buffer,
+.editor-review,
+.review-detail,
+.review-code,
+.review-diff,
+.diff-file,
+.document-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.document-editor {
+  border: 1px solid var(--sep);
+  background: var(--content);
+  border-radius: 10px;
+}
+.document-editor .editor-tools {
+  border-top: 1px solid var(--sep);
+  border-bottom: 0;
+  font: 12px var(--mono);
+  color: var(--sec);
+}
+.file-browser,
+.diff-body > aside {
+  width: min(35ch, 30%);
+  min-width: min(125px, 38%);
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--sep);
+  background: var(--side);
+  padding: 4px;
+  overflow: hidden;
+}
+.tree-tools,
+.review-heading,
+.diff-head,
+.review-tab,
+.review-meta,
+.review-actions,
+.review-tabs,
+.review-page .account {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.tree-tools,
+.review-heading,
+.diff-head {
+  padding: 5px 9px;
+  min-height: 36px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--sep);
+  flex: none;
+}
+.tree-tools {
+  padding: 2px 3px 4px 8px;
+  gap: 2px;
+  color: var(--sec);
+}
+.tree-tools .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+.tree-tools strong,
+.review-heading strong,
+.diff-head strong,
+.diff-path span:nth-child(2),
+.file-browser [role="treeitem"] span:last-child,
+.editor-picker button {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  min-width: 0;
+}
+.review-heading strong,
+.diff-file .diff-head strong,
+.diff-path span:nth-child(2) {
+  flex: 1;
+}
+.file-browser [role="tree"],
+.review-list,
+.review-scroll,
+.diff-body > aside {
+  overflow: auto;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+.file-browser [role="tree"] {
+  padding: 4px 0;
+  flex: 1;
+}
+.file-browser [role="treeitem"],
+.diff-path,
+.editor-picker button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  width: 100%;
+  border-radius: 6px;
+  color: var(--sec);
+  text-align: left;
+  padding: 4px 7px;
+  font-size: 12px;
+}
+.tree-indent {
+  width: 12px;
+  flex: none;
+}
+.file-browser svg,
+.diff-path small,
+.diff-path span:first-child {
+  flex: none;
+}
+.file-browser [aria-expanded] svg {
+  color: var(--accent-ink);
+}
+.file-browser [role="treeitem"]:hover,
+.diff-path:hover,
+.editor-picker button:hover,
+.editor-empty button:hover,
+.review-tabs button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.file-browser [aria-selected="true"],
+.diff-path[aria-current="true"],
+.editor-picker [aria-selected="true"],
+.review-tab[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--text);
+}
+.file-browser [role="treeitem"]:focus {
+  box-shadow: inset 0 0 0 1px var(--accent-ink);
+  outline: none;
+  color: var(--text);
+}
+.editor-empty {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  color: var(--sec);
+  padding: 14px;
+}
+.editor-empty strong {
+  font-size: 15px;
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.editor-empty button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 6px 12px;
+  border-radius: 7px;
+}
+.editor-picker {
+  width: min(600px, 80vw);
+  border: 1px solid var(--sep-2);
+  background: var(--elev);
+  box-shadow: var(--shadow);
+  border-radius: 14px;
+  padding: 8px;
+  margin: 12vh auto;
+  color: var(--text);
+}
+.editor-picker::backdrop {
+  background: var(--dim);
+}
+.editor-picker input {
+  width: 100%;
+  padding: 12px;
+}
+.editor-picker [role="listbox"] {
+  max-height: 52vh;
+  overflow: auto;
+  margin-top: 6px;
+}
+.editor-picker button {
+  display: block;
+  font: 13px var(--mono);
+}
+.review-tab {
+  padding: 5px 10px;
+  border-radius: 6px;
+  flex: none;
+}
+.review-page.page {
+  padding: 14px 18px;
+  gap: 10px;
+  overflow: hidden;
+  min-height: 0;
+  min-width: 0;
+  container-type: inline-size;
+}
+.review-page .page-head {
+  padding: 0;
+  flex-wrap: wrap;
+}
+.review-page .account {
+  font-size: 12px;
+  color: var(--sec);
+}
+.review-split {
+  border-radius: 14px;
+  border: 1px solid var(--sep);
+  background: var(--content);
+  box-shadow: var(--lift);
+}
+.review-inbox {
+  width: clamp(240px, 27%, 360px);
+  flex: none;
+  padding: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--rail);
+  border-right: 1px solid var(--sep);
+}
+.review-inbox input,
+.review-inbox select,
+.diff-body input[type="search"] {
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  font-size: 12px;
+  padding: 7px 9px;
+}
+.review-inbox .seg button {
+  flex: 1;
+  white-space: nowrap;
+  padding: 5px;
+}
+.review-list {
+  flex: 1;
+}
+.review-list h3 {
+  display: flex;
+  justify-content: space-between;
+  padding: 14px 8px 7px;
+  margin: 0;
+  color: var(--sec);
+  font-size: 12px;
+}
+.review-list .frow {
+  width: 100%;
+  margin-bottom: 3px;
+  gap: 5px;
+  padding: 10px;
+  text-align: left;
+  border-radius: 9px;
+}
+.review-list .frow.on {
+  background: var(--selection);
+  box-shadow: var(--edge);
+  color: var(--text);
+}
+.review-list .frow.on :is(.session-meta, .frow-age) {
+  color: var(--sec);
+}
+.review-list .frow-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.review-list .session-meta {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-detail > header {
+  padding: 12px 20px 6px;
+  overflow: auto;
+  max-height: 42%;
+  flex: none;
+}
+.review-detail h2 {
+  margin: 5px 0 10px;
+  letter-spacing: -0.4px;
+  font-size: clamp(17px, 2.1cqw, 23px);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+.review-meta,
+.review-actions {
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--sec);
+  overflow-wrap: anywhere;
+}
+.review-meta strong {
+  color: var(--text);
+}
+.review-meta code,
+.review-heading code {
+  font: 11px var(--mono);
+  color: var(--accent-ink);
+  padding: 3px 6px;
+  background: var(--selection);
+  border-radius: 5px;
+  max-width: 100%;
+}
+.review-actions {
+  margin-top: 14px;
+}
+.review-tabs {
+  padding: 0 12px;
+  gap: 2px;
+  border-bottom: 1px solid var(--sep);
+  overflow-x: auto;
+  flex: none;
+}
+.review-tabs button {
+  font-weight: 550;
+  padding: 11px 10px 9px;
+  color: var(--sec);
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+}
+.review-tabs [aria-pressed="true"] {
+  border-bottom-color: var(--space);
+  color: var(--text);
+}
+.review-scroll {
+  padding: 18px 20px 30px;
+}
+.review-note {
+  border: 1px solid var(--sep);
+  border-radius: 11px;
+  padding: 15px 18px;
+  background: var(--paper);
+  margin: 0 auto 12px;
+  max-width: 86ch;
+  overflow-wrap: anywhere;
+}
+.review-note > .review-meta:not(:last-child) {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--sep);
+}
+.commit-message {
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+.review-diff:focus {
+  outline: none;
+}
+.review-diff .plus,
+.review-meta .plus,
+.diff-path [data-kind="added"] {
+  color: var(--green);
+}
+.review-diff .minus,
+.review-meta .minus,
+.diff-path [data-kind="deleted"] {
+  color: var(--red);
+}
+.diff-head label {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  color: var(--sec);
+}
+.diff-head input[type="checkbox"] {
+  accent-color: var(--space);
+  width: 14px;
+  height: 14px;
+}
+.diff-body > aside {
+  width: clamp(145px, 26%, 310px);
+  padding: 6px;
+  gap: 3px;
+}
+.diff-path {
+  flex: none;
+  font: 11px var(--mono);
+  padding: 7px 5px;
+}
+.diff-path span:nth-child(2) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.diff-path span:first-child {
+  color: var(--accent-ink);
+  font-weight: bold;
+}
+.diff-scroll {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+.diff-line {
+  display: flex;
+  white-space: pre;
+  width: max-content;
+  min-width: 100%;
+  font: 12px/1.72 var(--mono);
+  tab-size: 4;
+}
+.diff-line code {
+  padding: 0 12px;
+  font: inherit;
+}
+.diff-line > span,
+.diff-line > button {
+  width: 5ch;
+  padding-right: 6px;
+  color: var(--ter);
+  text-align: right;
+  background: var(--fill-2);
+  user-select: none;
+  font: inherit;
+}
+.diff-line button:hover {
+  background: var(--selection);
+  color: var(--text);
+  text-decoration: underline;
+}
+.diff-line[data-kind="add"] {
+  background: color-mix(in srgb, var(--green) 13%, transparent);
+}
+.diff-line[data-kind="del"] {
+  background: color-mix(in srgb, var(--red) 13%, transparent);
+}
+.diff-line[data-kind="meta"] {
+  color: var(--accent-ink);
+  background: var(--selection);
+}
+@container (max-width:680px) {
+  .review-split {
+    flex-direction: column;
+  }
+  .review-inbox {
+    width: 100%;
+    height: 28%;
+    border: 0;
+    border-bottom: 1px solid var(--sep);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto 1fr;
+    padding: 6px;
+    gap: 3px;
+  }
+  .review-inbox .seg,
+  .review-list {
+    grid-column: span 2;
+  }
+  .review-list h3 {
+    padding: 4px;
+  }
+  .review-detail > header,
+  .review-scroll {
+    padding: 8px;
+  }
+  .review-actions {
+    margin-top: 5px;
+  }
+  .review-tabs button {
+    font-size: 12px;
+    padding: 8px 6px;
+  }
+}
+.diff-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-width: 100%;
+}
+.diff-pair > :first-child {
+  border-right: 1px solid var(--sep);
+}
+.diff-pair .diff-line {
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.diff-pair .diff-line > code {
+  min-width: 0;
+  padding: 0 6px;
+}
+.diff-pair .diff-line > :is(span, button) {
+  flex: none;
+}
+.diff-note {
+  margin: 6px 12px 10px 24px;
+  padding: 12px 14px;
+  border: 1px solid var(--sep);
+  background: var(--paper);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.diff-note > strong {
+  display: block;
+  color: var(--accent-ink);
+  margin-bottom: 6px;
+}
+.review-list .frow {
+  margin-inline: 0;
+}
+.review-diff .diff-head .btn {
+  flex: none;
+}
+.editor-host .tok-heading {
+  font-weight: bold;
+  color: var(--accent-ink);
+}
+.editor-host .tok-emphasis {
+  font-style: italic;
+}
+.editor-host .tok-strong {
+  font-weight: 700;
+}
+.editor-host .tok-link {
+  text-decoration: underline;
+  color: var(--acc);
+}

@@ -725,17 +725,28 @@ export function Sidebar() {
     return pins.map(x=>x.s);
   });
   const pinnedIds=createMemo(()=>new Set(pinned().map(s=>s.id)));
+  const [activity, setActivity] = createSignal<(typeof SECTIONS)[number]>();
+  // Count and filter the same root threads. A child tab's approval belongs to its parent row.
+  const matches = createMemo(() => {
+    const q = query().trim();
+    const projects = new Map(st.projects.map(p => [p.id, p.name]));
+    return Object.values(st.sessions).filter(s => includes(s.id) && !s.archived && !ownerOf(s.id) &&
+      (!s.parentId || st.tabs.includes(s.id)) && (!q || snippets().has(s.id) ||
+        threadTitleMatchesQuery([s.title, s.branch, kindLabel(s), groupOf(s.id)?.name, projects.get(s.projectId), machineName(s.id)].join(" "), q)));
+  });
+  const activityRows = createMemo(() => matches().filter(s => !snoozes().has(s.id) &&
+    (s.kind==="agent" || members(s.id).length || standalone() || pinnedIds().has(s.id)))
+    .map(s=>({session:s, phase:phase(pressing(s))})));
   const results = createMemo<ShownOrder | null>(previous => {
     const q = query().trim();
-    if (!q) return null;
-    const projects = new Map(st.projects.map(p => [p.id, p.name]));
-    const hits = Object.values(st.sessions).filter(s => includes(s.id) && !s.archived && !ownerOf(s.id) && (!s.parentId || st.tabs.includes(s.id)) &&
-      (snippets().has(s.id) || threadTitleMatchesQuery([s.title, s.branch, kindLabel(s),groupOf(s.id)?.name, projects.get(s.projectId), machineName(s.id)].join(" "), q))).sort(sort);
-    return nextShownOrder(previous, q, hits.map(s => s.id), hits.length);
+    const filter = activity();
+    if (!q && !filter) return null;
+    const hits = filter ? activityRows().filter(row=>filter.phases.includes(row.phase)).map(row=>row.session) : [...matches()];
+    return nextShownOrder(previous, JSON.stringify([q,filter?.key]), hits.sort(sort).map(s => s.id), hits.length);
   }, null);
   const closeSearch = () => { setSearch(false); setQuery(""); };
   let projects!: HTMLDivElement;
-  createEffect(on(() => [query(), byStatus(), host(), st.view], () => { select(new Set<string>()); anchor = undefined; }));
+  createEffect(on(() => [query(), activity(), byStatus(), host(), st.view], () => { select(new Set<string>()); anchor = undefined; }));
   const nextThread = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing || st.composer || st.palette || !projects?.isConnected ||
         document.querySelector('[data-popover=open], [role=dialog], dialog[open]')) return;
@@ -811,10 +822,14 @@ export function Sidebar() {
       <Slot name="sidebar.top" />
       <div class="activity-summary">
         <For each={SECTIONS.slice(0, 3)}>{section => {
-          const matching = () => Object.values(st.sessions).filter(s => section.phases.includes(phase(s)));
-          return <Show when={section.key !== "status:limited" || matching().length}><button disabled={!matching().length} onClick={() => openSession(matching()[0].id)}>
-            <span class={`dot ${phaseDot(section.phases[0])}`} /> {section.label} <strong>{matching().length}</strong>
-          </button></Show>;
+          const count = createMemo(() => activityRows().filter(row => section.phases.includes(row.phase)).length);
+          const active = () => activity() === section;
+          return <Show when={section.key !== "status:limited" || count() || active()}>
+            <button aria-pressed={active()} title={active() ? "Show all threads" : "Filter threads by " + section.label}
+              onClick={() => {setActivity(active() ? undefined : section); projects.scrollTop = 0;}}>
+              <span class={`dot ${phaseDot(section.phases[0])}`} /> {section.label} <strong>{count()}</strong>
+            </button>
+          </Show>;
         }}</For>
       </div>
       <div class="navlinks">
@@ -904,6 +919,9 @@ export function Sidebar() {
         }
         next.focus();
       }}>
+        <Show when={activity()}>{filter=>
+          <div class="activity-filter">{filter().label}<button class="linkish" onClick={()=>setActivity(undefined)}>Clear filter</button></div>
+        }</Show>
         <Show when={results()}>{result =>
           <For each={result().keys} fallback={<div class="empty-sessions">No matching sessions</div>}>
             {id => <Show when={st.sessions[id]}>{s => <SessionRow s={s()} snippet={snippets().get(id)} />}</Show>}

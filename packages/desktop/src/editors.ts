@@ -1,5 +1,8 @@
+import type {ForgeItem,ForgeDetail} from "@saturn/protocol";
 import {createSignal} from "solid-js";
 import type {FilePathPosition} from "./t3/filePosition.ts";
+export type ReviewTarget = {comments?:ForgeDetail["comments"];id:string;item:ForgeItem;diff:string;head:string;dirty:boolean;file?:string;line?:number};
+export const [reviewTarget,setReviewTarget]=createSignal<ReviewTarget>();
 export const [editorTarget,setEditorTarget]=createSignal<(FilePathPosition & {id:string})>();
 export function revealSource(id:string,target:FilePathPosition) {
   const root=st.active;
@@ -32,7 +35,7 @@ export function focusPane(key: string, focus = true) {
       if (document.activeElement?.matches(".pane-divider")) return;
       const pane = document.querySelector<HTMLElement>(".workspace-pane.current");
       (
-        pane?.querySelector<HTMLElement>(".cm-content,.xterm-helper-textarea,.chat-input textarea") ??
+        pane?.querySelector<HTMLElement>(".editor-host:not(.hidden) .cm-editor:not(.hidden) .cm-content,.editor-review:not(.hidden) .review-diff,.xterm-helper-textarea,.chat-input textarea") ??
         pane?.querySelector(
           "input, .plugin-pane textarea, .plugin-pane button, .plugin-pane [tabindex], .plugin-pane [contenteditable=true]",
         )

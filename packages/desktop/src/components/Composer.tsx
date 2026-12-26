@@ -194,7 +194,7 @@ export function Composer() {
   const agentDef = createMemo(() => agents().find((a) => a.name === agent()));
   const effort = () => {
     const selected = selectedEffort();
-    return selected && effortOptions(agentDef()?.chat, model()).includes(selected) ? selected : null;
+    return selected && effortOptions(agentDef()?.chat, model(), agentDef()?.efforts).includes(selected) ? selected : null;
   };
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
   const groups = createMemo(() => groupProjects(st.projects, machineOf));

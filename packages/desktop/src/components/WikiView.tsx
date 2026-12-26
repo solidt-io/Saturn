@@ -1,4 +1,4 @@
-import { For, Show, on, createEffect, createMemo, createResource, createSignal } from "solid-js";
+import { lazy, For, Show, on, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import type { WikiFile } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { shortPath } from "../format.ts";
@@ -7,6 +7,8 @@ import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { openSettings } from "./SettingsView.tsx";
+
+const DocumentEditor=lazy(()=>import("./DocumentEditor.tsx"));
 
 const TIME = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
@@ -225,30 +227,13 @@ function Editor(p: { path: string; onRemoved(): void }) {
         <div class="error-text">{(file.error as Error).message}</div>
       </Show>
       <Show when={base()}>
-        <Show
-          when={mode() === "write"}
-          fallback={
-            <div class="wiki-preview">
-              <Show when={text().trim()} fallback={<p class="muted">Nothing written yet.</p>}>
-                <Markdown text={text()} />
-              </Show>
-            </div>
-          }
-        >
-          <textarea
-            class="wiki-text"
-            aria-label={`Text of ${p.path}`}
-            value={text()}
-            spellcheck={false}
-            placeholder={p.path === AGENTS ? "How you want agents to work: tools, conventions, things to never do." : "Markdown"}
-            onInput={(e) => setText(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "s") {
-                e.preventDefault();
-                void save();
-              }
-            }}
-          />
+        <DocumentEditor path={p.path} text={text()} change={setText} save={()=>void save()} visible={mode()==="write"}/>
+        <Show when={mode()==="preview"}>
+          <div class="wiki-preview">
+            <Show when={text().trim()} fallback={<p class="muted">Nothing written yet.</p>}>
+              <Markdown text={text()} />
+            </Show>
+          </div>
         </Show>
       </Show>
     </div>

@@ -4941,9 +4941,6 @@ button.img-thumb:focus-visible {
 .task-nav h2 { margin: 20px 8px 6px; color: var(--ter); font-size: 12px; }
 .task-nav button { width: 100%; }
 .task-nav .navlink-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-browser { max-height: 32%; overflow: auto; padding: 6px; border-bottom: 1px solid var(--sep); }
-.file-browser button { display: block; width: 100%; text-align: left; padding: 4px 10px; overflow-wrap: anywhere; }
-.file-browser button:hover, .file-browser button:focus-visible { background: var(--hover); }
 .board-page .page-head, .editor-tools { flex-wrap: wrap; }
 .board-page [aria-pressed=true] { color: var(--acc); background: var(--acc-soft); }
 .activity-summary { flex-wrap: wrap; }
@@ -5147,11 +5144,11 @@ button.img-thumb:focus-visible {
 @media (hover:none) { .message-tools { opacity:1; } }
 .code-head { gap:10px; }
 .code-frame .md-code.wrapped, .md-code.wrapped code { white-space:pre-wrap; overflow-wrap:anywhere; }
-.md-code .tok-keyword, .md-code .tok-modifier { color:light-dark(#8c318c,#d69cff); }
-.md-code .tok-string, .md-code .tok-string2 { color:light-dark(#18713e,#9bdaaa); }
-.md-code .tok-number, .md-code .tok-bool, .md-code .tok-atom { color:light-dark(#a24a00,#ffb385); }
-.md-code .tok-comment { color:var(--sec); font-style:italic; }
-.md-code .tok-typeName, .md-code .tok-className, .md-code .tok-propertyName { color:light-dark(#1168aa,#94ceff); }
+:is(.md-code, .editor-host) .tok-keyword, :is(.md-code, .editor-host) .tok-modifier { color:light-dark(#8c318c,#d69cff); }
+:is(.md-code, .editor-host) .tok-string, :is(.md-code, .editor-host) .tok-string2 { color:light-dark(#18713e,#9bdaaa); }
+:is(.md-code, .editor-host) .tok-number, :is(.md-code, .editor-host) .tok-bool, :is(.md-code, .editor-host) .tok-atom { color:light-dark(#a24a00,#ffb385); }
+:is(.md-code, .editor-host) .tok-comment { color:var(--sec); font-style:italic; }
+:is(.md-code, .editor-host) .tok-typeName, :is(.md-code, .editor-host) .tok-className, :is(.md-code, .editor-host) .tok-propertyName { color:light-dark(#1168aa,#94ceff); }
 .projects .srow.selected { background:var(--acc-soft); box-shadow:inset 2px 0 var(--acc); }
 .bulk-threads { display:flex; flex-wrap:wrap; gap:5px; align-items:center; padding:4px 8px; font-size:12px; color:var(--sec); }
 .bulk-threads button:hover { color:var(--acc); }

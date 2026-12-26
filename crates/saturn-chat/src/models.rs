@@ -1,6 +1,6 @@
 //! The models an agent's own CLI offers, so a new model shows up without a new Saturn.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::{LazyLock, Mutex};
@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use saturn_base::agents::agent_binary;
 use saturn_base::config::default_agents;
-use saturn_base::protocol::{AgentDef, ChatDriver};
+use saturn_base::protocol::{AgentDef, ChatDriver, Effort};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -21,7 +21,7 @@ const FAMILIES: [&str; 4] = ["opus", "sonnet", "fable", "haiku"];
 /// Fills in what the installed CLIs report. A list written in config.toml is the user's own and stays as it is.
 pub async fn fill_models(agents: &mut [AgentDef]) {
     let defaults = default_agents();
-    let found = futures_util::future::join_all(agents.iter().map(|a| {
+    let found = futures_util::future::join_all(agents.iter_mut().map(|a| {
         let own = defaults.iter().find(|d| d.name == a.name);
         let untouched = own.is_some_and(|d| d.models == a.models && d.run == a.run);
         async move {
@@ -31,9 +31,15 @@ pub async fn fill_models(agents: &mut [AgentDef]) {
                 ChatDriver::Claude if untouched => {
                     Some(merge_claude(&a.models, &claude_models(&bin).await))
                 }
-                ChatDriver::Codex if untouched => {
-                    let list = codex_models(&codex_home().join("models_cache.json"));
-                    (!list.is_empty()).then_some(list)
+                ChatDriver::Codex => {
+                    let home = a
+                        .home
+                        .as_ref()
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(codex_home);
+                    let (list, efforts) = codex_models(&home.join("models_cache.json"));
+                    a.efforts = efforts;
+                    (untouched && !list.is_empty()).then_some(list)
                 }
                 _ => None,
             }
@@ -48,21 +54,34 @@ pub async fn fill_models(agents: &mut [AgentDef]) {
 }
 
 /// Codex keeps the list its server gave it, best first.
-fn codex_models(cache: &Path) -> Vec<String> {
+fn codex_models(cache: &Path) -> (Vec<String>, BTreeMap<String, Vec<Effort>>) {
+    let mut efforts = BTreeMap::new();
     let raw = std::fs::read(cache).unwrap_or_default();
     let v: Value = serde_json::from_slice(&raw).unwrap_or_default();
     let mut list: Vec<(i64, String)> = v["models"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|m| m["visibility"] == "list")
         .filter_map(|m| {
             let slug = m["slug"].as_str()?.to_string();
+            if let Some(levels) = m["supported_reasoning_levels"].as_array() {
+                efforts.insert(
+                    slug.clone(),
+                    levels
+                        .iter()
+                        .filter_map(|v| Effort::parse(v["effort"].as_str()?))
+                        .filter(|e| *e != Effort::Default)
+                        .collect(),
+                );
+            }
+            if m["visibility"] != "list" {
+                return None;
+            }
             Some((m["priority"].as_i64().unwrap_or(i64::MAX), slug))
         })
         .collect();
     list.sort_by_key(|m| m.0);
-    list.into_iter().map(|m| m.1).collect()
+    (list.into_iter().map(|m| m.1).collect(), efforts)
 }
 
 /// The current models in Claude Code's own picker; the older ones it folds away are left out.
@@ -190,14 +209,17 @@ mod tests {
     fn reads_the_models_codex_lists() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("models_cache.json");
-        assert!(codex_models(&file).is_empty());
+        assert!(codex_models(&file).0.is_empty());
         let cache = json!({ "models": [
             { "slug": "b", "priority": 2, "visibility": "list" },
             { "slug": "hidden", "priority": 0, "visibility": "hide" },
-            { "slug": "a", "priority": 1, "visibility": "list" },
+            { "slug": "a", "priority": 1, "visibility": "list", "supported_reasoning_levels":[{"effort":"high"},{"effort":"persistent"},{"effort":"unknown"}] },
         ] });
         std::fs::write(&file, cache.to_string()).unwrap();
-        assert_eq!(codex_models(&file), ["a", "b"]);
+        let (models, levels) = codex_models(&file);
+        assert_eq!(models, ["a", "b"]);
+        assert_eq!(levels["a"], [Effort::High, Effort::Persistent]);
+        assert!(Effort::Persistent.validate(Some(ChatDriver::Pi)).is_err());
     }
 
     #[tokio::test]

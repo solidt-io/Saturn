@@ -380,3 +380,5 @@
 @container session-title (max-width: 155px) {
   .tb-project, .tb-project + .icon { display: none; }
 }
+.activity-summary button[aria-pressed="true"] {background:var(--selection);color:var(--text);box-shadow:var(--edge)}
+.activity-filter {display:flex;align-items:center;justify-content:space-between;font-weight:600;color:var(--sec);padding:6px 9px 10px}

@@ -51,7 +51,7 @@ fn mcp_json(m: &McpServer) -> String {
 /// Pi's thinking levels; it has no ultra.
 pub fn pi_thinking(effort: Option<Effort>) -> Option<&'static str> {
     match effort? {
-        Effort::Default | Effort::Ultra => None,
+        Effort::Default | Effort::Ultra | Effort::Persistent => None,
         e => Some(e.as_str()),
     }
 }

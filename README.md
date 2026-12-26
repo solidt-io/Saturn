@@ -265,6 +265,8 @@ The built-in agents are claude, codex, pi, antigravity (`agy`), vibe (Mistral Vi
 
 ### Chat or terminal
 
+The Codex model picker reads the reasoning levels advertised by each account's model cache. Choose **Persistent** under **Reasoning** on supported models such as `gpt-6.3-astra`. Saturn saves the level with the session and sends it on subsequent turns. Changing models clears incompatible choices.
+
 Select **✦ Suggest next prompt** in a Claude Code or Codex chat to enable follow-up suggestions for that session. This uses the agent on the session's own machine and may consume extra plan quota. It starts off disabled and requires a provider version that supports predictions. The agent can return no suggestion.
 
 With an empty draft, press **Tab** or **→** to accept a suggestion, **Esc** to dismiss it, or click the suggestion. On mobile, tap it or enter a single space in the empty field. Accepting puts the text in an editable draft. Only sending adds it to the conversation.
@@ -484,7 +486,19 @@ While you control the windows, a bar lists the keys and the focused pane has a f
 
 ### Session editor
 
-Use the pencil button or **Ctrl+Alt+E** and enter a file path relative to the session working directory. CodeMirror opens beside the session. Toggle **Vim** for modal editing. **Ctrl+S** saves. **Add to chat** puts the selection or current line in the session's message draft. You can still run Neovim directly in a terminal.
+Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from the tree, press **Ctrl+P** to search, or type a path relative to the session. Vim mode starts enabled for new profiles. The toggle is shared by session files, Skills, AGENTS.md and Wiki pages. **Ctrl+S** and Vim's `:w` save. **Add to chat** puts the selection or current line in the session's message draft.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+H / Ctrl+L | Focus the file tree / buffer |
+| Ctrl+B or Space E | Show or hide the tree |
+| J / K, H / L, Enter | Move, collapse or expand folders, open a file |
+| Q / Esc in the tree | Hide the tree / return to the buffer |
+| Space S F / Space S . | Find files / recent files |
+| Space S G / Space S W | Search the Git working copy / look up the word under the cursor |
+| Space Space / Space / | Switch buffers / find a line in the buffer |
+
+Use the Space sequences in Vim normal mode. Working-copy search is literal and case-insensitive. It includes untracked files that Git does not ignore and returns up to 150 matches.
 
 Open several paths to switch buffers without losing edits. The last selected path reopens from disk after restart. Unsaved changes and undo history stay in memory. Save before closing the app. Existing UTF-8 files up to 2 MiB are supported. If an agent changes the file, save refuses to overwrite it. Copy unsaved edits before reopening the file.
 
@@ -557,6 +571,8 @@ at = "03:00"
 Nothing is written to `~/.claude`, `~/.codex` or other agents' config folders, so agents you start outside Saturn are not affected. Shell sessions where you run an agent CLI yourself do not get them either.
 
 ## Project threads and Settled
+
+Click **Needs you** or **Working** above the sidebar to filter its thread list while keeping your current chat open. Click the same button again or choose **Clear filter** to return to the list.
 
 On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. Each project also folds out its own settled threads under the open ones. **Settled** at the bottom of the sidebar folds out the threads you settled in every project, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
 
@@ -642,13 +658,15 @@ Closing the pane leaves the emulator running; the power button stops it. Saturn 
 
 ## Forge
 
-**Code review** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Repos are sorted by how much needs you, and a repo you have cloned is linked to its Saturn project by its remote URL.
+**Code review** (Ctrl+Shift+G) lists what waits on you across your GitHub and Forgejo accounts: pull requests where your review is requested, your own pull requests with CI and review state, and issues assigned to you. Filter by repository, author, branch, title or number. Saturn matches cloned repositories to projects by their remote URL.
+
+Read the description and discussion in **Summary**, review comments in **Timeline**, and inspect the commit history in **Commits**. **Code** shows changed files and line comments in unified or split view. Mark files **Viewed** to track progress locally for this revision. Reading the review leaves your working copy alone.
 
 - **Review with agent** checks the branch out in a hidden worktree, opens a shell there and opens the composer with a review prompt and the diff against the base branch attached. The prompt tells the agent not to push or comment.
-- **Open in Saturn** and **Diff** do the same with a plain shell or your editor on the diff. Pull requests from forks land on a local `pr/<number>` branch. If the local branch already exists, Saturn fast-forwards it to the pull request head, and leaves it alone when it has its own commits or uncommitted changes.
+- **Open in Saturn** opens the editor with a PR tab in a separate worktree at the fetched head. Open files from the diff or jump to a new line number or linked comment. Returning to the same revision reuses the worktree and preserves edits. Local edits are separate from the committed diff.
 - **Approve** submits an approving review under your account, after a confirmation.
-- **Start thread** on an issue opens the composer on a new `issue-<number>-<title>` branch with the issue in the prompt.
-- **Clone and add as project** clones a repo into `~/dev` and adds it.
+- **Start from issue** opens the composer on a new `issue-<number>-<title>` branch with the issue in the prompt.
+- **Clone repository** clones a repo into the configured clone directory and adds it as a project.
 
 GitHub goes through the `gh` CLI, so `gh auth login` is all it needs. A Forgejo or Gitea instance needs a token with read access to repositories, issues and the user, plus write on pull requests if you want Approve:
 

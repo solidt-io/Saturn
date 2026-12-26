@@ -132,6 +132,8 @@ describe("saturnd", () => {
       writeFileSync(path, "old");
       const {revision} = await client.call("editor.read", target);
       writeFileSync(path, "agent");
+      expect(await client.call("editor.search",{sessionId:session.id,query:"AGENT"})).toContainEqual({path:"editor.txt",line:1,text:"agent"});
+      expect(await client.call("editor.search",{sessionId:session.id,query:"export const"})).toContainEqual({path:"src/a.js",line:1,text:"export const x = 1;"});
       await expect(client.call("editor.save", {...target, revision, text:"mine"})).rejects.toThrow("changed on disk");
       expect(readFileSync(path, "utf8")).toBe("agent");
       await expect(client.call("editor.read", {...target,path:join(config,"config.toml")})).rejects.toThrow("working directory");
@@ -971,7 +973,10 @@ describe("saturnd", () => {
           { number: 3, title: "Docs typo", html_url: `${base}/o/demo/issues/3`, user: { login: "bo" }, updated_at: "2026-11-23T00:00:00Z", labels: [], repository: { full_name: "o/demo" } },
         ],
         "/api/v1/repos/o/demo/commits/main/status": { state: "success", total_count: 1 },
-        "/api/v1/repos/o/demo/pulls/7": { head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
+        "/api/v1/repos/o/demo/issues/7/comments?limit=50&page=1": [{body:"Why cache?",user:{login:"bo"}}],
+        "/api/v1/repos/o/demo/pulls/7/reviews?limit=50&page=1": [{state:"APPROVED",user:{login:"amy"},comments_count:0}],
+        "/api/v1/repos/o/demo/pulls/7/commits?limit=50&page=1": [{sha:"abc",commit:{message:"Cache data",author:{name:"ann"}}}],
+        "/api/v1/repos/o/demo/pulls/7": { body:"Cache **data**", head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
         "/api/v1/repos/o/demo/commits/abc/status": { state: "pending", total_count: 1 },
       };
       if (req.method === "POST") {
@@ -981,6 +986,10 @@ describe("saturnd", () => {
           reviews.push(`${req.url} ${req.headers.authorization} ${body}`);
           res.writeHead(200, { "content-type": "application/json" }).end("{}");
         });
+        return;
+      }
+      if (req.url === "/api/v1/repos/o/demo/pulls/7.diff") {
+        res.end("diff --git a/src/a.js b/src/a.js\n");
         return;
       }
       const r = routes[req.url ?? ""];
@@ -1018,6 +1027,27 @@ describe("saturnd", () => {
     expect(readFileSync(linked.path, "utf8")).toContain("pr: 7\n");
     expect(await client.call("board.update", { ref: task.ref, pr: "" })).toMatchObject({ column: "doing", pr: null });
     await client.call("board.remove", { ref: task.ref });
+
+    const ref={forge:"home",repo:"o/demo",number:7};
+    const detail=await client.call("forge.detail",ref);
+    expect(detail.body).toBe("Cache **data**");
+    expect(detail.warnings).toEqual([]);
+    expect(detail.commits[0].message).toBe("Cache data");
+    expect(detail.comments.map(c=>c.author)).toEqual(["bo","amy"]);
+    expect(await client.call("forge.patch",ref)).toContain("diff --git");
+    await expect(client.call("forge.workspace",{...ref,number:8})).rejects.toThrow("no longer");
+    const workspace=await client.call("forge.workspace",ref);
+    expect(workspace.diff).toContain("+export const cache");
+    expect(workspace.dirty).toBe(false);
+    expect(workspace.session.cwd).not.toBe(repo);
+    const file=join(workspace.session.cwd,"src/a.js");
+    expect(readFileSync(file,"utf8")).toContain("export const cache");
+    appendFileSync(file,"// local edit");
+    const again=await client.call("forge.workspace",ref);
+    expect(again.dirty).toBe(true);
+    expect(again.session.id).toBe(workspace.session.id);
+    expect(readFileSync(file,"utf8")).toContain("// local edit");
+    expect(readFileSync(join(repo,"src/a.js"),"utf8")).not.toContain("export const cache");
 
     const opened = await client.call("forge.open", { forge: "home", repo: "o/demo", number: 7, mode: "review" });
     expect(opened).toMatchObject({ projectId: project.id, branch: "feat/cache" });

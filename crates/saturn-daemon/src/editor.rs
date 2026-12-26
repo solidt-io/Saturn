@@ -97,6 +97,82 @@ pub fn list(cwd: &str, relative: &str) -> Result<Value> {
     ))
 }
 
+/// Search the working copy, including untracked files. Git's NUL separators
+/// keep colons in paths unambiguous. Limit both output and time per keystroke.
+pub async fn search(cwd: &str, query: &str) -> Result<Value> {
+    use std::{process::Stdio, time::Duration};
+    use tokio::io::AsyncReadExt;
+    ensure!(
+        !query.trim().is_empty() && query.len() <= 1024 && !query.contains(['\n', '\r', '\0']),
+        "Enter one line of search text"
+    );
+    let mut child = tokio::process::Command::new("git")
+        .current_dir(cwd)
+        .args([
+            "--no-lazy-fetch",
+            "grep",
+            "--threads=2",
+            "-I",
+            "-n",
+            "-z",
+            "-F",
+            "-i",
+            "--no-color",
+            "--no-textconv",
+            "--untracked",
+            "--exclude-standard",
+            "-e",
+            query,
+            "--",
+            ".",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut bytes = Vec::new();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(LIMIT as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        if bytes.len() == LIMIT {
+            let _ = child.kill().await;
+        } else {
+            ensure!(
+                matches!(child.wait().await?.code(), Some(0 | 1)),
+                "Search requires a Git working copy"
+            );
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("Search timed out"))??;
+    let mut matches = Vec::new();
+    for row in bytes.split(|&b| b == b'\n') {
+        let Ok(line) = std::str::from_utf8(row) else {
+            continue;
+        };
+        let mut fields = line.splitn(3, '\0');
+        let (Some(path), Some(number), Some(text)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let Ok(line) = number.parse::<usize>() else {
+            continue;
+        };
+        matches.push(json!({"path":path,"line":line,"text":text.trim().chars().take(240).collect::<String>()}));
+        if matches.len() >= 150 {
+            break;
+        }
+    }
+    Ok(Value::Array(matches))
+}
+
 /// Offer the immediate directory even outside Git. For basename searches,
 /// include tracked and non-ignored nested files without reading their content.
 pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {

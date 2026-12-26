@@ -495,6 +495,24 @@ impl ForgejoApi {
         }
     }
 
+    pub async fn diff(&self, path: &str) -> Result<String> {
+        let mut req = CLIENT
+            .get(format!("{}{path}", self.base))
+            .timeout(Duration::from_secs(30));
+        if let Some(t) = &self.token {
+            req = req.header(AUTHORIZATION, format!("token {t}"));
+        }
+        let mut response = req.send().await?.error_for_status()?;
+        let mut data = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if data.len() + chunk.len() > MAX_BUFFER {
+                return Err(anyhow!("Diff exceeds 32 MiB"));
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.call(path, "GET", None).await
     }

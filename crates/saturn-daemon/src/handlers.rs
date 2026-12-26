@@ -1544,6 +1544,16 @@ impl Core {
                 tokio::task::spawn_blocking(move || crate::editor::suggestions(&cwd, &a.path))
                     .await?
             }
+            "editor.search" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Search {
+                    session_id: String,
+                    query: String,
+                }
+                let a: Search = p(params)?;
+                crate::editor::search(&c.session(&a.session_id)?.cwd, &a.query).await
+            }
             "editor.list" => {
                 let a: crate::editor::FileRequest = p(params)?;
                 crate::editor::list(&c.session(&a.session_id)?.cwd, &a.path)
@@ -2276,6 +2286,14 @@ impl Core {
             "forge.get" => {
                 let a: Refresh = p(params)?;
                 ok(c.forge_get(a.refresh.unwrap_or(false)))
+            }
+            "forge.detail" | "forge.patch" | "forge.workspace" => {
+                let a: ForgeRef = p(params)?;
+                if method == "forge.workspace" {
+                    c.review_workspace(&a.forge, &a.repo, a.number).await
+                } else {
+                    c.review_data(&a.forge, &a.repo, a.number, method == "forge.patch").await
+                }
             }
             "forge.open" => {
                 let a: ForgeOpen = p(params)?;
