@@ -434,6 +434,42 @@ describe("Saturn desktop", () => {
     await editor.locator(".cm-content").waitFor();
     expect(await editor.getByRole("button",{name:/^Vim/}).count()).toBe(0);
     await editor.locator(".cm-content").focus();
+    const mode = editor.getByRole("status", { name: "Vim mode" });
+    const checkMode = (name: string) => mode.filter({ hasText: new RegExp("^" + name + "$") }).waitFor();
+    await checkMode("NORMAL");
+    for (const [key, label] of [
+      ["i", "INSERT"],
+      ["v", "VISUAL"],
+      ["V", "VISUAL LINE"],
+      ["Control+v", "VISUAL BLOCK"],
+      ["R", "REPLACE"],
+      [":", "COMMAND"],
+      ["/", "SEARCH"],
+      ["?", "SEARCH"],
+    ]) {
+      await page.keyboard.press(key);
+      await checkMode(label);
+      if (key === "i" && process.env.SATURN_TEST_VIEWS)
+        await page.screenshot({ path: join(process.env.SATURN_TEST_VIEWS, "mode.png") });
+      await page.keyboard.press("Escape");
+      await checkMode("NORMAL");
+    }
+    const changeVim = async (enabled: boolean) => {
+      await page.getByRole("button", { name: "Settings" }).click();
+      const nav = page.getByRole("navigation", { name: "Settings" });
+      await nav.getByRole("button", { name: "Keyboard" }).click();
+      await page.getByRole("switch", { name: "Vim mode" }).setChecked(enabled);
+      await nav.getByRole("button", { name: "General" }).click();
+      await page.keyboard.press("Escape");
+      await editor.locator(".cm-content").focus();
+    };
+    await changeVim(false);
+    expect(await editor.locator(".vim-status").count()).toBe(0);
+    await changeVim(true);
+    await page.keyboard.press("i");
+    await checkMode("INSERT");
+    await page.keyboard.press("Escape");
+    await checkMode("NORMAL");
     await page.keyboard.press("Space");
     const help=editor.getByRole("group",{name:"Space commands"});
     await help.getByText("Toggle file tree").waitFor();
@@ -480,6 +516,13 @@ describe("Saturn desktop", () => {
     await editor.getByLabel("File path").fill("other.txt");
     await editor.getByRole("button",{name:"Open",exact:true}).click();
     await editor.getByRole("button",{name:"other.txt",exact:true}).waitFor();
+    await page.keyboard.press("i");
+    await checkMode("INSERT");
+    await editor.getByText("● example.txt",{exact:true}).click();
+    await checkMode("NORMAL");
+    await editor.getByRole("button",{name:"other.txt",exact:true}).click();
+    await checkMode("INSERT");
+    await page.keyboard.press("Escape");
     await page.keyboard.type("  ");
     await page.getByRole("dialog",{name:"Switch buffer"}).getByRole("option",{name:"example.txt"}).click();
     await editor.locator(".cm-content:focus").waitFor();
@@ -2463,6 +2506,7 @@ describe("Saturn desktop", () => {
     const text = page.getByRole("textbox", { name: "Text of notes/plan.md" });
     await page.locator(".document-editor .cm-content").waitFor();
     await text.focus();
+    await page.locator(".document-editor .vim-status").getByText("NORMAL").waitFor();
     await page.keyboard.press("Space");
     await page.locator(".document-editor .leader-guide").waitFor();
     await page.keyboard.press("Escape");

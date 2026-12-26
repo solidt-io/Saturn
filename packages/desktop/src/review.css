@@ -679,3 +679,30 @@
   max-height: 70px;
   overflow: auto;
 }
+
+.editor-host .vim-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-right: 10px;
+  font: 11px/1.5 var(--mono);
+  color: var(--ter);
+  white-space: pre;
+  overflow: hidden;
+}
+.vim-status strong {
+  --mode-color: var(--accent-ink);
+  padding: 4px 12px;
+  min-width: 9ch;
+  text-align: center;
+  letter-spacing: .05em;
+  color: var(--mode-color);
+  background: color-mix(in srgb, var(--mode-color) 16%, var(--side));
+  box-shadow: inset 3px 0 var(--mode-color);
+}
+.vim-status [data-mode="insert"] { --mode-color: var(--green); }
+.vim-status [data-mode^="visual"] { --mode-color: var(--orange); }
+.vim-status [data-mode="replace"] { --mode-color: var(--red); }
+.vim-status [data-mode="command"], .vim-status [data-mode="search"] { --mode-color: var(--acc); }
+.vim-status span { overflow: hidden; text-overflow: ellipsis; }

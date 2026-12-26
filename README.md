@@ -486,7 +486,7 @@ While you control the windows, a bar lists the keys and the focused pane has a f
 
 ### Session editor
 
-Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from the tree, press **Ctrl+P** to search, or type a path relative to the session. Vim mode starts enabled for new profiles. Change it in **Settings → Keyboard → Vim mode**. This setting applies to session files, Skills, AGENTS.md, Wiki pages and Code review. Press **Space** in normal mode to see the available commands. Type a key or click a command. **Backspace** goes up one level and **Esc** dismisses the menu. **Ctrl+S** and Vim's `:w` save. **Add to chat** puts the selection or current line in the session's message draft.
+Use the pencil button or **Ctrl+Alt+E** to open the editor. Choose a file from the tree, press **Ctrl+P** to search, or type a path relative to the session. Vim mode starts enabled for new profiles. Change it in **Settings → Keyboard → Vim mode**. This setting applies to session files, Skills, AGENTS.md, Wiki pages and Code review. The colored status line at the bottom of each Vim buffer shows its current mode and a shortcut. Press **Space** in normal mode to see the available commands. Type a key or click a command. **Backspace** goes up one level and **Esc** dismisses the menu. **Ctrl+S** and Vim's `:w` save. **Add to chat** puts the selection or current line in the session's message draft.
 
 | Keys | Action |
 | --- | --- |
