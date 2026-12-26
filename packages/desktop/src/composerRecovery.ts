@@ -14,6 +14,7 @@ export type Recovery = {
 type BinaryFile = {name:string; type:string; lastModified:number; bytes:ArrayBuffer};
 type StoredFile = File | BinaryFile;
 type Stored = Omit<Recovery,"files"|"queue"> & {
+  attachmentIds?: string[];
   files:StoredFile[];
   queue:(Omit<Queued,"files"> & {files:StoredFile[]})[];
 };
@@ -28,6 +29,34 @@ async function encode(value:Recovery):Promise<Stored> {
   })));
   return {...value, files:await pack(value.files),
     queue:await Promise.all(value.queue.map(async item=>({...item, files:await pack(item.files)})))};
+}
+// A reload can interrupt IndexedDB while the previous draft still contains
+// a removed file. Record the current selection synchronously, without copying
+// binary content or file names into localStorage. Keep IDs across hydration.
+const identities = new WeakMap<object, string>();
+function identity(item: object) {
+  let id = identities.get(item);
+  if (!id) {
+    id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+    identities.set(item, id);
+  }
+  return id;
+}
+const selectionKey = (id: string) => "saturn.pendingAttachments." + id;
+function restoreSelection(id: string, value: Stored): Recovery {
+  const files = value.files.map(hydrate);
+  const items = [...files, ...value.images.map(image => image.upload)];
+  items.forEach((item, index) => identities.set(item, value.attachmentIds?.[index] ?? "legacy-" + index));
+  let selection: Set<string> | undefined;
+  try {
+    const saved = localStorage.getItem(selectionKey(id));
+    if (saved) selection = new Set<string>(JSON.parse(saved));
+  } catch {}
+  return {
+    files: files.filter(file => !selection || selection.has(identity(file))),
+    images: value.images.filter(image => !selection || selection.has(identity(image.upload))),
+    queue: value.queue.map(item => ({ ...item, files: item.files.map(hydrate) })),
+  };
 }
 const writes = new Map<string,Promise<void>>();
 let database: Promise<IDBDatabase> | undefined;
@@ -48,13 +77,24 @@ export async function recover(id:string) {
     req.onerror = () => reject(req.error);
   });
   if (!value) return;
-  return {...value,files:value.files.map(hydrate),queue:value.queue.map(item=>({...item,files:item.files.map(hydrate)}))};
+  return restoreSelection(id, value);
 }
 // Keep writes ordered even if an earlier attachment is still being read when
 // the user removes it, sends the message, or reopens the thread.
 export function persist(id:string, value:Recovery) {
   const prior = writes.get(id) ?? Promise.resolve();
-  const next = prior.catch(()=>{}).then(async()=>storeRecovery(id,await encode(value)));
+  const attachmentIds = [...value.files, ...value.images.map(image => image.upload)].map(identity);
+  const key = selectionKey(id);
+  const selection = JSON.stringify(attachmentIds);
+  try { localStorage.setItem(key, selection); } catch {}
+  const next = prior.catch(()=>{}).then(async () => {
+    await storeRecovery(id, { ...await encode(value), attachmentIds });
+    if (writes.get(id) === next) {
+      try {
+        if (localStorage.getItem(key) === selection) localStorage.removeItem(key);
+      } catch {}
+    }
+  });
   writes.set(id,next);
   const cleanup = () => {if(writes.get(id)===next)writes.delete(id);};
   void next.then(cleanup,cleanup);

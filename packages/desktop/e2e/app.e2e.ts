@@ -1239,6 +1239,7 @@ describe("Saturn desktop", () => {
     await page.locator(".srow.on .draft-marker").waitFor();
     await page.reload();
     await pending.waitFor();
+    expect(await box.locator(".chip",{hasText:"notes.txt"}).count()).toBe(0);
     expect(await box.locator("textarea").inputValue()).toBe("what is this");
     await box.locator("textarea").press("Enter");
     await page.locator(".chat-assistant", { hasText: /echo: what is this \[image\/png \d+b\]/ }).waitFor();
@@ -1600,6 +1601,11 @@ describe("Saturn desktop", () => {
     const project=(await client.call("projects.list",{})).find(p=>p.repos[0]?.path===repo)!;
     const s=await client.call("compose.start",{projectId:project.id,agent:"fake",model:"m",prompt:"Scroll history fixture",view:"chat"});
     try {
+      // Open a finished history. Streaming the fixture into an already open
+      // thread can leave earlier rows visible while it follows the last row.
+      await eventually("history fixture ready",async () => (await client.call("chat.get",{id:s.id})).items.some(
+        item => item.kind==="assistant" && item.text==="Reached the end of history."
+      ));
       await page.locator(`button[data-thread-id="${s.id}"]`).click();
       const chat=page.locator(".chat:visible");
       await chat.getByText("Reached the end of history.",{exact:true}).waitFor();
