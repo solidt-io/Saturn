@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: desktop-release
+  group: desktop-release-${{ inputs.channel == 'preview' && github.sha || 'public' }}
   cancel-in-progress: false
 
 jobs:
@@ -69,14 +69,11 @@ jobs:
           if-no-files-found: error
           retention-days: 2
 
-  service:
+  # One Linux daemon serves the AppImage and Windows via WSL.
+  linux-service:
     needs: plan
     if: needs.plan.outputs.sha != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -89,24 +86,18 @@ jobs:
       - run: tar -czf service.tgz -C target/release saturnd saturn
       - uses: actions/upload-artifact@v4
         with:
-          name: service-${{ matrix.runner }}
+          name: linux-service
           path: service.tgz
           retention-days: 2
 
   package:
-    needs: [plan, renderer, service]
+    needs: [plan, renderer, linux-service]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            service: ubuntu-24.04
-          - runner: macos-15
-            service: macos-15
-          - runner: windows-2022
-            service: ubuntu-24.04
+        runner: [ubuntu-24.04, macos-latest, windows-2022]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash
@@ -127,10 +118,26 @@ jobs:
           name: renderer
           path: packaging/desktop/ui
       - uses: actions/download-artifact@v4
+        if: runner.os != 'macOS'
         with:
-          name: service-${{ matrix.service }}
+          name: linux-service
           path: packaging/desktop
-      - run: mkdir -p bin && tar -xzf service.tgz -C bin
+      - if: runner.os != 'macOS'
+        run: mkdir -p bin && tar -xzf service.tgz -C bin
+      # Keep the entire macOS build on one runner so that the other
+      # installers can finish even when Apple Silicon capacity is limited.
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+      - uses: Swatinem/rust-cache@v2
+        if: runner.os == 'macOS'
+      - name: Build Apple Silicon service
+        if: runner.os == 'macOS'
+        working-directory: .
+        run: |
+          test "$(uname -m)" = arm64
+          cargo build --locked --release -p saturn-daemon -p saturn-cli
+          mkdir -p packaging/desktop/bin
+          cp target/release/saturnd target/release/saturn packaging/desktop/bin/
       - run: npm ci --ignore-scripts
       - run: node --test channels.check.cjs
       - run: npm run pack
