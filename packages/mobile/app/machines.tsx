@@ -1,7 +1,8 @@
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
 import { forget, pushSummary, pushSupported, usePush } from "../src/push.ts";
-import { canAutomate, setAutomatic, installedBuild, useUpdates, chooseUpdates, checkUpdates, installUpdate } from "../src/updates.ts";
+import { repository } from "../src/githubUpdates.ts";
+import { connected, canAutomate, setAutomatic, installedBuild, useUpdates, chooseUpdates, checkUpdates, installUpdate } from "../src/updates.ts";
 import { useStore } from "../src/store.ts";
 import { useColors, usePreference, chooseTheme, type ThemePreference } from "../src/theme.ts";
 import { Button, Choice, HeaderButton } from "../src/ui.tsx";
@@ -33,8 +34,25 @@ export default function Machines() {
                 <Text style={{ color: c.sec }}>
                   {updates.source
                     ? updates.source.name + " · " + updates.message
-                    : "Choose one paired server below to download updates automatically while Saturn is open."}
+                    : "Choose GitHub Releases or a paired server below."}
                 </Text>
+                {!updates.source?.github && (
+                  <Button kind="plain" label="Use GitHub Releases" disabled={updates.busy} onPress={() =>
+                    Alert.alert("Download from GitHub?", "Check " + repository + " hourly while Saturn is open, including on mobile data. Install updates manually or enable automatic installation separately.", [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Enable", onPress: () => void chooseUpdates(undefined, true) },
+                    ])
+                  } />
+                )}
+                {updates.source?.github && <Button kind="plain" disabled={updates.busy}
+                  label={updates.source.nightly ? "Switch to Stable" : "Try Nightly"}
+                  onPress={() => {
+                    if (updates.source?.nightly) void chooseUpdates(undefined, true);
+                    else Alert.alert("Switch to Nightly?", "Nightly builds may break. Android cannot downgrade. Switching back waits for a newer stable build.", [
+                      { text: "Cancel", style: "cancel" },
+                      { text: "Switch", onPress: () => void chooseUpdates(undefined, true, true) },
+                    ]);
+                  }} />}
                 {!!updates.source && (
                   <>
                     {updates.ready && (
@@ -44,7 +62,7 @@ export default function Machines() {
                       label="Check now"
                       kind="plain"
                       busy={updates.busy}
-                      disabled={machines[updates.source.name]?.conn !== "open"}
+                      disabled={!connected(updates.source)}
                       onPress={() => void checkUpdates(true)}
                     />
                     {canAutomate && (

@@ -155,6 +155,12 @@ For a standalone Android test build with bundled JavaScript, run `NODE_ENV=produ
 
 Outside Nix, `bun run android` in `packages/mobile` builds and installs it with your own Android SDK. iOS needs a Mac: `bun run ios`.
 
+#### Android releases on GitHub
+
+Install the ARM64 APK from the [Android releases](https://github.com/solidt-io/Saturn/releases?q=android-). Under **Machines → Android updates**, choose **Use GitHub Releases**. Stable is the default. **Try Nightly** also includes prereleases, which may break. Switching back waits for a stable version with a higher build number. The app checks hourly while open and can resume interrupted downloads. It checks the SHA-256 digest, package name, version and Android signing certificate before offering installation. Earlier builds need a one-time manual upgrade using the same signing key. Keep using a paired server for apps signed with another key.
+
+For maintainers, the **Android release** workflow checks for new commits daily at 03:40 UTC. Run it manually on main with the stable channel for a public stable release. Forks can configure an environment named `android-release` restricted to main. Store a base64-encoded PKCS12 keystore with alias `saturn` in `ANDROID_KEYSTORE_BASE64` and its password in `ANDROID_KEYSTORE_PASSWORD`. The signing runner receives the built APK and has no project checkout. The build embeds the public repository name from GitHub Actions.
+
 #### Self-hosted Android updates
 
 Use the privately signed ARM64 build on Android phones and tablets. An existing Expo debug build uses another certificate. Android may require uninstalling that build first, which removes local pairings, drafts and settings. Save any local work and make sure you can pair again. The server keeps its sessions. These instructions are for direct distribution outside the Play Store.
@@ -370,7 +376,7 @@ Each action is prepared first and described to you. The daemon refuses to run it
 
 The bot’s agent provider receives the text it reads from other chats. Access lasts while the bot exists with this setting on and covers its 30 latest threads. Continue in the latest thread to keep the conversation. **Run bot** starts a new one.
 
-On mobile, use the bottom shortcuts for **Bots**, **Settled**, shared **Tasks** and **Usage**. Pair directly to manage bots or settle work on a machine. Relayed environments support Usage and chat. Under **Machines**, choose Dark, Light or System for the phone.
+On mobile, use the bottom shortcuts for **Bots**, **Settled**, **Tasks**, **Review** and **Usage**. Tasks opens project boards with project creation, area filters, priorities, task editing and a link to shared Hub tasks. Review opens pull requests with discussion, commits, line-numbered diffs, reviewer requests and approval. Update the Hub before accessing these features through a relayed environment. Pair directly to manage bots or settle work on a machine. Relayed environments support Usage and chat. Under **Machines**, choose Dark, Light or System for the phone.
 
 ## Saturn Hub and shared issues
 
