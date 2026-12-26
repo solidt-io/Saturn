@@ -166,10 +166,18 @@ Use the privately signed ARM64 build on Android phones and tablets. An existing 
 
 #### Notifications
 
-On Android the app can tell you when a chat waits for an approval and when it finishes a turn, while the app is closed. It uses [UnifiedPush](https://unifiedpush.org), so no Google account or Saturn server is involved: a distributor app on the phone keeps one connection to a push server, and saturnd posts to that server.
+**Direct from Hub** is the default for new Android setups. Your phone connects directly to one paired Saturn machine and creates local notifications for approvals and completed turns. No central service, Google account or distributor app is required.
+
+1. Update both the Android app and the daemon on your Hub. Pair that machine under **Machines**. Use WSS or a trusted private network. Enable hosting on the Hub to include its other environments.
+2. Open **Machines → Notifications → Direct from Hub**. Saturn suggests the only paired Hub with relayed environments, or the only paired machine. Select the connection you want, turn on notifications and allow them in Android.
+3. **Test local notification** checks Android separately. Once connected, **Send a test from Hub** checks the round trip. Tap a chat alert to open its session. Normal alerts are suppressed while Saturn is in the foreground. Previews are off by default.
+
+Android shows an ongoing connection notification while the [foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types#special-use) runs. Keeping the socket open can use extra battery. Network loss and Android power management can delay alerts. Reopen Saturn after a force stop or reboot. On reconnect the Hub can replay the most recent state per chat for up to 256 chats and 24 hours. Replays always omit chat text. A new connection without a saved cursor or a restarted Hub only replays outstanding approvals.
+
+**UnifiedPush** remains optional. Existing enabled subscriptions keep using it. Switching delivery methods turns alerts off until you enable the new method.
 
 1. Install a distributor, such as the [ntfy app](https://ntfy.sh) (F-Droid or Play). Point it at your own ntfy server under **Settings → Default server**, or keep ntfy.sh. Allow it to run in the background when it asks, or messages wait until it is opened.
-2. In Saturn, **Machines → Notifications** turns them on and picks what to hear about. Each paired machine registers the phone by itself the next time it connects, and **Send a test** shows that the path works.
+2. In Saturn, select **Machines → Notifications → UnifiedPush** and turn on notifications. Each paired machine registers the phone by itself the next time it connects, and **Send a test** shows that the path works.
 
 saturnd encrypts each message for the phone (RFC 8291) and signs it with its own VAPID key (RFC 8292), so the push server only sees ciphertext. The key and the registered phones are kept in `state/push.json`. A notification opens its chat, goes away when the approval is answered elsewhere, and is not shown while the app is open. Delegated tasks report to the chat that started them, not to the phone. **Machines › Notifications › Privacy** hides chat previews by default. Android applies this setting locally even before an updated server acknowledges it. With previews off, updated servers send generic text as well.
 

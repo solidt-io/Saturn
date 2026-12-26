@@ -95,20 +95,85 @@ async fn health(State(app): State<App>) -> Response {
 async fn root(
     State(app): State<App>,
     Query(q): Query<HashMap<String, String>>,
+    headers: axum::http::HeaderMap,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
     let Ok(ws) = ws else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let given = q.get("token").map(String::as_str).unwrap_or("");
+    let phone = q.get("notifications").is_some_and(|v| v == "1");
+    let given = if phone {
+        headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or("")
+    } else {
+        q.get("token").map(String::as_str).unwrap_or("")
+    };
     let ok =
         given.len() == app.token.len() && bool::from(given.as_bytes().ct_eq(app.token.as_bytes()));
     if !ok {
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    if phone {
+        let after = q.get("epoch").zip(q.get("seq")).and_then(|(epoch, seq)| {
+            Some(crate::push::Cursor {
+                epoch: epoch.clone(),
+                seq: seq.parse().ok()?,
+            })
+        });
+        let previews = q.get("previews").is_some_and(|v| v == "1");
+        return ws
+            .max_message_size(128)
+            .max_frame_size(128)
+            .on_upgrade(move |socket| notifications(app.core, socket, after, previews));
+    }
     ws.max_message_size(16 * 1024 * 1024)
         .max_frame_size(16 * 1024 * 1024)
         .on_upgrade(move |socket| serve(app.core, socket))
+}
+
+// A phone only needs notification packets. Never attach this socket to
+// the chat/terminal emitter or accept arbitrary RPCs on it.
+async fn notifications(
+    core: Arc<Core>,
+    mut socket: WebSocket,
+    after: Option<crate::push::Cursor>,
+    previews: bool,
+) {
+    let (snapshot, mut live) = core.push.subscribe_phone(after);
+    drop(core);
+    let initial = json!({"cursor":snapshot.cursor, "notes":snapshot.notes});
+    if socket
+        .send(Message::Text(initial.to_string().into()))
+        .await
+        .is_err()
+    {
+        return;
+    }
+    loop {
+        let packet = tokio::select! {
+            result = live.recv() => {
+                // A slow phone reconnects from its last received cursor.
+                let Ok((cursor,note)) = result else { break };
+                let note = if previews {note} else {note.generic()};
+                json!({"cursor":cursor,"notes":[note]})
+            },
+            message = socket.recv() => match message {
+                Some(Ok(Message::Text(t))) if t.as_str() == "test" => json!({"test":true}),
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                _ => break,
+            }
+        };
+        if socket
+            .send(Message::Text(packet.to_string().into()))
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
 }
 
 async fn serve(core: Arc<Core>, socket: WebSocket) {

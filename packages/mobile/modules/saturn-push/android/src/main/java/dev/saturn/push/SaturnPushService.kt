@@ -39,6 +39,7 @@ class SaturnPushService : PushService() {
     val environment = note.optString("environment")
     val machine = if (environment.isEmpty()) instance else "$instance › $environment"
     Notes.show(this, machine, note)
+    if (note.optString("kind") == "test") Endpoints.testReceived?.invoke(instance)
   }
 }
 
@@ -61,7 +62,7 @@ object Notes {
     val kind = note.optString("kind")
     val session = note.optString("session")
     val nm = NotificationManagerCompat.from(c)
-    if (kind == "dismiss") {
+    if (kind == "dismiss" || (kind == "done" && Endpoints.foreground)) {
       nm.cancel(id(instance, session))
       return
     }
@@ -79,7 +80,7 @@ object Notes {
       .setSmallIcon(R.drawable.saturn_notify)
       .setContentTitle(title)
       .setContentText(body)
-      .setSubText(if (show) instance else null)
+      .setSubText(if (show && kind != "test") instance else null)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setCategory(if (kind == "approval") NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_STATUS)
       .setPriority(if (kind == "approval") NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
@@ -103,6 +104,20 @@ object Notes {
       intent,
       PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+  }
+
+  fun blocked(c: Context): List<String> {
+    val nm = NotificationManagerCompat.from(c)
+    if (!nm.areNotificationsEnabled()) return listOf("Saturn")
+    if (Build.VERSION.SDK_INT < 26) return emptyList()
+    return listOf(WAITING, DONE).filter {
+      nm.getNotificationChannel(it)?.importance == NotificationManager.IMPORTANCE_NONE
+    }
+  }
+
+  fun localTest(c: Context) {
+    show(c, "This phone", JSONObject().put("kind", "test").put("title", "Saturn")
+      .put("body", "Local notifications work on this phone."))
   }
 
   private fun channels(c: Context) {

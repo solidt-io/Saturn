@@ -1,6 +1,6 @@
 import { Alert, FlatList, Pressable, StyleSheet, Text, View } from "react-native";
 import { Stack, router } from "expo-router";
-import { forget, pushSupported, usePush } from "../src/push.ts";
+import { forget, pushSummary, pushSupported, usePush } from "../src/push.ts";
 import { canAutomate, setAutomatic, installedBuild, useUpdates, chooseUpdates, checkUpdates, installUpdate } from "../src/updates.ts";
 import { useStore } from "../src/store.ts";
 import { useColors, usePreference, chooseTheme, type ThemePreference } from "../src/theme.ts";
@@ -12,7 +12,7 @@ export default function Machines() {
   const machines = useStore((s) => s.machines);
   const updates = useUpdates();
   const list = Object.values(machines);
-  const on = usePush().settings.on;
+  const notificationStatus = pushSummary(usePush());
   return (
     <View style={{ flex: 1, backgroundColor: c.bg }}>
       <Stack.Screen options={{ headerRight: () => <HeaderButton label="Pair" onPress={() => router.push("/pair")} /> }} />
@@ -78,7 +78,7 @@ export default function Machines() {
                 style={({ pressed }) => [s.card, s.link, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}
               >
                 <Text style={{ color: c.text, fontSize: 17, flex: 1 }}>Notifications</Text>
-                <Text style={{ color: c.sec, fontSize: 15 }}>{on ? "On" : "Off"} ›</Text>
+                <Text style={{ color: c.sec, fontSize: 15 }}>{notificationStatus} ›</Text>
               </Pressable>
             ) : undefined}
           </View>
