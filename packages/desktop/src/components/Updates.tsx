@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createResource, createSignal } from "solid-js";
 import type { AgentUpdate, Build, UpdateStatus } from "@saturn/protocol";
 import { attempt, loadUpdate, setSt, st, startUpdate, updateAgent } from "../state.ts";
 import { machineIcon } from "../machines.ts";
@@ -243,6 +243,37 @@ function MachineUpdates(p: { key: string; name: string }) {
   );
 }
 
+function DesktopUpdates(){
+  const updater = window.saturnHost!.desktopUpdates!;
+  const [state,{refetch}] = createResource(()=>updater.info());
+  const [message,setMessage] = createSignal("");
+  const [busy,setBusy] = createSignal(false);
+  async function check(channel:"stable"|"nightly"){
+    if (channel==="nightly" && state()?.channel!=="nightly" && !(await confirmSheet({
+      title:"Switch to Nightly?",body:"Nightly builds may break. Switching back waits for a newer stable build.",ok:"Switch"
+    }))) return;
+    setBusy(true);
+    setMessage("Checking GitHub Releases…");
+    try { setMessage(await updater.check(channel)); }
+    catch (e) {setMessage(String(e))}
+    finally {setBusy(false);void refetch()}
+  }
+  return <section class="update-machine">
+    <strong>Desktop app · {state()?.version}</strong>
+    <div class="update-actions">
+      <select aria-label="Desktop release channel" disabled={busy()} value={state()?.channel??"stable"} onChange={e=>{
+        const choice=e.currentTarget.value;
+        e.currentTarget.value=state()?.channel??"stable";
+        void check(choice==="nightly"?"nightly":"stable");
+      }}>
+        <option value="stable">Stable</option><option value="nightly">Nightly</option>
+      </select>
+      <button class="btn small" disabled={busy()||!state()} onClick={()=>void check(state()!.channel)}>Check desktop</button>
+    </div>
+    <p class="update-muted">{message()}</p>
+  </section>;
+}
+
 export function UpdatesSheet() {
   const close = () => setSt("updatesOpen", false);
   const machines = () => [
@@ -260,6 +291,7 @@ export function UpdatesSheet() {
       <div class="modal updates-sheet" role="dialog" aria-modal="true" aria-labelledby="updates-h">
         <h2 id="updates-h">Updates</h2>
         <p class="modal-sub">Nothing updates by itself. Saturn checks each machine's channel once an hour.</p>
+        <Show when={window.saturnHost?.desktopUpdates}><DesktopUpdates /></Show>
         <Show when={st.uiStale}>
           <p class="update-status">
             saturnd here runs a newer build than this window.{" "}

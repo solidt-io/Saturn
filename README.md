@@ -42,7 +42,19 @@ The host serves the UI from `SATURN_UI`, from `share/saturn/ui` next to its bina
 
 To install it for yourself on Linux, run `scripts/install.sh` from the checkout, and again after pulling. It builds the binaries into `~/.local/share/saturn/app` and the UI into `~/.local/share/saturn/ui`, puts `saturn` and `saturn-desktop` in `~/.local/bin`, adds Saturn to the app menu and enables `saturnd.service` as a systemd user unit. Running it again leaves a running saturnd alone; `systemctl --user restart saturnd` switches when you are ready, and brings the running terminals back. On NixOS the script runs itself inside `nix develop` and links the flake's `saturn` package, so the binaries and the WebKitGTK they load survive a garbage collection.
 
-### Updating
+### Desktop packages and release channels
+
+[Desktop release](https://github.com/solidt-io/Saturn/actions/workflows/desktop-release.yml) packages the shared desktop UI and a private copy of saturnd. Linux gets an x86-64 AppImage, macOS an Apple Silicon DMG and Windows an x64 installer. Windows runs local projects in the default WSL 2 distribution (use Ubuntu 24.04). Alternatively set `SATURN_URL` to a trusted WebSocket endpoint and `SATURN_TOKEN` to its token to use an existing daemon. Use wss outside loopback. The packaged app has its own data directory and stops its local service when the window closes. Linux users who want the persistent systemd service and native WebKit features can continue using the installation above.
+
+On main, select **Run workflow** and choose a channel.
+
+- **preview** builds the current commit and keeps the installers as Actions artifacts for 14 days.
+- **nightly** publishes a prerelease for the newest CI-approved `nightly` commit. This runs automatically after the Nightly workflow succeeds. Unchanged commits are skipped. These builds may break.
+- **stable** rebuilds the last published desktop nightly commit as `vMAJOR.MINOR.PATCH`. The first version is 0.1.0. Subsequent releases increment the patch number. Promote only after testing the nightly on all three platforms.
+
+In the packaged app, open **Updates → Desktop app** to choose Stable or Nightly. Saturn checks GitHub Releases at startup and once per hour. Downloads and restarts require confirmation. Switching back to Stable waits for a newer version. AppImage and Windows use the release update manifests. macOS opens the release for manual installation. macOS packages are ad-hoc signed without notarization and Windows packages are unsigned, so operating systems may block them.
+
+### Updating the Linux service installation
 
 Once installed, Saturn updates itself from GitHub, but only when you ask. The **Updates** button next to Settings in the sidebar shows, for this machine and every machine under Settings › Environments, which build runs, what is new on its channel, and the agent CLIs with a newer version. A dot on the button means something can be updated. saturnd looks once an hour.
 
@@ -57,7 +69,7 @@ An update keeps a checkout in `~/.local/share/saturn/src`, checks out the channe
 
 ```toml
 [update]
-channel = "nightly"   # stable (newest v* tag), nightly (main once CI has built it), main, "pr:12" or "branch:name"
+channel = "nightly"   # stable (newest vMAJOR.MINOR.PATCH tag), nightly (main once CI has built it), main, "pr:12" or "branch:name"
 repo = "https://github.com/solidt-io/Saturn.git"
 agents = true         # also look for newer agent CLIs
 ```

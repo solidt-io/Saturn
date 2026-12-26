@@ -66,7 +66,18 @@ async fn run(p: Paths, cfg: Config) {
     }
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .expect("signal handler");
+    // Packaged desktop clients own their private daemon. Closing the pipe
+    // also works when the launcher exits unexpectedly or runs through WSL.
+    let (parent, closed) = tokio::sync::oneshot::channel::<()>();
+    let attached = std::env::args().any(|arg| arg == "--desktop-child");
+    if attached {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = parent.send(());
+        });
+    }
     tokio::select! {
+        _ = closed, if attached => {}
         _ = tokio::signal::ctrl_c() => {}
         _ = term.recv() => {}
     }

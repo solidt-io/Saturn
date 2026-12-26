@@ -138,6 +138,10 @@ export interface BrowserHost {
 }
 
 export interface Host {
+  desktopUpdates?: {
+    info(): Promise<{version:string; channel:"stable"|"nightly"; busy:boolean}>;
+    check(channel:"stable"|"nightly"): Promise<string>;
+  };
   voice?: { start(): Promise<number>; stop(id: number, discard: boolean): Promise<string> };
   browser?: BrowserHost;
   capture?: CaptureHost;
