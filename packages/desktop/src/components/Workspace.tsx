@@ -21,7 +21,7 @@ import {
   zoom,
   resizePane,
 } from "../editors.ts";
-import { columns, modes, type Mode } from "../paneLayout.ts";
+import { windowLayout, windows, columns, modes, type Mode } from "../paneLayout.ts";
 import { Terminal } from "./Terminal.tsx";
 import { Chat } from "./Chat.tsx";
 import { WindowBar } from "./WindowBar.tsx";
@@ -30,16 +30,18 @@ import { Welcome } from "./Welcome.tsx";
 import { title } from "../keys.ts";
 const Editor = lazy(() => import("./Editor.tsx"));
 export function Workspace() {
-  const current = createMemo(visibleLayout);
+  const all = createMemo(visibleLayout);
+  const current = createMemo(() => windowLayout(all()));
   // Mount on first use and keep unsaved buffers through temporary disconnects.
   const [opened, setOpened] = createSignal<string[]>([]);
   createEffect(() => {
     const id = st.active;
     if (id && st.sessions[id] && current().panes.includes("editor")) setOpened((ids) => (ids.includes(id) ? ids : [...ids, id]));
   });
-  const keys = () => current().panes;
+  const keys = () => all().panes;
+  const visibleKeys = () => current().panes;
   const single = () => current().zoom || current().mode === "tabs";
-  const two = () => !single() && keys().length === 2;
+  const two = () => !single() && visibleKeys().length === 2;
   const vertical = () => current().mode === "rows";
   const list = createMemo(() =>
     Array.from(
@@ -47,21 +49,22 @@ export function Workspace() {
     ),
   );
   const key = (id: string) => (id === st.active ? "main" : id);
-  const shown = (k: string) => st.view === "terminal" && !!st.active && keys().includes(k) && (!single() || current().active === k);
+  const shown = (k: string) => st.view === "terminal" && !!st.active && visibleKeys().includes(k) && (!single() || current().active === k);
   const template = (n: number, axis: boolean) => (two() && axis ? current().ratio + "% 1fr" : "repeat(" + n + ",minmax(0,1fr))");
   const pos = (k: string) => {
-    const i = keys().indexOf(k),
+    const i = visibleKeys().indexOf(k),
       n = columns(current());
     if (single()) return "1 / 1 / -1 / -1";
     if (i < 0) return "auto";
     const cell = Math.floor(i / n) + 1 + " / " + ((i % n) + 1);
-    return i === keys().length - 1 ? cell + " / auto / -1" : cell;
+    return i === visibleKeys().length - 1 ? cell + " / auto / -1" : cell;
   };
   const label = (k: string) => {
     if (k === "main") return st.sessions[st.active ?? ""]?.view === "chat" ? "Main chat" : "Terminal";
     if (k === "editor") return "Editor";
     if (k.startsWith("plugin:")) return pluginPanes().find((p) => p.key === k)?.title ?? "Plugin";
     if (st.sessions[k]?.kind !== "shell") return st.sessions[k]?.title ?? "Chat";
+    if (st.sessions[k].title && !/^shell$|^terminal$/i.test(st.sessions[k].title)) return st.sessions[k].title;
     return (
       "Terminal " +
       (keys()
@@ -113,6 +116,7 @@ export function Workspace() {
             {(k) => (
               <div
                 class="pane-chip"
+                data-pane-id={k}
                 classList={{ selected: k === current().active }}
                 draggable
                 onDragStart={(e) => e.dataTransfer?.setData("application/x-saturn-pane", k)}
@@ -130,6 +134,7 @@ export function Workspace() {
                   onClick={() => focusPane(k)}
                 >
                   <Icon name={paneIcon(k)} size={14} />
+                  <Show when={all().mode === "tabs"}><small>{windows(all()).findIndex(g=>g.panes.includes(k))+1}</small></Show>
                   <span>{label(k)}</span>
                 </button>
                 <Show when={k !== "main"}>
@@ -157,7 +162,7 @@ export function Workspace() {
             <button class="side-chat-new" onClick={() => newChatTab(st.active!)}>Side chat</button>
           </Show>
           <span class="grow" />
-          <select aria-label="Pane layout" value={current().mode} onChange={(e) => arrange(e.currentTarget.value as Mode)}>
+          <select aria-label="Pane layout" value={all().mode} onChange={(e) => arrange(e.currentTarget.value as Mode)}>
             <For each={modes}>{(m) => <option value={m}>{m[0].toUpperCase() + m.slice(1)}</option>}</For>
           </select>
           <Show when={keys().length > 1 && current().mode !== "tabs"}>
@@ -173,7 +178,7 @@ export function Workspace() {
         classList={{ split: !single() && keys().length > 1 }}
         style={{
           "grid-template-columns": template(columns(current()), !vertical()),
-          "grid-template-rows": template(Math.ceil(keys().length / columns(current())), vertical()),
+          "grid-template-rows": template(Math.ceil(visibleKeys().length / columns(current())), vertical()),
         }}
       >
         <For each={list()}>

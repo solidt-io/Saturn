@@ -2,7 +2,7 @@ import { For, Show, createMemo, createSignal, onMount } from "solid-js";
 import type { ForgeItem, ForgeRepo } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { ago, slugify } from "../format.ts";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { openLink } from "../browser.ts";
@@ -263,7 +263,7 @@ export function ForgeView() {
   return (
     <div class="page forge">
       <div class="page-head">
-        <h1>Code review</h1>
+        <PageTitle icon="forge">Code review</PageTitle>
         <div class="accounts">
           <For each={st.forge?.accounts ?? []}>
             {(a) => (

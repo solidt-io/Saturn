@@ -6,7 +6,7 @@ import { activeSession, attempt, call, homeOf, loadServices, machineName, machin
 import { machineIcon } from "../machines.ts";
 import { gb, shortPath } from "../format.ts";
 import { Segmented } from "../ui/Segmented.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 
 const MAX_LINES = 5000;
 const LEVELS: ("all" | Level)[] = ["all", "error", "warn", "info"];
@@ -297,7 +297,7 @@ export function ServicesView() {
     <div class="page services">
       <div class="page-head">
         <div>
-          <h1>Docker Compose</h1>
+          <PageTitle icon="services">Docker Compose</PageTitle>
           <Show when={session()}>
             <p class="page-sub">
               {projectName(session()!)} · {session()!.branch ?? "no branch"}

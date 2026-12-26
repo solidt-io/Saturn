@@ -6,7 +6,7 @@ export type SendKey = "enter" | "mod-enter";
 export type WhileBusy = "queue" | "steer";
 export type Fold = "collapsed" | "expanded" | "hidden";
 export type Cards = "shown" | "hidden";
-export type ChatWidth = "narrow" | "comfortable" | "wide";
+export type ChatWidth = "narrow" | "comfortable" | "wide" | "full";
 export type NewSession = "last" | "fixed";
 export type SnapAfter = "attach" | "keep";
 export type PenWidth = "thin" | "medium" | "thick";
@@ -59,7 +59,7 @@ const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   tool_calls: ["collapsed", "expanded", "hidden"],
   reasoning: ["collapsed", "expanded", "hidden"],
   agent_cards: ["shown", "hidden"],
-  chat_width: ["narrow", "comfortable", "wide"],
+  chat_width: ["narrow", "comfortable", "wide", "full"],
   new_session: ["last", "fixed"],
   default_view: ["chat", "terminal"],
   sidebar_order: ["project", "status"],

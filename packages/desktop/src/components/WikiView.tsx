@@ -1,8 +1,8 @@
-import { For, Show, createEffect, createMemo, createResource, createSignal } from "solid-js";
+import { For, Show, on, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import type { WikiFile } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { shortPath } from "../format.ts";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -15,8 +15,11 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
   const [path, setPath] = createSignal(w()?.path ? shortPath(w()!.path!, st.hello?.home) : "~/wiki");
   const [remote, setRemote] = createSignal(w()?.remote ?? "");
   const [syncAt, setSyncAt] = createSignal(w()?.sync.at ?? "");
-  const [run, setRun] = createSignal(w()?.maintainer.run ?? "");
-  const [at, setAt] = createSignal(w()?.maintainer.at ?? "");
+  const defaultRun = () => st.agents.some(a => a.chat === "codex" && a.installed !== false)
+    ? "codex exec --sandbox workspace-write {prompt}"
+    : st.agents.some(a => a.chat === "claude" && a.installed !== false) ? "claude -p --permission-mode acceptEdits {prompt}" : "";
+  const [run, setRun] = createSignal(w()?.maintainer.run ?? (w()?.path ? "" : defaultRun()));
+  const [at, setAt] = createSignal(w()?.maintainer.at ?? (run() && !w()?.path ? "03:00" : ""));
   const [busy, setBusy] = createSignal(false);
 
   const valid = () => (!syncAt() || TIME.test(syncAt())) && (!at() || TIME.test(at())) && (!run() || run().includes("{prompt}"));
@@ -58,14 +61,14 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           <input value={remote()} onInput={(e) => setRemote(e.currentTarget.value)} placeholder="git@github.com:you/wiki.git" spellcheck={false} />
         </label>
         <label class="form-row">
-          <span class="form-label">Sync daily at</span>
+          <span class="form-label">Git sync daily at</span>
           <input value={syncAt()} onInput={(e) => setSyncAt(e.currentTarget.value)} placeholder="03:30" class="short" />
         </label>
       </div>
       <div class="group">
         <label class="form-row">
           <span class="form-label">
-            Maintainer command
+            Wiki bot command
             <small>
               Optional. Any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, and Saturn commits and syncs afterwards.
             </small>
@@ -82,6 +85,12 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           <input value={at()} onInput={(e) => setAt(e.currentTarget.value)} placeholder="03:00" class="short" />
         </label>
       </div>
+      <Show when={!run() && defaultRun()}>
+        <button type="button" class="btn" onClick={() => {
+          setRun(defaultRun());
+          if (!at()) setAt("03:00");
+        }}>Use {defaultRun().split(" ")[0]} daily at {at() || "03:00"}</button>
+      </Show>
       <Show when={!valid()}>
         <div class="error-text">Times are HH:MM, and the command needs {"{prompt}"}.</div>
       </Show>
@@ -413,7 +422,26 @@ function Toolbar() {
   );
 }
 
+function nextRun(at: string, last: number | null) {
+  const now = new Date();
+  const [hour,minute] = at.split(":").map(Number);
+  const slot = new Date(now);
+  slot.setHours(hour,minute,0,0);
+  if (+slot > +now) slot.setDate(slot.getDate()-1);
+  if ((last ?? 0) < +slot && +now - +slot < 12*3600000) return "Due now";
+  slot.setDate(slot.getDate()+1);
+  return slot.toLocaleString([], {weekday:"short",hour:"2-digit",minute:"2-digit"});
+}
+
 export function WikiView() {
+  // Only navigation starts a switch. Tracking confirmSheet's own signal here
+  // would reopen the discard dialog as soon as it was displayed.
+  createEffect(on(() => st.view, async view => {
+    if (view !== "skills" && view !== "wiki") return;
+    const target = view === "skills" ? "agents" : "pages";
+    await switchTab(target);
+    if (st.view === view && tab() !== target) setSt("view",tab()==="agents"?"skills":"wiki");
+  }));
   const w = () => st.wiki;
   return (
     <Show
@@ -421,7 +449,7 @@ export function WikiView() {
       fallback={
         <div class="page narrow-page">
           <div class="page-head">
-            <h1>Wiki</h1>
+            <PageTitle icon={st.view==="skills"?"skills":"wiki"}>{st.view === "skills" ? "Skills" : "LLM Wiki"}</PageTitle>
           </div>
           <Show when={w()?.path} fallback={<WikiForm />}>
             <p class="error-text">The wiki folder {shortPath(w()!.path!, st.hello?.home)} is missing.</p>
@@ -438,10 +466,10 @@ export function WikiView() {
           <Segmented<Tab>
             label="Wiki section"
             value={tab()}
-            onChange={(t) => void switchTab(t)}
+            onChange={(t) => setSt("view", t === "agents" ? "skills" : "wiki")}
             options={[
               { id: "pages", label: "Pages" },
-              { id: "agents", label: "Agents" },
+              { id: "agents", label: "Skills" },
             ]}
           />
           <Show when={tab() === "pages"} fallback={<Agents />}>
@@ -450,9 +478,25 @@ export function WikiView() {
         </nav>
         <div class="wiki-main">
           <div class="page-head wiki-head">
-            <h1>Wiki</h1>
+            <PageTitle icon={st.view==="skills"?"skills":"wiki"}>{st.view === "skills" ? "Skills" : "LLM Wiki"}</PageTitle>
             <Toolbar />
           </div>
+          <Show when={tab() === "pages"}>
+            <section class="wiki-status">
+              <strong>Wiki bot · {w()!.maintainer.run ? w()!.maintainer.at ? "Daily at " + w()!.maintainer.at : "Manual" : "Off"}</strong>
+              <Show when={w()!.maintainer.run && w()!.maintainer.at}>{at =>
+                <span>Next run · {nextRun(at(), w()!.maintainer.lastRun)}</span>
+              }</Show>
+              <Show when={w()!.maintainer.run} fallback={
+                <button class="linkish" onClick={() => openSettings("wiki")}>Set up daily maintenance</button>
+              }>{command => <span>{command()}</span>}</Show>
+              <Show when={w()!.maintainer.lastSession}>{id => <button class="linkish" onClick={() => openSession(id())}>
+                Last run · {new Date(w()!.maintainer.lastRun!).toLocaleString()} · {st.sessions[id()]?.status ?? "View thread"}
+              </button>}</Show>
+              <span>{w()!.isGit ? "Git · " + (w()!.commits ?? 0) + " commits" : "No Git repository"} · {w()!.path} · {w()!.remote || "Local only"}</span>
+              <span>Sync commits local changes{w()!.remote ? ", then pulls and pushes to origin" : ""}. {w()!.sync.lastResult}</span>
+            </section>
+          </Show>
           <Show
             when={open()}
             keyed

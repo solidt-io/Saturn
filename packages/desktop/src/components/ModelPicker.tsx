@@ -1,7 +1,22 @@
+import { modelPickerModelKey } from "../t3/modelPickerKeys.ts";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { AgentDef, ChatDriver, Effort } from "@saturn/protocol";
 import { Icon } from "../ui/Icon.tsx";
 import { Popover } from "../ui/Popover.tsx";
+import { normalizeSearchText, scoreQueryMatch } from "../t3/searchRanking.ts";
+import { st } from "../state.ts";
+
+const key = "saturn.favoriteModels";
+function readStars():Set<string> {
+  try {return new Set(JSON.parse(localStorage.getItem(key)??"[]"));}catch{return new Set();}
+}
+const [stars, setStars]=createSignal(readStars());
+function star(id:string) {
+  const next=new Set(stars());
+  if(!next.delete(id)) next.add(id);
+  setStars(next);
+  try {localStorage.setItem(key,JSON.stringify([...next]));}catch{}
+}
 
 export const effortLabels: Record<Effort, string> = {
   low: "Low",
@@ -37,7 +52,20 @@ export function listedModel(models: string[], model: string): string {
   return models.find((m) => m.startsWith(`claude-${model}-`)) ?? model;
 }
 
-function modelName(model: string): string {
+/** What each agent's alias last resolved to, e.g. claude "opus" → "Opus 5.5", from the labels sessions report. */
+function reportedNames(): Map<string, string> {
+  const names = new Map<string, { name: string; at: number }>();
+  for (const s of Object.values(st.sessions)) {
+    const name = s.modelLabel?.split(" · ")[0];
+    if (!s.agent || !s.model || !name || name === s.model) continue;
+    const key = `${s.agent}\0${s.model}`;
+    if ((names.get(key)?.at ?? -1) < s.lastActivity) names.set(key, { name, at: s.lastActivity });
+  }
+  return new Map([...names].map(([k, v]) => [k, v.name]));
+}
+
+function modelName(model: string, reported?: string): string {
+  if (reported) return reported;
   const claude = model.match(/^claude-([a-z]+)-([0-9]{1,2}(?:-[0-9]{1,2})*)(?:-[0-9]{8})?(\[1m\])?$/i);
   if (claude) return `${capitalize(claude[1])} ${claude[2].replaceAll("-", ".")}${claude[3] ? " (1M)" : ""}`;
   if (/^(opus|sonnet|fable|haiku)$/.test(model)) return capitalize(model);
@@ -62,7 +90,7 @@ function ReasoningOptions(p: {
       </div>
       <For each={[null, ...p.options]}>
         {(effort) => (
-          <button
+          <button type="button"
             role="menuitemradio"
             aria-checked={p.value === effort}
             classList={{ "ns-item": true, on: p.value === effort }}
@@ -94,11 +122,22 @@ export function ModelPicker(p: {
   const [provider, setProvider] = createSignal(p.agent);
   const [query, setQuery] = createSignal("");
   const shown = createMemo(() => p.agents.find((a) => a.name === provider()) ?? p.agents[0]);
+  const names = createMemo(reportedNames);
+  const nameOf = (agent: string, model: string) => modelName(model, names().get(`${agent}\0${model}`));
   const models = createMemo(() => {
     const list = shown()?.models ?? [];
-    const q = query().trim().toLowerCase();
-    return (list.length ? list : [""]).filter((m) => `${m} ${modelName(m)}`.toLowerCase().includes(q));
+    const q = normalizeSearchText(query());
+    const all = list.length ? list : [""];
+    if (!q) {
+      const favorite=(m:string)=>Number(stars().has(modelPickerModelKey(shown()?.name??"",m)));
+      return [...all].sort((a,b)=>favorite(b)-favorite(a));
+    }
+    const rank = (name: string) => scoreQueryMatch({value:normalizeSearchText(name), query:q, exactBase:0,
+      prefixBase:2, boundaryBase:4, includesBase:6, fuzzyBase:100, boundaryMarkers:["-","/"," "]}) ?? Infinity;
+    return all.map(model => ({model,score:Math.min(rank(model),rank(nameOf(shown()?.name ?? "",model)))}))
+      .filter(x => Number.isFinite(x.score)).sort((a,b) => a.score-b.score).map(x => x.model);
   });
+  const [highlight, setHighlight] = createSignal(0);
   const options = createMemo(() =>
     p.reasoning !== false && p.agent === shown()?.name ? effortOptions(shown()?.chat, p.reportedModel ?? p.model) : none,
   );
@@ -114,12 +153,12 @@ export function ModelPicker(p: {
       panel="ns-model-pop"
       onOpen={() => {
         setProvider(p.agent);
-        setQuery("");
-        search?.focus();
+        setQuery(""); setHighlight(0);
+        queueMicrotask(() => search?.focus());
       }}
       face={
         <span class="ns-model-face">
-          <b>{p.reportedModel || (p.model ? modelName(p.model) : p.agent)}</b>
+          <b>{p.reportedModel || (p.model ? nameOf(p.agent, p.model) : p.agent)}</b>
           <Show when={effort()}>{(label) => <span>{label()}</span>}</Show>
         </span>
       }
@@ -129,14 +168,14 @@ export function ModelPicker(p: {
           <div class="ns-providers" role="group" aria-label="Agents">
             <For each={p.agents}>
               {(a) => (
-                <button
+                <button type="button"
                   classList={{ "ns-item": true, on: a.name === shown()?.name }}
                   role="menuitemradio"
                   aria-checked={a.name === shown()?.name}
                   title={a.installed === false ? `${a.name} was not found on the daemon's PATH` : a.name}
                   onClick={() => {
                     setProvider(a.name);
-                    setQuery("");
+                    setQuery(""); setHighlight(0);
                   }}
                 >
                   <span>{a.name}</span>
@@ -153,10 +192,17 @@ export function ModelPicker(p: {
                   <input
                     ref={search}
                     value={query()}
-                    onInput={(e) => setQuery(e.currentTarget.value)}
+                    onInput={(e) => { setQuery(e.currentTarget.value); setHighlight(0); }}
                     onKeyDown={(e) => {
-                      if (e.key !== "Enter" || !models().length) return;
-                      p.pickModel(a.name, models()[0]);
+                      if (e.isComposing || !models().length) return;
+                      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        setHighlight(i => (i + (e.key === "ArrowDown" ? 1 : -1) + models().length) % models().length);
+                        e.currentTarget.closest(".ns-models")?.querySelector(".model-cursor")?.scrollIntoView({block:"nearest"});
+                      } else if (e.key === "Enter") {
+                        e.preventDefault();
+                        p.pickModel(a.name, models()[highlight()] ?? models()[0]);
+                      }
                     }}
                     aria-label="Search models"
                     placeholder="Search models"
@@ -165,20 +211,23 @@ export function ModelPicker(p: {
                 </label>
                 <div class="ns-model-list">
                   <For each={models()} fallback={<p class="muted small ns-no-models">No matching models</p>}>
-                    {(model) => {
+                    {(model, i) => {
+                      const id=modelPickerModelKey(a.name,model);
                       const selected = () => p.agent === a.name && p.model === model;
                       return (
-                        <button
+                        <div class="model-choice"><button type="button"
                           role="menuitemradio"
                           aria-checked={selected()}
                           aria-label={`${a.name} ${model || "default"}`}
-                          classList={{ "ns-item": true, on: selected() }}
+                          classList={{ "ns-item": true, on: selected(), "model-cursor":highlight() === i() }}
                           title={model}
                           onClick={() => p.pickModel(a.name, model)}
                         >
-                          <span>{modelName(model)}</span>
+                          <span>{nameOf(a.name, model)}</span>
                           <Show when={selected()}><Icon name="check" size={14} /></Show>
                         </button>
+                        <button type="button" class="icon-btn model-star" aria-label={"Favorite "+(model||a.name+" default")} aria-pressed={stars().has(id)}
+                          onClick={()=>star(id)}>{stars().has(id)?"★":"☆"}</button></div>
                       );
                     }}
                   </For>
@@ -190,6 +239,7 @@ export function ModelPicker(p: {
                     onChange={(e) => p.pickModel(a.name, e.currentTarget.value.trim())}
                     onKeyDown={(e) => {
                       if (e.key !== "Enter") return;
+                      e.preventDefault();
                       p.pickModel(a.name, e.currentTarget.value.trim());
                       close();
                     }}
@@ -202,7 +252,7 @@ export function ModelPicker(p: {
             )}
           </Show>
           <Show when={options().length}>
-            <ReasoningOptions model={p.reportedModel ?? modelName(p.model)} options={options()} value={p.effort} choose={p.pickEffort} />
+            <ReasoningOptions model={p.reportedModel ?? nameOf(p.agent, p.model)} options={options()} value={p.effort} choose={p.pickEffort} />
           </Show>
         </div>
       )}

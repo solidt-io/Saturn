@@ -1,3 +1,4 @@
+import { PageTitle } from "../ui/Icon.tsx";
 import { sendSaved } from "./SendToMachine.tsx";
 import { For, Show, createEffect, createResource, createSignal, on, onCleanup, onMount } from "solid-js";
 import { orchestratorProject, type Session, type SessionHit } from "@saturn/protocol";
@@ -280,7 +281,7 @@ export function SessionsView() {
     <div class="page" onKeyDown={navigate}>
       <div class="page-head">
         <div>
-          <h1>Thread history</h1>
+          <PageTitle icon="history">Thread history</PageTitle>
           <p class="page-sub">
             {source()
               ? "Read-only Hub copies. Search the first message of each conversation."

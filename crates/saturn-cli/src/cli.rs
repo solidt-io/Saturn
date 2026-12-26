@@ -1262,6 +1262,7 @@ mod tests {
             ]
         );
         let w = WikiStatus {
+            commits: None,
             exists: false,
             is_git: false,
             sync: saturn_base::protocol::WikiSync {

@@ -67,3 +67,103 @@ pub fn access(cwd: &str, request: FileRequest, save: bool) -> Result<Value> {
     tmp.persist(&path)?;
     Ok(json!({"revision":revision(&text)}))
 }
+
+pub fn list(cwd: &str, relative: &str) -> Result<Value> {
+    let root = Path::new(cwd).canonicalize()?;
+    let dir = root.join(relative).canonicalize()?;
+    ensure!(
+        dir.starts_with(&root),
+        "Choose a directory inside the session"
+    );
+    let mut entries = Vec::new();
+    for entry in dir.read_dir()? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if !kind.is_dir() && !kind.is_file() {
+            continue;
+        }
+        if let Ok(name) = entry.file_name().into_string() {
+            if name != ".git" {
+                entries.push((!kind.is_dir(), name));
+            }
+        }
+    }
+    entries.sort();
+    Ok(Value::Array(
+        entries
+            .into_iter()
+            .map(|(file, name)| json!({"name":name, "directory":!file}))
+            .collect(),
+    ))
+}
+
+/// Offer the immediate directory even outside Git. For basename searches,
+/// include tracked and non-ignored nested files without reading their content.
+pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {
+    use std::process::{Command, Stdio};
+    let mut result = list(cwd, relative)?;
+    if !relative.is_empty() {
+        return Ok(result);
+    }
+    let Ok(mut child) = Command::new("git")
+        .current_dir(cwd)
+        .args([
+            "--no-lazy-fetch",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Ok(result);
+    };
+    let mut bytes = Vec::new();
+    let limit = 2 * 1024 * 1024;
+    let read = child
+        .stdout
+        .take()
+        .unwrap()
+        .take(limit)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() as u64 == limit {
+        let _ = child.kill();
+    }
+    let _ = child.wait();
+    let Some(end) = bytes.iter().rposition(|b| *b == 0) else {
+        return Ok(result);
+    };
+    let entries = result.as_array_mut().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for path in bytes[..end].split(|b| *b == 0) {
+        let Ok(name) = std::str::from_utf8(path) else {
+            continue;
+        };
+        if !name.contains('/') || name.contains(['\n', '\r']) || !seen.insert(name) {
+            continue;
+        }
+        entries.push(json!({"name":name,"directory":false}));
+        if seen.len() == 25000 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn listing_stays_in_session() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().to_str().unwrap();
+        std::fs::write(root.path().join("notes"), "ok").unwrap();
+        assert_eq!(super::list(cwd, "").unwrap()[0]["name"], "notes");
+        assert!(super::list(cwd, "..").is_err());
+    }
+}

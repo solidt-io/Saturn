@@ -1,4 +1,7 @@
+import { observePrompt, finishTurn } from "./turnClock.ts";
+import { offerUndo } from "./threadUndo.ts";
 import { createEffect, createRoot } from "solid-js";
+import { windowLayout } from "./paneLayout.ts";
 import { layout, compatible, ownerOf, reveal } from "./workspaceStore.ts";
 import { createStore, produce, reconcile } from "solid-js/store";
 import { SaturnClient } from "@saturn/protocol/client";
@@ -46,6 +49,7 @@ export interface CaptureWindow {
 }
 
 export interface CaptureCheck {
+  region?: boolean;
   screenshot: boolean;
   record: boolean;
   missing: string[];
@@ -151,11 +155,12 @@ declare global {
   }
 }
 
-export type View = "terminal" | "project" | "bots" | "board" | "usage" | "wiki" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
+export type View = "terminal" | "project" | "bots" | "board" | "design" | "usage" | "wiki" | "skills" | "sessions" | "forge" | "services" | "settings" | `plugin:${string}`;
 
 export interface ComposerSeed {
   useProjectPlacement?: boolean;
   workspaceId?: string;
+  split?: "columns" | "rows";
   projectId: string;
   branch: string | null;
   agent: string | null;
@@ -185,6 +190,7 @@ export interface State {
   sessions: Record<string, Session>;
   chats: Record<string, ChatState>;
   /** Every chat's busy flag and approvals, also for chats that are not loaded. */
+  limited: Record<string, boolean>;
   live: Record<string, Live>;
   /** The lastActivity each session had when it was last shown, so one that finished since is marked done. */
   seen: Record<string, number>;
@@ -259,14 +265,28 @@ function saveSeen(): void {
   } catch {}
 }
 
+export function markThreads(ids: string[], read: boolean) {
+  const values: Record<string,number> = {};
+  const visible = onScreen();
+  for (const id of ids) {
+    const s = st.sessions[id];
+    if (!s || s.kind !== "agent" || (!read && visible.has(id))) continue;
+    values[id] = s.lastActivity - (read ? 0 : 1);
+  }
+  setSt("seen", values);
+  saveSeen();
+}
+
 export function phase(s: Session): Phase {
-  return phaseOf(s, st.live[s.id], st.seen[s.id]);
+  const phase = phaseOf(s, st.live[s.id], st.seen[s.id]);
+  return st.limited[s.id] && ["done","idle","background"].includes(phase) ? "limited" : phase;
 }
 
 /** The active thread and the tabs open in a pane beside it. */
 export function onScreen(): Set<string> {
   if (st.view !== "terminal" || !st.active) return new Set();
-  return new Set([st.active, ...layout().panes]);
+  const l = windowLayout(layout());
+  return new Set((l.zoom ? [l.active] : l.panes).map(k => compatible(st.active!, k) ? k : st.active!));
 }
 
 /** A session seen for the first time counts as looked at, so only what finishes after that is marked done. */
@@ -288,6 +308,11 @@ function trackSeen(): void {
 
 /** Replaces what one machine's chats reported, as chat.statuses lists them; an older saturnd has no chat.statuses. */
 async function loadLive(machine: string | null): Promise<void> {
+  const limited = await callOn(machine, "chat.limited", {}).catch(() => []);
+  setSt("limited", produce(flags => {
+    for (const id of Object.keys(flags)) if (machineOf(id) === machine) delete flags[id];
+    for (const id of limited) flags[id] = true;
+  }));
   const list = await callOn(machine, "chat.statuses", {}).catch(() => []);
   setSt(
     produce((d) => {
@@ -304,6 +329,7 @@ export const [st, setSt] = createStore<State>({
   projects: [],
   sessions: {},
   chats: {},
+  limited: {},
   live: {},
   seen: storedSeen(),
   tabs: [],
@@ -588,11 +614,13 @@ function wire(c: SaturnClient, machine: string | null): void {
     if (machine) setSt("owner", s.id, machine);
     setSt("sessions", s.id, reconcile(s));
   });
+  c.on("chat.limited", x => setSt("limited", x.sessionId, x.limited));
   c.on("chat.reset", (x) => {
     setSt("chats", x.sessionId, reconcile(x));
     setSt("live", x.sessionId, { busy: x.busy, background: x.background, approvals: x.approvals });
   });
   c.on("chat.item", ({ sessionId, item }) => {
+    observePrompt(sessionId,item);
     if (!st.chats[sessionId]) return;
     setSt(
       "chats",
@@ -624,6 +652,7 @@ function wire(c: SaturnClient, machine: string | null): void {
     if (st.chats[sessionId]) setSt("chats", sessionId, { suggestions: enabled, suggestion: text });
   });
   c.on("chat.status", ({ sessionId, busy, background, approvals }) => {
+    if(!busy)finishTurn(sessionId);
     if (st.chats[sessionId]) setSt("chats", sessionId, { busy, background, approvals, ...(busy ? { suggestion: null } : {}) });
     setSt("live", sessionId, { busy, background, approvals });
   });
@@ -770,6 +799,11 @@ async function loadRemote(name: string): Promise<void> {
     }),
   );
   for (const s of sessions) setSt("sessions", s.id, reconcile(s));
+  // Keep the last transcript available offline. Reconcile cached remote chats
+  // with the daemon once its session ownership is known again.
+  for (const id of Object.keys(st.chats)) {
+    if (keep.has(id) && st.sessions[id]?.view === "chat") void loadChat(id);
+  }
   void loadLive(name);
   void remoteUsage(name);
   void loadUpdate(name);
@@ -941,9 +975,10 @@ export async function archiveSession(id: string): Promise<void> {
     });
     if (!yes) return;
   }
-  if (!(await attempt(call("sessions.archive", { id, archived: true })))) return;
+  const archived = await attempt(call("sessions.archive", { id, archived: true }));
+  if (!archived) return;
   closeTab(id);
-  toast("Archived. Find it in thread history.");
+  offerUndo("Archived", () => reopen(archived));
 }
 
 export function renameSession(id: string): void {

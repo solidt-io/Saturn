@@ -161,6 +161,7 @@ impl Effort {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
+    Readonly,
     Ask,
     #[default]
     Auto,
@@ -172,6 +173,7 @@ pub const DEFAULT_ACCESS: Access = Access::Auto;
 impl Access {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Readonly => "readonly",
             Self::Ask => "ask",
             Self::Auto => "auto",
             Self::Full => "full",
@@ -179,6 +181,7 @@ impl Access {
     }
     pub fn parse(s: &str) -> Self {
         match s {
+            "readonly" => Self::Readonly,
             "full" => Self::Full,
             "auto" => Self::Auto,
             _ => Self::Ask,
@@ -615,6 +618,8 @@ pub struct UsageWindow {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PlanUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
     pub provider: String,
     pub label: String,
     pub source: String,
@@ -623,9 +628,29 @@ pub struct PlanUsage {
     pub fetched_at: i64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostPressure {
+    pub memory: bool,
+    pub cpu: bool,
+    pub io: bool,
+    pub disk: bool,
+    pub threads: Vec<PressureThread>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PressureThread {
+    pub session_id: String,
+    pub rss: u64,
+    pub cpu: f64,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct MachineStats {
+    #[serde(default)]
+    pub pressure: HostPressure,
     pub name: String,
     pub platform: String,
     pub cpu: f64,
@@ -880,6 +905,8 @@ pub struct Worktrees {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiStatus {
+    #[serde(default)]
+    pub commits: Option<u64>,
     pub path: Option<String>,
     pub exists: bool,
     pub is_git: bool,
@@ -1296,6 +1323,12 @@ pub struct Subtask {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardTask {
+    pub module: Option<String>,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    pub priority: Option<String>,
+    pub due: Option<String>,
+    pub work_type: Option<String>,
     /// "<project>/<id>", which blocked_by lines use too.
     #[serde(rename = "ref")]
     pub ref_: String,

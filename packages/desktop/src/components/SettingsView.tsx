@@ -4,7 +4,7 @@ import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, 
 import { activeSession, refreshUsage, setSt, st, toast } from "../state.ts";
 import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
-import { Icon, type IconName } from "../ui/Icon.tsx";
+import { Icon, PageTitle, type IconName } from "../ui/Icon.tsx";
 import { agoText, shortPath } from "../format.ts";
 import { EnvironmentsPane } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
@@ -437,7 +437,7 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "environments", label: "Environments", icon: "laptop" },
   { id: "worktrees", label: "Worktrees", icon: "branch" },
   { id: "phone", label: "Phone", icon: "phone" },
-  { id: "wiki", label: "Wiki", icon: "wiki" },
+  { id: "wiki", label: "LLM Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
 ];
@@ -465,7 +465,7 @@ export function SettingsView() {
       </nav>
       <div class="page settings narrow-page">
         <div class="page-head">
-          <h1>{current().label}</h1>
+          <PageTitle icon={current().icon}>{current().label}</PageTitle>
         </div>
         <Switch>
           <Match when={pane() === "general"}>

@@ -1,19 +1,41 @@
+import {projectColor} from "../projectColors.ts";
+import {pressureWarning,threadPressure} from "../t3/hostPressure.ts";
+import {GroupHost,groupThreads,assignGroup,groupOf,ThreadRows} from "./ThreadGroups.tsx";
+import {placePinnedGroups} from "../t3/threadGroups.ts";
+import {useJumpHints} from "../threadJumps.ts";
+import {SidebarDrafts} from "./SidebarDrafts.tsx";
+import { Portal } from "solid-js/web";
+import { threadHover, enterThread, leaveThread, pressThread, readContext } from "../threadIntent.ts";
+import { indexReferences } from "../threadReferences.ts";
+import { openLink } from "../browser.ts";
+import { openSettings } from "./SettingsView.tsx";
+import { flatThreads, toggleFlat, rowLayout } from "./ThreadRows.tsx";
+import { resolveSidebarRowLines, type SidebarRowToken } from "../t3/threadRowLayout.ts";
 import { RunningTerminals } from "./RunningTerminals.tsx";
+import { offerUndo, threadUndo, undoLatest } from "../threadUndo.ts";
+import { hasDraft } from "../composerRecovery.ts";
+import { setHandoff } from "../snapshots.ts";
+import { snoozes, schedule, requestSnooze, SnoozeHost } from "./Snooze.tsx";
+import { resolveAdjacentThreadId, resolveSidebarSweepKeys } from "../t3/sidebarNavigation.ts";
+
+import { copyThread, copyBranch, threadDrag } from "../threadLinks.ts";
 import { sendToMachine } from "./SendToMachine.tsx";
 import { focusPane, visibleLayout } from "../editors.ts";
 import { pins, pinBot, pinRevision, selectBot, type Pin } from "../botPins.ts";
 import { members, ownerOf } from "../workspaceStore.ts";
-import { For, Show, createMemo, createResource, createSignal, onCleanup } from "solid-js";
+import { createRoot, For, Show, createEffect, on, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import type { Project, Session } from "@saturn/protocol";
 import {
   addProject,
-  callOn,
   archiveSession,
+  callOn,
   connOf,
   homeOf,
   machineName,
   machineOf,
   newShell,
+  markThreads,
+  onScreen,
   openSession,
   phase,
   removeProject,
@@ -27,7 +49,7 @@ import {
 import type { View } from "../state.ts";
 import { ago } from "../format.ts";
 import { forgeBadge } from "./ForgeView.tsx";
-import { boardBadge } from "./BoardView.tsx";
+import { boardBadge, TaskNavigation } from "./BoardView.tsx";
 import { keyOf, pretty, title } from "../keys.ts";
 import { machineIcon } from "../machines.ts";
 import { Icon, type IconName } from "../ui/Icon.tsx";
@@ -35,6 +57,46 @@ import { type MenuItem, showMenu } from "../ui/Menu.tsx";
 import { Slot } from "./PluginHost.tsx";
 import { ProjectSettled, SettledThreads } from "./SettledThreads.tsx";
 import { pluginViews, viewKey } from "../plugins.ts";
+import { planPinnedReorder } from "../t3/threadSort.ts";
+import { nextShownOrder, threadTitleMatchesQuery, type ShownOrder } from "../t3/threadSearch.ts";
+
+const PIN_KEY = "saturn.sidebar.pins";
+function storedRecent() {
+  try { return localStorage.getItem("saturn.sidebar.sort") !== "created"; }
+  catch { return false; }
+}
+function storedPins() {
+  try {
+    const entries = JSON.parse(localStorage.getItem(PIN_KEY) ?? "[]");
+    return new Map<string, string>(entries.filter(([id, key]: [string, string]) =>
+      typeof id === "string" && typeof key === "string" && /^[a-z]+$/.test(key)));
+  } catch { return new Map<string, string>(); }
+}
+const [sessionPins, setPins] = createSignal(storedPins());
+const pinIds = () => [...sessionPins()].sort(([a, x], [b, y]) =>
+  x < y ? -1 : x > y ? 1 : a.localeCompare(b)).map(([id]) => id);
+function placePin(id: string, index: number | null, notify = true) {
+  const old = sessionPins().get(id);
+  if (notify && index === null && old) offerUndo("Unpinned", () => restorePins([[id,old]]));
+  const keys = new Map(sessionPins());
+  if (index === null) keys.delete(id);
+  else {
+    const orderedIds = pinIds().filter(key => key !== id);
+    orderedIds.splice(index, 0, id);
+    for (const change of planPinnedReorder({ orderedIds, keysById: keys, movedId: id }))
+      keys.set(change.id, change.orderKey);
+  }
+  savePins(keys);
+}
+function restorePins(entries: [string,string][]) {
+  const keys = new Map(sessionPins());
+  for (const [id,key] of entries) if (!keys.has(id)) keys.set(id,key);
+  savePins(keys);
+}
+function savePins(keys:Map<string,string>) {
+  setPins(keys);
+  try { localStorage.setItem(PIN_KEY, JSON.stringify([...keys])); } catch {}
+}
 import { groupProjects, type Group } from "../groups.ts";
 import { NEEDS_YOU, type Phase, phaseDot, phaseLabel, urgent } from "../phase.ts";
 import { prefs } from "../prefs.ts";
@@ -62,8 +124,28 @@ export function kindLabel(s: Session): string {
   return s.kind;
 }
 
+const references = createRoot(()=>createMemo(()=>indexReferences(st.board,st.forge)));
+function linkedTo(s:Session) {
+  if(machineOf(s.id))return {issues:[],pr:undefined};
+  return references()(s,(st.projects.find(p=>p.id===s.projectId)?.repos.length??0)>1);
+}
+
 export function sessionMenu(s: Session): MenuItem[] {
+  const {pr,issues}=linkedTo(s);
   return [
+    ...(s.view === "chat" ? [{ label: "Copy thread", run: () => void copyThread(s.id) }] : []),
+    { label: sessionPins().has(s.id) ? "Unpin session" : "Pin session", run: () => placePin(s.id, sessionPins().has(s.id) ? null : 0) },
+    ...(s.kind === "agent" && !onScreen().has(s.id) ? [{
+      label: phase(pressing(s)) === "done" ? "Mark as read" : "Mark as unread",
+      run: () => markThreads(withTabs(s).map(x => x.id), phase(pressing(s)) === "done"),
+    }] : []),
+    ...(pr && /^https?:\/\//i.test(pr.url) ? [{label:"Open pull request #"+pr.number,run:()=>openLink(pr.url)}] : []),
+    ...issues.filter(i=>i.url && /^https?:\/\//i.test(i.url)).map(i=>({label:"Open issue "+i.label,run:()=>openLink(i.url!)})),
+    ...(s.branch ? [{label:"Copy branch name",run:()=>void copyBranch(s.branch!)}] : []),
+    snoozes().has(s.id) ? {label:"Wake now",run:()=>schedule([s.id])} :
+      {label:"Snooze…",disabled:needsResponse(s),run:()=>requestSnooze([s.id])},
+    {label:"Group threads…",run:()=>groupThreads([s.id])},
+    ...(groupOf(s.id)?[{label:"Remove from group",run:()=>assignGroup([s.id])}]:[]),
     { label: "Rename…", run: () => renameSession(s.id) },
     ...(s.view === "chat" ? [{ label: "Send to machine…", run: () => void sendToMachine(s) }] : []),
     s.status === "exited"
@@ -78,6 +160,9 @@ export function sessionMenu(s: Session): MenuItem[] {
 const withTabs = (s: Session): Session[] => [s, ...members(s.id).map((id) => st.sessions[id]).filter((x) => x !== undefined)];
 
 /** The thread, or the tab in it that asks most for you, so a tab that waits shows on the thread's row. */
+function needsResponse(s: Session) {
+  return withTabs(s).some(x => ["approval","question","failed","limited"].includes(phase(x)));
+}
 function pressing(s: Session): Session {
   const all = withTabs(s);
   const top = urgent(all.map(phase));
@@ -85,45 +170,226 @@ function pressing(s: Session): Session {
 }
 
 /** project names the session's project, for lists that are not grouped by project. */
-function SessionRow(p: { s: Session; project?: string }) {
+const [selection, select] = createSignal(new Set<string>());
+let anchor: string | undefined;
+const visibleRows = (list: HTMLElement) =>
+  [...list.querySelectorAll<HTMLButtonElement>("button[data-thread-id]")].filter(b => b.getClientRects().length);
+function extendSelection(list: HTMLElement, id: string, range: boolean, add: boolean) {
+  const ids = visibleRows(list).map(b => b.dataset.threadId!);
+  const next = new Set(add ? selection() : []);
+  if (range) {
+    if (!anchor || !ids.includes(anchor)) anchor = ids.find(key => key === st.active) ?? id;
+    for (const key of resolveSidebarSweepKeys(ids, anchor, id, () => true)) next.add(key);
+  } else {
+    anchor = id;
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+  }
+  select(next);
+}
+function selectionMenu():MenuItem[]{
+  const ids=[...selection()].filter(id=>st.sessions[id]);
+  const all=ids.flatMap(id=>withTabs(st.sessions[id]));
+  const done=(fn:()=>void)=>()=>{fn();select(new Set<string>());};
+  return [
+    {label:"Group threads…",run:done(()=>groupThreads(ids))},
+    ...(ids.some(groupOf)?[{label:"Remove from group",run:done(()=>assignGroup(ids))}]:[]),
+    {label:"Mark as read",run:done(()=>markThreads(all.map(s=>s.id),true))},
+    {label:"Mark as unread",disabled:!all.some(s=>s.kind==="agent" && !onScreen().has(s.id)),run:done(()=>markThreads(all.map(s=>s.id),false))},
+    {label:"Snooze…",disabled:ids.some(id=>needsResponse(st.sessions[id])),run:done(()=>requestSnooze(ids))},
+    ...(ids.some(id=>snoozes().has(id))?[{label:"Wake now",run:done(()=>schedule(ids))}]:[]),
+    {label:"Pin selected",run:()=>bulkPin(true)},
+    {label:"Unpin selected",run:()=>bulkPin(false)}
+  ];
+}
+function bulkPin(pin: boolean) {
+  const ids = [...selection()].filter(id => !!st.sessions[id]);
+  const previous = [...sessionPins()].filter(([id])=>ids.includes(id));
+  if (!pin && previous.length) offerUndo("Unpinned " + previous.length, () => restorePins(previous));
+  for (const id of ids.reverse()) {
+    if (sessionPins().has(id) !== pin) placePin(id, pin ? 0 : null, false);
+  }
+  select(new Set<string>());
+}
+
+const childCounts = createRoot(() => createMemo(() => {
+  const counts = new Map<string, number>();
+  for (const s of Object.values(st.sessions)) {
+    if (s.parentId && s.status !== "exited" && !s.archived)
+      counts.set(s.parentId, (counts.get(s.parentId) ?? 0) + 1);
+  }
+  return counts;
+}));
+
+// A single popup for every row, including pinned and search results.
+function ThreadHoverCard(){
+  createEffect(()=>{
+    if(!threadHover())return;
+    const dismiss=()=>leaveThread();
+    window.addEventListener("scroll",dismiss,true);
+    window.addEventListener("keydown",dismiss);
+    window.addEventListener("blur",dismiss);
+    onCleanup(()=>{
+      window.removeEventListener("scroll",dismiss,true);
+      window.removeEventListener("keydown",dismiss);
+      window.removeEventListener("blur",dismiss);
+    });
+  });
+  return <Show when={threadHover()} keyed>{intent=>{
+    const row=intent.target.getBoundingClientRect();
+    const session=()=>st.sessions[intent.id];
+    const [context]=createResource(()=>session()?.view==="chat" && connOf(intent.id)==="open" && !st.live[intent.id]?.busy?intent.id:false,readContext);
+    const width=Math.min(320,window.innerWidth-16);
+    const x=row.right+width+8<window.innerWidth?row.right+6:Math.max(8,row.left-width-6);
+    return <Portal><Show when={session()}>{s=>
+      <div id="thread-preview" role="tooltip" class="thread-preview" style={{left:x+"px",width:width+"px",top:row.top+"px"}}
+        ref={el=>{
+          const fit=()=>el.style.top=Math.max(8,Math.min(row.top,window.innerHeight-el.offsetHeight-8))+"px";
+          const resize=new ResizeObserver(fit);
+          resize.observe(el);
+          onCleanup(()=>resize.disconnect());
+        }}>
+        <strong dir="auto">{s().title}</strong>
+        <span>{s().repo} · {machineName(s().id)}</span>
+        <Show when={s().branch}><span><Icon name="branch" size={13}/> {s().branch}</span></Show>
+        <span>{kindLabel(s())} · {statusLabel(pressing(s()))}</span>
+        <Show when={s().view==="chat"}>
+          <span>{s().access} · {ago(s().lastActivity)}</span>
+          <Show when={context()?.used!=null}>
+            <span>{context()?.used?.toLocaleString()}{context()?.limit?" / "+context()?.limit?.toLocaleString():""} tokens</span>
+          </Show>
+        </Show>
+        <Show when={linkedTo(s()).pr}>{pr=><span>PR #{pr().number} · {pr().title}</span>}</Show>
+        <For each={linkedTo(s()).issues}>{i=><span>{i.label} · {i.title}</span>}</For>
+      </div>}
+    </Show></Portal>;
+  }}</Show>;
+}
+
+function PressureIcon(p:{note:string}){
+  return <Show when={p.note}><span class="host-warning" role="img" aria-label={p.note} title={p.note}><Icon name="warn" size={14}/></span></Show>;
+}
+function pressureFor(id:string){
+  const host=machineOf(id);
+  const usage=host?st.machines[host]?.usage:st.usage;
+  return connOf(id)==="open"?threadPressure(usage?.machine.pressure,id):"";
+}
+function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
+  const pinned = () => sessionPins().has(p.s.id);
   const on = () => st.active === p.s.id && st.view === "terminal";
   const ph = () => phase(pressing(p.s));
   const label = () => statusLabel(pressing(p.s));
   const loud = () => ph() !== "idle" && ph() !== "ended";
+  const project = () => p.project || st.projects.find(x=>x.id===p.s.projectId)?.name || p.s.repo;
+  const initials = () => {
+    const words=project().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    return (words.length>1 ? words[0][0]+words[1][0] : project().slice(0,2)).toUpperCase();
+  };
+  const color = () => [...project()].reduce((sum,c)=>(sum*31+c.charCodeAt(0))%360,0);
+  const terminals = () => withTabs(p.s).filter(s=>s.view==="terminal" && s.status!=="exited").length;
+  const children = () => childCounts().get(p.s.id) ?? 0;
+  const linked=createMemo(()=>linkedTo(p.s));
+  const lines=["top","middle","bottom"] as const;
+  const content = ({id}:SidebarRowToken) => {
+    switch(id) {
+      case "environment": return !!machineOf(p.s.id);
+      case "agents": return !!p.s.agent;
+      case "branch": return !!p.s.branch;
+      case "terminals": return !!terminals();
+      case "subagents": return !!children();
+      case "pullRequest":return !!linked().pr;
+      case "issues":return !!linked().issues.length;
+      default:return true;
+    }
+  };
+  const visible = createMemo(()=>resolveSidebarRowLines({
+    lines:rowLayout(),keepLines:rowLayout().keepLines,hasContent:content,
+    titleLine:lines.find(line=>rowLayout()[line].some(t=>t.id==="title"))??"middle",
+  }));
+  function render(t:SidebarRowToken) {
+    switch(t.id) {
+      case "title":return <>
+        <PressureIcon note={pressureFor(p.s.id)}/>
+        <Show when={hasDraft(p.s.id)}><span class="draft-marker" title="Unsent draft or queued messages" aria-label="Draft">✎</span></Show>
+        <span class="session-title" classList={{wrap:t.form==="wrap"}}>{p.s.title}</span>
+        <Show when={members(p.s.id).length}><span class="thread-count">{members(p.s.id).length+1} tabs</span></Show></>;
+      case "time":return <Show when={snoozes().get(p.s.id)} fallback={
+        <Show when={loud()} fallback={<span class="session-age">{ago(p.s.lastActivity)}</span>}>
+          <span class="phase" title={label()}><span class={`dot ${phaseDot(ph())}`} />{ph()==="background"?"Background":label()}</span>
+        </Show>}>
+        {at=><span class="session-age" title={new Date(at()).toLocaleString()}><Icon name="clock" size={12}/> {new Date(at()).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</span>}
+      </Show>;
+      case "projectIcon":return <span class="thread-monogram" style={{"--hue":String(color())}}>{initials()}</span>;
+      case "projectName":return <span class="thread-field">{project()}</span>;
+      case "environment":return <Show when={machineOf(p.s.id)}>{m=><span class="thread-field" title={m()}><span class="srow-ic"><MachineIcon name={m()}/></span>{t.form==="wide"?m():""}</span>}</Show>;
+      case "branch":return <Show when={p.s.branch}>{branch=><span class="thread-field" title={branch()}><Icon name="branch" size={13}/>{t.form==="wide"?branch():""}</span>}</Show>;
+      case "agents":return <Show when={p.s.agent}><span class="thread-agent" title={p.s.modelLabel||p.s.model||p.s.agent!}>{p.s.agent}</span></Show>;
+      case "terminals":return <Show when={terminals()}><span title="Active terminal sessions"><Icon name="terminal" size={13}/>{terminals()>1?terminals():""}</span></Show>;
+      case "subagents":return <Show when={children()}><span title="Subagents"><Icon name="sparkle" size={12}/>{children()}</span></Show>;
+      case "pullRequest":return <Show when={linked().pr}>{pr=>
+        <span class="thread-ref" title={[pr().title,pr().review,pr().ci].filter(Boolean).join(" · ")}>
+          <span classList={{dot:true,"dot-ok":pr().ci==="success","dot-bad":pr().ci==="failure","dot-wait":pr().ci==="pending"}}/>PR #{pr().number}
+        </span>}</Show>;
+      case "issues":return <Show when={linked().issues.length}>
+        <span class="thread-ref" title={linked().issues.map(i=>i.title).join("\n")}>{linked().issues.map(i=>i.label).join(", ")}</span></Show>;
+      case "spacer":return <span class="grow"/>;
+    }
+  }
   return (
-    <div
-      classList={{ srow: true, on: on(), offline: connOf(p.s.id) !== "open", [`ph-${ph()}`]: true }}
-      onContextMenu={(e) => showMenu(e, sessionMenu(p.s), p.s.title)}
+    <div draggable={pinned() || p.s.view==="chat"} onDragStart={e => {
+      if(pinned()) e.dataTransfer?.setData("application/x-saturn-pin", p.s.id);
+      if(p.s.view==="chat") e.dataTransfer?.setData(threadDrag,JSON.stringify(selection().has(p.s.id) ? [...selection()] : [p.s.id]));
+    }}
+      onDragOver={e => { if ((pinned() && e.dataTransfer?.types.includes("application/x-saturn-pin")) ||
+          (p.s.view === "chat" && e.dataTransfer?.types.includes("Files"))) e.preventDefault(); }}
+      onDrop={e => {
+        if (p.s.view === "chat" && e.dataTransfer?.files.length) {
+          e.preventDefault();
+          setHandoff({sid:p.s.id, files:Array.from(e.dataTransfer.files),text:""});
+          openSession(p.s.id);
+          return;
+        }
+        const id = e.dataTransfer?.getData("application/x-saturn-pin");
+        if (!id || !pinned() || !sessionPins().has(id) || id === p.s.id) return;
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        const index = pinIds().filter(key => key !== id).indexOf(p.s.id);
+        placePin(id, index + Number(e.clientY > rect.top + rect.height / 2));
+      }}
+      classList={{ srow: true, unread: ph() === "done", selected: selection().has(p.s.id), on: on(), offline: connOf(p.s.id) !== "open", [`ph-${ph()}`]: true }}
+      onContextMenu={(e) => {
+        if (selection().has(p.s.id) && selection().size > 1) {
+          showMenu(e, selectionMenu(), selection().size + " threads");
+        } else showMenu(e, sessionMenu(p.s), p.s.title);
+      }}
     >
       <button
         class="session"
-        title={[p.s.title, label(), kindLabel(p.s), p.s.branch].filter(Boolean).join(" · ")}
-        onClick={() => openSession(p.s.id)}
+        ref={el=>onCleanup(()=>leaveThread(el))}
+        aria-describedby={threadHover()?.id===p.s.id?"thread-preview":undefined}
+        onPointerEnter={e=>{if(e.pointerType==="mouse" && !e.buttons)enterThread(p.s.id,e.currentTarget);}}
+        onPointerLeave={e=>leaveThread(e.currentTarget)}
+        onPointerDown={e=>{if(e.button===0)pressThread(p.s.id);else leaveThread();}}
+        onFocus={e=>{if(e.currentTarget.matches(":focus-visible"))enterThread(p.s.id,e.currentTarget);}}
+        onBlur={e=>leaveThread(e.currentTarget)}
+        data-thread-id={p.s.id}
+        aria-pressed={selection().has(p.s.id)}
+        onClick={e => {
+          if (e.shiftKey || e.ctrlKey || e.metaKey) {
+            extendSelection(e.currentTarget.closest<HTMLElement>(".projects")!, p.s.id, e.shiftKey, e.ctrlKey || e.metaKey);
+            return;
+          }
+          select(new Set<string>());
+          anchor = p.s.id;
+          openSession(p.s.id);
+        }}
         aria-current={on() ? "page" : undefined}
       >
-        <span class="srow-ic" title={connOf(p.s.id) === "open" ? machineName(p.s.id) : `${machineName(p.s.id)} is offline`}>
-          <Show when={machineOf(p.s.id)} fallback={<Icon name={p.s.kind === "agent" ? "chat" : "terminal"} size={15} />}>
-            <MachineIcon name={machineName(p.s.id)} />
-          </Show>
-          <span class={`dot ${phaseDot(ph())}`} aria-hidden="true" />
-        </span>
-        <span class="session-body">
-          <span class="session-line">
-            <span class="session-title">{p.s.title}</span>
-            <Show when={members(p.s.id).length}>
-              <span class="thread-count">{members(p.s.id).length + 1} tabs</span>
-            </Show>
-            <span class="session-age">{ago(p.s.lastActivity)}</span>
-          </span>
-          <Show when={loud() || p.project}>
-            <span class="session-meta">
-              <Show when={loud()}>
-                <span class="phase">{label()}</span>
-              </Show>
-              <Show when={loud() && p.project}> · </Show>
-              {p.project}
-            </span>
-          </Show>
+        <span class="session-body thread-details">
+          <For each={lines}>{line=><Show when={visible()[line]}>{tokens=>
+            <span class="thread-line"><For each={tokens()}>{render}</For></span>
+          }</Show>}</For>
+          <Show when={p.snippet}><span class="session-snippet">{p.snippet}</span></Show>
         </span>
       </button>
       <button
@@ -173,6 +439,7 @@ function Footer() {
   return (
     <div class="sidebar-foot">
       <div class="foot-row">
+        <RunningTerminals />
         <button class="machine" onClick={() => setSt("machinesOpen", true)} title="Machines">
           <span class="srow-ic machine-here">
             <MachineIcon name={st.hello?.machine} />
@@ -180,11 +447,13 @@ function Footer() {
           </span>
           <span class="machine-name">{st.hello?.machine ?? "saturnd"}</span>
           <Show when={st.usage?.machine}>
+            <PressureIcon note={st.conn==="open"?pressureWarning(st.usage?.machine.pressure):""}/>
             <span class="machine-cpu">{st.usage!.machine.cpu.toFixed(0)}%</span>
           </Show>
           <For each={Object.values(st.machines)}>
             {(m) => (
               <span class="srow-ic" title={`${m.name}: ${m.conn === "open" ? "connected" : "offline"}`}>
+                <PressureIcon note={m.conn==="open"?pressureWarning(m.usage?.machine.pressure):""}/>
                 <MachineIcon name={m.name} />
                 <span classList={{ dot: true, conn: true, [`conn-${m.conn}`]: true }} aria-hidden="true" />
               </span>
@@ -226,18 +495,19 @@ function Footer() {
 const SECTIONS: { key: string; label: string; phases: Phase[] }[] = [
   { key: "status:you", label: "Needs you", phases: NEEDS_YOU },
   { key: "status:working", label: "Working", phases: ["working", "background"] },
+  { key: "status:limited", label: "Limited", phases: ["limited"] },
   { key: "status:idle", label: "Idle", phases: ["idle", "failed", "ended"] },
 ];
 
 /** Every session in one list per phase, what waits on you first; within a section the most pressing, then the newest. */
-function ByStatus(p: { standalone: boolean; collapsed: Record<string, boolean>; fold(key: string): void }) {
+function ByStatus(p: { pinned:Set<string>; includes: (id:string)=>boolean; standalone: boolean; collapsed: Record<string, boolean>; fold(key: string): void }) {
   const [showStopped, setShowStopped] = createSignal(false);
   const name = (s: Session) => st.projects.find((x) => x.id === s.projectId)?.name;
   const all = createMemo(() =>
     Object.values(st.sessions)
-      .filter((s) => (!s.parentId || st.tabs.includes(s.id)) && !ownerOf(s.id) && name(s) !== undefined)
+      .filter((s) => p.includes(s.id) && !s.archived && (!s.parentId || st.tabs.includes(s.id)) && !ownerOf(s.id) && name(s) !== undefined)
       .filter((s) => s.kind === "agent" || members(s.id).length || p.standalone)
-      .sort((a, b) => b.lastActivity - a.lastActivity),
+      .filter(s => !p.pinned.has(s.id) && !snoozes().has(s.id)).sort((a, b) => b.lastActivity - a.lastActivity),
   );
   const live = (s: Session) => st.tabs.includes(s.id) || withTabs(s).some((x) => x.status !== "exited");
   const shown = () => all().filter(live);
@@ -266,7 +536,7 @@ function ByStatus(p: { standalone: boolean; collapsed: Record<string, boolean>; 
                 <span class="count">{of(sec.phases).length}</span>
               </div>
               <Show when={!p.collapsed[sec.key]}>
-                <For each={of(sec.phases)}>{(s) => <SessionRow s={s} project={name(s)} />}</For>
+                <ThreadRows rows={of(sec.phases)} section={sec.key}>{s=><SessionRow s={s} project={name(s)}/>}</ThreadRows>
               </Show>
             </div>
           </Show>
@@ -352,13 +622,36 @@ function PinnedBots() {
 
 const terminalPreference = "saturn.sidebar.standalone";
 export function Sidebar() {
+  useJumpHints(i=>keyOf("thread.jump."+(i+1)));
   const [standalone, setStandalone] = createSignal(localStorage.getItem(terminalPreference) === "true");
   const [collapsed, setCollapsed] = createSignal<Record<string, boolean>>(storedCollapsed());
   const byStatus = () => prefs().sidebar_order === "status";
-  const options = (el: HTMLElement) =>
+  const [host,setHost] = createSignal<string | null | undefined>();
+  const includes = (id:string) => host() === undefined || host() === machineOf(id);
+  const localName = () => st.hello?.machine ?? "This machine";
+  const setFold = (value:boolean) => {
+    const keys = byStatus() ? SECTIONS.map(s=>s.key) : groups().map(g=>g.key);
+    const next = {...collapsed(), ...Object.fromEntries(keys.map(key=>[key,value]))};
+    setCollapsed(next);
+    try { localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next)); } catch {}
+  };
+  const [hideEmpty, setHideEmpty] = createSignal(localStorage.getItem("saturn.hideEmpty") === "true");
+  const options = (el: HTMLElement | MouseEvent) =>
     showMenu(
       el,
       [
+        {
+          label: "Add project…", run: () => void addProject(),
+        },
+        { label: flatThreads()?"Group by project":"All threads together", run: () => {if(byStatus()) set({sidebar_order:"project"});toggleFlat();} },
+        { label: "Customize thread rows…", run: () => openSettings("thread") },
+        { label: "Collapse all", run: () => setFold(true) },
+        { label: "Expand all", run: () => setFold(false) },
+        { label: "Search threads and archives", run: () => setSt("view", "sessions") },
+        {
+          label: hideEmpty() ? "Show empty projects" : "Hide empty projects",
+          run: () => localStorage.setItem("saturn.hideEmpty", String(setHideEmpty(v => !v))),
+        },
         {
           label: standalone() ? "Hide standalone terminals" : "Show standalone terminals",
           run: () => {
@@ -377,7 +670,92 @@ export function Sidebar() {
       localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next));
     } catch {}
   };
-  const groups = createMemo<Group[]>((before) => groupProjects(st.projects, machineOf, before), []);
+  const groups = createMemo<Group[]>((before) => groupProjects(host() === undefined ? st.projects : st.projects.filter(p=>includes(p.id)), machineOf, before), []);
+  const [search, setSearch] = createSignal(false);
+  const [query, setQuery] = createSignal("");
+  const [snippets, setSnippets] = createSignal(new Map<string, string>());
+  createEffect(() => {
+    const term = query().trim();
+    setSnippets(new Map());
+    if (!term) return;
+    const machines = [null, ...Object.values(st.machines).filter(m => m.conn === "open").map(m => m.name)].filter(name=>host()===undefined || host()===name);
+    let stale = false;
+    const timer = setTimeout(() => {
+      for (const machine of machines) {
+        void callOn(machine, "sessions.search", { query: term, limit: 80 }).then(hits => {
+          if (stale) return;
+          const next = new Map(snippets());
+          for (const hit of hits) {
+            if (hit.session.archived || !hit.snippet || !st.sessions[hit.session.id]) continue;
+            next.set(hit.session.id, hit.snippet);
+          }
+          setSnippets(next);
+        }).catch(() => {});
+      }
+    }, 180);
+    onCleanup(() => { stale = true; clearTimeout(timer); });
+  });
+  const [width, setWidth] = createSignal(Number(localStorage.getItem("saturn.sidebar.width")) || 278);
+  const resize = (pixels: number) => {
+    const value = Math.max(212, Math.min(540, Math.round(pixels)));
+    setWidth(value);
+    try { localStorage.setItem("saturn.sidebar.width", String(value)); } catch {}
+  };
+  const [recent, setRecent] = createSignal(storedRecent());
+  const sort = (a: Session, b: Session) => (recent() ? b.lastActivity - a.lastActivity : b.createdAt - a.createdAt) || a.id.localeCompare(b.id);
+  const asleep=createMemo(()=>[...snoozes()].sort((a,b)=>a[1]-b[1]).map(([id])=>st.sessions[id]).filter(s=>s && includes(s.id) && !s.archived && !ownerOf(s.id)));
+  createEffect(()=>{
+    const ids = [...snoozes()].filter(([id,at])=>at <= Date.now() || (st.sessions[id] && (st.sessions[id].archived || needsResponse(st.sessions[id])))).map(([id])=>id);
+    if(ids.length) { schedule(ids); return; }
+    if(!snoozes().size) return;
+    const wake=()=>{const due=[...snoozes()].filter(([,at])=>at<=Date.now()).map(([id])=>id); if(due.length) schedule(due);};
+    const timer=setInterval(wake,1000);
+    window.addEventListener("focus",wake);
+    onCleanup(()=>{clearInterval(timer);window.removeEventListener("focus",wake);});
+  });
+  const explicitPins = createMemo(() => pinIds().filter(id=>!snoozes().has(id)).map(id => st.sessions[id]).filter(s => s && includes(s.id) && !s.archived && !ownerOf(s.id)));
+  const pinned=createMemo(()=>{
+    const pins=explicitPins().map(s=>({s,group:groupOf(s.id)}));
+    if(!pins.some(x=>x.group))return explicitPins();
+    const active=Object.values(st.sessions).filter(s=>groupOf(s.id) && !sessionPins().has(s.id) &&
+      !snoozes().has(s.id) && includes(s.id) && !s.archived && !ownerOf(s.id) &&
+      (!s.parentId || st.tabs.includes(s.id)) && (s.kind==="agent" || members(s.id).length || standalone()))
+      .sort(sort).map(s=>({s,group:groupOf(s.id)}));
+    placePinnedGroups(pins,active);
+    return pins.map(x=>x.s);
+  });
+  const pinnedIds=createMemo(()=>new Set(pinned().map(s=>s.id)));
+  const results = createMemo<ShownOrder | null>(previous => {
+    const q = query().trim();
+    if (!q) return null;
+    const projects = new Map(st.projects.map(p => [p.id, p.name]));
+    const hits = Object.values(st.sessions).filter(s => includes(s.id) && !s.archived && !ownerOf(s.id) && (!s.parentId || st.tabs.includes(s.id)) &&
+      (snippets().has(s.id) || threadTitleMatchesQuery([s.title, s.branch, kindLabel(s),groupOf(s.id)?.name, projects.get(s.projectId), machineName(s.id)].join(" "), q))).sort(sort);
+    return nextShownOrder(previous, q, hits.map(s => s.id), hits.length);
+  }, null);
+  const closeSearch = () => { setSearch(false); setQuery(""); };
+  let projects!: HTMLDivElement;
+  createEffect(on(() => [query(), byStatus(), host(), st.view], () => { select(new Set<string>()); anchor = undefined; }));
+  const nextThread = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing || st.composer || st.palette || !projects?.isConnected ||
+        document.querySelector('[data-popover=open], [role=dialog], dialog[open]')) return;
+    if (event.key === "Escape" && selection().size) { select(new Set<string>()); return; }
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        !["ArrowDown","ArrowUp"].includes(event.key) || event.target instanceof Element && event.target.closest(".term,.cm-editor")) return;
+    const id = resolveAdjacentThreadId({
+      currentThreadId: st.active, threadIds: visibleRows(projects).map(b => b.dataset.threadId!),
+      direction: event.key === "ArrowDown" ? "next" : "previous",
+    });
+    if (id) { event.preventDefault(); openSession(id); }
+  };
+  window.addEventListener("keydown", nextThread);
+  onCleanup(() => window.removeEventListener("keydown", nextThread));
+  createEffect(on(() => st.active, id => {
+    if (!id) return;
+    const group = groups().find(g => g.projects.some(p => p.id === st.sessions[id]?.projectId));
+    if (group && collapsed()[group.key] && !sessionPins().has(id)) fold(group.key);
+    requestAnimationFrame(() => projects?.querySelector(".srow.on")?.scrollIntoView({ block: "nearest" }));
+  }, { defer: true }));
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
@@ -396,7 +774,24 @@ export function Sidebar() {
     });
 
   return (
-    <nav class="sidebar" aria-label="Projects and threads">
+    <nav class="sidebar" style={{ width: width() + "px" }} aria-label="Projects and threads">
+      <div class="sidebar-grip" role="separator" aria-label="Sidebar width" aria-orientation="vertical"
+        aria-valuemin={212} aria-valuemax={540} aria-valuenow={width()} tabindex={0}
+        onDblClick={() => resize(278)}
+        onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={e => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+          const rect = e.currentTarget.parentElement!.getBoundingClientRect();
+          resize(rect.left < 1 ? e.clientX - rect.left : rect.right - e.clientX);
+        }}
+        onKeyDown={e => {
+          if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+          e.preventDefault();
+          const side = e.currentTarget.closest('[data-sidebar="right"]') ? -1 : 1;
+          resize(width() + side * (e.key === "ArrowLeft" ? -12 : 12));
+        }} />
+      <SnoozeHost/><GroupHost/>
+      <ThreadHoverCard/>
       <div class="side-top">
         <div class="brand">
           <Icon name="logo" size={26} class="brand-logo" />
@@ -406,6 +801,7 @@ export function Sidebar() {
           <Icon name="compose" size={14} /> New thread
         </button>
       </div>
+      <Show when={st.view !== "board"} fallback={<TaskNavigation />}>
       <button class="side-search" onClick={() => setSt("palette", true)} title={title("Search", "palette")}>
         <Icon name="search" size={14} />
         <span>Search</span>
@@ -413,11 +809,20 @@ export function Sidebar() {
       </button>
 
       <Slot name="sidebar.top" />
+      <div class="activity-summary">
+        <For each={SECTIONS.slice(0, 3)}>{section => {
+          const matching = () => Object.values(st.sessions).filter(s => section.phases.includes(phase(s)));
+          return <Show when={section.key !== "status:limited" || matching().length}><button disabled={!matching().length} onClick={() => openSession(matching()[0].id)}>
+            <span class={`dot ${phaseDot(section.phases[0])}`} /> {section.label} <strong>{matching().length}</strong>
+          </button></Show>;
+        }}</For>
+      </div>
       <div class="navlinks">
         <NavLink view="board" icon="board" label="Tasks" key="view.board" count={boardBadge()} />
         <NavLink view="bots" icon="sparkle" label="Bots" />
         <NavLink view="forge" icon="forge" label="Code review" key="view.forge" count={forgeBadge()} />
-        <NavLink view="wiki" icon="wiki" label="Wiki" key="view.wiki" />
+        <NavLink view="wiki" icon="wiki" label="LLM Wiki" key="view.wiki" />
+        <NavLink view="skills" icon="skills" label="Skills" />
         <For each={pluginViews()}>{(v) => <NavLink view={viewKey(v)} icon={v.icon} label={v.title} />}</For>
       </div>
 
@@ -425,9 +830,25 @@ export function Sidebar() {
         <h2 class="pin-heading">Pinned bots</h2>
         <PinnedBots />
       </Show>
-      <div class="side-head">
-        <h2>{byStatus() ? "Threads" : "Projects"}</h2>
-        <RunningTerminals />
+      <div class="side-head" onContextMenu={options}>
+        <h2>{byStatus() || flatThreads() ? "Threads" : "Projects"}</h2>
+
+        <Show when={Object.keys(st.machines).length}>
+          <button class="icon-btn small" aria-label="Filter environments" title="Filter environments" aria-pressed={host()!==undefined}
+            onClick={e=>showMenu(e.currentTarget,[undefined,null,...Object.keys(st.machines)].map(name=>({
+              label:(name===host()?"✓ ":"")+(name===undefined?"All environments":name??localName()),run:()=>setHost(name)
+            })),"Filter environments")}><Icon name="globe" size={14}/></button>
+        </Show>
+        <button class="icon-btn small" aria-label="Search sessions" aria-pressed={search()} title="Search sessions"
+          onClick={() => search() ? closeSearch() : setSearch(true)}><Icon name="search" size={14} /></button>
+        <button class="icon-btn small" aria-label="Sort sessions" title="Sort sessions" onClick={e =>
+          showMenu(e.currentTarget, [false, true].map(byActivity => ({
+            label: (recent() === byActivity ? "✓ " : "") + (byActivity ? "Last activity" : "Newest first"),
+            run: () => {
+              setRecent(byActivity);
+              try { localStorage.setItem("saturn.sidebar.sort", byActivity ? "recent" : "created"); } catch {}
+            },
+          })), "Sort sessions")}><Icon name="sort" size={14} /></button>
         <button
           classList={{ "icon-btn": true, small: true, on: byStatus() }}
           onClick={() => set({ sidebar_order: byStatus() ? "project" : "status" })}
@@ -440,32 +861,88 @@ export function Sidebar() {
         <button class="icon-btn small" aria-label="Project display" title="Project display" onClick={(e) => options(e.currentTarget)}>
           <Icon name="more" />
         </button>
-        <button
-          class="icon-btn small"
-          classList={{ on: st.view === "sessions" }}
-          aria-label="Search threads"
-          title={title("Search threads and archives", "view.sessions")}
-          onClick={() => setSt("view", "sessions")}
-        >
-          <Icon name="sessions" size={15} />
-        </button>
-        <button class="icon-btn small" onClick={() => void addProject()} title="Add project" aria-label="Add project">
-          <Icon name="plus" size={14} />
-        </button>
       </div>
 
-      <div class="projects">
-        <Show when={byStatus()}>
-          <ByStatus standalone={standalone()} collapsed={collapsed()} fold={fold} />
+      <Show when={host()!==undefined}>
+        <button class="ns-item" aria-label="Clear environment filter" onClick={()=>setHost(undefined)}>
+          <Icon name="globe" size={13}/> {host()??localName()} <span class="grow"/><Icon name="x" size={12}/>
+        </button>
+      </Show>
+      <Show when={search()}>
+        <input class="thread-search" aria-label="Filter sessions" placeholder="Search sessions, branches…"
+          ref={el => queueMicrotask(() => el.focus())} value={query()} onInput={e => setQuery(e.currentTarget.value)}
+          onKeyDown={e => {
+            if (e.isComposing) return;
+            if (e.key === "Escape") { e.stopPropagation(); closeSearch(); }
+            if (e.key === "Enter" && results()?.keys.length) { openSession(results()!.keys[0]); closeSearch(); }
+            if (e.key === "ArrowDown") { e.preventDefault(); projects.querySelector<HTMLButtonElement>(".session")?.focus(); }
+          }} />
+      </Show>
+      <Show when={selection().size}>
+        <div class="bulk-threads" data-escape="self">
+          <span>{selection().size} selected</span><span class="grow" />
+          <button onClick={() => { markThreads([...selection()].flatMap(id => st.sessions[id] ? withTabs(st.sessions[id]).map(x => x.id) : []), true); select(new Set<string>()); }}>Read</button>
+          <button aria-label="Snooze selected" disabled={[...selection()].some(id=>!st.sessions[id] || needsResponse(st.sessions[id]))} onClick={()=>{requestSnooze([...selection()]);select(new Set<string>());}}><Icon name="clock" size={13}/></button>
+          <button onClick={() => bulkPin(true)}>Pin</button>
+          <button onClick={() => bulkPin(false)}>Unpin</button>
+          <button class="icon-btn" aria-label="Selection actions" onClick={e=>showMenu(e.currentTarget,selectionMenu(),selection().size+" threads")}><Icon name="more" size={14}/></button>
+          <button class="icon-btn" aria-label="Clear selection" onClick={() => select(new Set<string>())}><Icon name="x" /></button>
+        </div>
+      </Show>
+      <div class="projects" ref={projects} onContextMenu={e => { if (!e.defaultPrevented) options(e); }} onKeyDown={e => {
+        if (e.key === "Escape" && search()) { e.stopPropagation(); closeSearch(); return; }
+        if (!["ArrowDown", "ArrowUp"].includes(e.key) || !e.target.matches(".session")) return;
+        e.preventDefault();
+        const buttons = visibleRows(projects);
+        const i = buttons.indexOf(e.target as HTMLButtonElement);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const next = buttons[i + delta];
+        if (!next || i < 0) return;
+        if (e.shiftKey) {
+          if (!selection().size) anchor = buttons[i].dataset.threadId;
+          extendSelection(projects, next.dataset.threadId!, true, false);
+        }
+        next.focus();
+      }}>
+        <Show when={results()}>{result =>
+          <For each={result().keys} fallback={<div class="empty-sessions">No matching sessions</div>}>
+            {id => <Show when={st.sessions[id]}>{s => <SessionRow s={s()} snippet={snippets().get(id)} />}</Show>}
+          </For>}
         </Show>
-        <For each={byStatus() ? [] : groups()}>
+        <Show when={!results()}>
+        <SidebarDrafts includes={includes}/>
+        <Show when={asleep().length}>
+          <div class="snoozed-threads">
+            <button class="ns-item" aria-expanded={!!collapsed()["snoozed"]} onClick={()=>fold("snoozed")}>
+              <Icon name="clock" size={13}/> Snoozed ({asleep().length}) <span class="grow"/><Icon name={collapsed()["snoozed"]?"chev-d":"chev-r"}/>
+            </button>
+            <Show when={collapsed()["snoozed"]}><ThreadRows rows={asleep()} section="snoozed">{s=><SessionRow s={s}/>}</ThreadRows></Show>
+          </div>
+        </Show>
+        <Show when={pinned().length}>
+          <div class="pinned-threads">
+            <h2>Pinned</h2>
+            <ThreadRows rows={pinned()} section="pinned">{s => <SessionRow s={s} />}</ThreadRows>
+          </div>
+        </Show>
+        <Show when={byStatus()}>
+          <ByStatus pinned={pinnedIds()} includes={includes} standalone={standalone()} collapsed={collapsed()} fold={fold} />
+        </Show>
+        <Show when={!byStatus() && flatThreads()}>
+          <ThreadRows section="flat" rows={[...byProject().values()].flat().filter(s=>includes(s.id) && !s.archived &&
+            !pinnedIds().has(s.id) && !snoozes().has(s.id) && (s.kind==="agent" || members(s.id).length ||
+            (standalone() && (s.status!=="exited" || st.tabs.includes(s.id))))).sort(sort)}>
+            {s=><SessionRow s={s}/>}
+          </ThreadRows>
+        </Show>
+        <For each={byStatus() || flatThreads() ? [] : groups()}>
           {(g) => {
             const p = () => g.projects[0];
             const ids = () => g.projects.map((x) => x.id);
             const rows = createMemo(() =>
               ids()
                 .flatMap((id) => byProject().get(id) ?? [])
-                .sort((a, b) => b.lastActivity - a.lastActivity),
+                .filter(s => !pinnedIds().has(s.id) && !snoozes().has(s.id)).sort(sort),
             );
             const threads = () =>
               rows().filter(
@@ -505,7 +982,7 @@ export function Sidebar() {
                     })),
                   ];
             return (
-              <div class="project">
+              <div class="project" classList={{hidden: hideEmpty() && !threads().length}}>
                 <div class="project-head" onContextMenu={(e) => showMenu(e, menu(), g.name)}>
                   <button
                     class="chev"
@@ -515,7 +992,7 @@ export function Sidebar() {
                   >
                     <Icon name={collapsed()[g.key] ? "chev-r" : "chev-d"} size={12} />
                   </button>
-                  <Icon name="folder" size={15} />
+                  <span class="project-mark" style={{"--mark":projectColor(p().id)}}><Icon name="folder" size={14}/></span>
                   <button
                     class="project-name"
                     aria-current={st.view === "project" && st.focusProject === p().id ? "page" : undefined}
@@ -555,33 +1032,18 @@ export function Sidebar() {
                   <span class="project-actions">
                     <button
                       class="icon-btn small"
-                      onClick={() => void newShell(p().id)}
-                      title="New shell in this project"
-                      aria-label={`New shell in ${g.name}`}
-                    >
-                      <Icon name="terminal" size={14} />
-                    </button>
-                    <button
-                      class="icon-btn small"
                       onClick={() => compose(p().id)}
                       title="New thread in this project"
                       aria-label={`New thread in ${g.name}`}
                     >
-                      <Icon name="sparkle" size={14} />
+                      <Icon name="compose" size={14} />
                     </button>
                   </span>
                 </div>
                 <Show when={!collapsed()[g.key]}>
-                  <For
-                    each={threads()}
-                    fallback={
-                      <button class="empty-sessions" onClick={() => compose(p().id)}>
-                        + Start a thread
-                      </button>
-                    }
-                  >
-                    {(s) => <SessionRow s={s} />}
-                  </For>
+                  <Show when={threads().length} fallback={<button class="empty-sessions" onClick={() => compose(p().id)}>+ Start a thread</button>}>
+                    <ThreadRows section={g.key} rows={threads()}>{s=><SessionRow s={s}/>}</ThreadRows>
+                  </Show>
                   <ProjectSettled
                     name={g.name}
                     projects={g.projects}
@@ -596,9 +1058,17 @@ export function Sidebar() {
         <Show when={!st.projects.length && st.conn === "open"}>
           <div class="hint">Add a folder to start. A project can hold several repos.</div>
         </Show>
+        <SettledThreads host={host()} />
+        </Show>
       </div>
-      <SettledThreads />
+      </Show>
 
+      <Show when={threadUndo()}>{action=>
+        <div class="bulk-threads" role="status">
+          <span>{action().label}</span><span class="grow"/>
+          <button onClick={undoLatest}><Icon name="undo" size={13}/> Undo</button>
+        </div>}
+      </Show>
       <Slot name="sidebar.bottom" />
       <Footer />
     </nav>

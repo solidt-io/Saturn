@@ -269,7 +269,7 @@ Select **✦ Suggest next prompt** in a Claude Code or Codex chat to enable foll
 
 With an empty draft, press **Tab** or **→** to accept a suggestion, **Esc** to dismiss it, or click the suggestion. On mobile, tap it or enter a single space in the empty field. Accepting puts the text in an editable draft. Only sending adds it to the conversation.
 
-Claude Code, Codex, pi and the ACP agents below start as a chat by default: messages, streamed answers, collapsed tool calls and thinking, and an Allow / Always / Deny card when the agent asks before acting. **Ctrl+Shift+M**, the toggle in the session panel or "Open in terminal" under the input switches the same session to the agent's own CLI (`claude --resume <id>`, `codex resume <id>`, `pi --session <id>`), and back. The chat is rebuilt from the agent's own history each time, so whatever you did in the CLI shows up in the chat. The composer has the choice of view and of access: **Ask first** or **Full access** (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`).
+Claude Code, Codex, pi and the ACP agents below start as a chat by default: messages, streamed answers, collapsed tool calls and thinking, and an Allow / Always / Deny card when the agent asks before acting. **Ctrl+Shift+M**, the toggle in the session panel or "Open in terminal" under the input switches the same session to the agent's own CLI (`claude --resume <id>`, `codex resume <id>`, `pi --session <id>`), and back. The chat is rebuilt from the agent's own history each time, so whatever you did in the CLI shows up in the chat. The composer lets you choose the view and access mode. Pi's **Auto edits** allows built-in reads and edits inside the workspace. It asks before commands and other tools. **Ask first** also asks before edits. Claude and Codex have their own Auto policies. **Full access** skips Saturn's approval prompts (`--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox`).
 
 The chat speaks the agents' structured protocols, not their screens. Claude runs as `claude -p --input-format stream-json --output-format stream-json` and the history is read from `~/.claude/projects/*/<id>.jsonl` (or `$CLAUDE_CONFIG_DIR`). Codex runs its threads in a shared app-server daemon that the CLI also uses, so Saturn connects to that (`codex app-server daemon start` prints its socket) rather than starting its own, which could not resume a thread the CLI had written to. An agent process is stopped after 15 idle minutes and started again on the next message.
 
@@ -277,7 +277,7 @@ The chat speaks the agents' structured protocols, not their screens. Claude runs
 
 **Include Git history and working files** is available for a live source and matching Git origins. Select a destination branch for comparison. **Review Git snapshot** creates a temporary Git index and a sync commit if the working tree differs from HEAD. The original branch and staging area stay intact. The packed history includes local commits, and the snapshot records current working file contents, deletions and non-ignored new files. It does not preserve the staged/unstaged split. Review for secrets, unrelated edits and files in shared checkouts. Ignored untracked files, submodule contents and external Git LFS objects are excluded. The candidate history is limited to 2,048 commits per side when looking for a common base. Without a common base the full reachable history is sent. The preview lists up to 500 net changed paths, not every file in past commits. **Send and open chat** copies the pack directly through the desktop in 3 MiB chunks (512 MiB maximum, 30 minute expiry) and starts at the snapshot commit. No push is needed. Later edits require another snapshot.
 
-**Projects › Running terminals** lists live terminal sessions, including shells hidden from the sidebar. Direct connections take precedence. With an owner connection to a Saturn Hub, you can also attach through that Hub to its configured online machines, without sharing their credentials with the client. A relayed terminal opens in a separate panel. Detach leaves the shell running on its original host. Connected users share the same shell, terminal dimensions and input. This requires an updated desktop and Hub.
+**Running terminals** in the sidebar footer lists live terminal sessions, including shells hidden from the sidebar. Direct connections take precedence. With an owner connection to a Saturn Hub, you can also attach through that Hub to its configured online machines, without sharing their credentials with the client. A relayed terminal opens in a separate panel. Detach leaves the shell running on its original host. Connected users share the same shell, terminal dimensions and input. This requires an updated desktop and Hub.
 
 Powering off a machine interrupts its active turn. After restart the chat is idle. Check its history and working tree before continuing. A network interruption alone may leave work running. With the source offline, use the text still visible in the open desktop app or open a saved conversation under thread history and choose **Send to machine**. Hub copies require private history to have synced earlier. If a launch loses its connection, inspect the destination before retrying.
 
@@ -285,7 +285,13 @@ Powering off a machine interrupts its active turn. After restart the chat is idl
 
 Images go in a chat by pasting, dropping or the paperclip next to the input, and in **New thread** when it opens as a chat. Saturn scales them to 2000 px on the long side before they leave the window (a GIF is sent as is), takes PNG, JPEG, GIF and WebP up to 5 MB and ten per message, and keeps them in `<data>/images` by content hash, so the chat shows them again after a restart. Claude gets them as base64 blocks, Codex as local files, and an ACP agent only if it says it takes images; otherwise the message is held back with a notice. A CLI in a terminal takes its prompt as text, so the terminal view has no images.
 
-**Settings › Thread** decides how the chat behaves: send with Enter or Ctrl+Enter; what happens when you send while the agent works (**Queue** holds the message and sends it when the agent is done, **Steer** stops the agent and sends it right after); whether tool calls and thinking start folded, open or hidden; the width of the conversation; whether a new session starts with the last agent, model and view or always the same ones; and whether archiving a running session asks first. Like appearance and machine icons, these live under `[app]` in this machine's `config.toml`, written by the app, so they travel with the config file:
+In a chat, select text to quote it or ask about it in a side chat. Type `@thread:` to find another conversation or drag a thread into your draft. Saturn asks before including that conversation in a message. The prompt stash saves text and attachments on this device. Existing chats also keep unsent drafts, attachments and queued messages locally. A recovered queue stays paused until you resume it.
+
+To compare models, start a new chat in a new worktree on a specific machine. Choose the first model and effort, press **＋**, then choose the next. Check the models and run count before confirming. Each chat uses its own branch and worktree and can incur separate charges.
+
+Right-click a thread to snooze it on this device. The agent continues working. Approvals, questions and failures bring the thread back early. Use the globe above the projects to filter by machine.
+
+**Settings › Thread** decides how the chat behaves: send with Enter or Ctrl+Enter; what happens when you send while the agent works (**Queue** holds the message and sends it when the agent is done, **Steer** passes instructions to Pi during its current turn and stops other agents before sending); whether tool calls and thinking start folded, open or hidden; the width of the conversation; whether a new session starts with the last agent, model and view or always the same ones; and whether archiving a running session asks first. Like appearance and machine icons, these live under `[app]` in this machine's `config.toml`, written by the app, so they travel with the config file:
 
 ```toml
 [app]
@@ -416,7 +422,7 @@ The parent agent can use these MCP tools while its grant is active.
 
 ## Design canvas
 
-Open **Tasks › Design canvas** and select a project. The project daemon stores one versioned document shared with its agents and paired devices. Draw on the 1200 × 800 surface, edit HTML and CSS and use **Purpose** to describe elements with an HTML id. Missing ids keep their notes. Preview supports a subset of static elements and inline styling. It excludes scripts and external resources. **Save design** publishes the draft. Unsaved changes stay in this app window. Independent changes to HTML, CSS, individual purposes and new pen strokes merge into the draft on refresh. If two people change the same field differently, copy your draft before reloading.
+Open **Design canvas** beside **Snapshots** in the session toolbar. The focused session selects the project and chat. The project daemon stores one versioned document shared with its agents and paired devices. Draw on the 1200 × 800 surface, edit HTML and CSS and use **Purpose** to describe elements with an HTML id. Missing ids keep their notes. Preview supports a subset of static elements and inline styling. It excludes scripts and external resources. **Save design** publishes the draft. Unsaved changes stay in this app window. Independent changes to HTML, CSS, individual purposes and new pen strokes merge into the draft on refresh. If two people change the same field differently, copy your draft before reloading.
 
 Focus a purpose field on desktop or edit it on a tablet to highlight the matching element in the preview. If an id appears more than once, all matches share the same purpose. Give each element a unique id to describe separate actions. The highlight is local and is never saved to the design.
 
@@ -442,13 +448,25 @@ Set **Settings › Snapshots › Speech language** to Auto, Dansk or English for
 
 The desktop needs `parec`. The chosen daemon needs `ffmpeg`, `whisper-cli` and `SATURN_WHISPER_MODEL` pointing to a multilingual whisper.cpp model. The Nix environment supplies the programs. Supply your own model. Temporary audio is removed when processing ends.
 
+## Attachments and linked chats
+
+The desktop composer streams up to ten files totalling 1 GiB per batch. Wait for the upload to finish before closing the session.
+
+Right-click a chat in the sidebar and choose **Copy thread**. Paste the link into another chat and confirm sharing when you send. Saturn includes recent user and assistant text from up to five threads, dividing 80,000 characters between them. The agent receives a snapshot at send time. Links in that snapshot are not followed.
+
+Use **Resume once** to retry after the next usage reset or **Night mode · repeat** to retry after each reset. Choose **Auto-resume off** to stop automatic retries.
+
 ## Session tabs and panes
+
+In Tabs mode, press **Ctrl+A**, release it, then choose **T** for a terminal, **E** for an editor or **S** for a side chat. To split the current window, press **V** (side by side) or **−** (stacked) before choosing the pane type. For example, **Ctrl+A**, **V**, **E** opens an editor alongside the current pane.
+
+After **Ctrl+A**, use **1–9** to select a window, **N** or **Shift+N** to cycle windows, **H J K L** to move focus, **,** to rename the session or **P** to open Snapshots.
 
 A desktop session starts with a main chat by default. Choose **+ Side chat** for a separate conversation in that project. The composer starts on the focused checkout and lets you choose a different worktree. Two chats on the same checkout can both edit the same files.
 
 Click **Handoff** in a side chat or type `/handoff Implement the approach we discussed`. Review the selected user and assistant messages, edit the instruction and choose **Add to main draft**. The latest exchange is selected initially. The main chat keeps its existing draft. Review and send when ready. Handoff transfers text only. It does not merge branches, copy files or automatically send a message.
 
-Use **+** on the inner tab bar to open a terminal, add an editor, attach another chat or shell from the same project and machine, or detach a tab into its own session. Hidden tabs can be reopened there. The tab strip at the bottom switches sessions. **Split terminal** opens a shell in the focused checkout. Choose columns, rows, grid or tabs above the panes. Drag pane labels to reorder them. Drag the divider between two panes or focus it with Tab and use the arrow keys to resize. Double-click to reset. Layouts and tab groups are saved on this desktop.
+Use **+** on the inner tab bar to open a terminal, add an editor, attach another chat or shell from the same project and machine, or detach a tab into its own session. Hidden tabs can be reopened there. **Split terminal** opens a shell in the focused checkout. Choose columns, rows, grid or tabs above the panes. Drag pane labels to reorder them. Drag the divider between two panes or focus it with Tab and use the arrow keys to resize. Double-click to reset. Layouts and tab groups are saved on this desktop.
 
 | Shortcut | Action |
 | --- | --- |
@@ -472,11 +490,22 @@ Open several paths to switch buffers without losing edits. The last selected pat
 
 ## Tasks
 
+Open **Tasks** and click **+** beside the project name to create a project. Choose a name and a color. Saturn creates a working folder under its data directory in `workspaces/` unless you choose an existing folder. In the project menu you can search by name, switch boards and see each project's task count. The project color follows that project's sessions and is stored on this device.
+
+On the Kanban board, use **Filter by priority** to show urgent, high, medium, low or unprioritized work. Use the project selector for **All projects** or switch to **List** for a compact view. **Overview** shows deadlines, work in progress and items awaiting review. Open a card to edit its details alongside the board. Use **Area** to group related tasks under **Areas** in the sidebar. Each task can have one area and several comma-separated labels. The Markdown key for **Area** is still `module`. **Saved views** remembers a search, filters, sort order and layout on this device.
+
+**History** shows up to 100 changes per task made through Saturn since the upgrade. Direct file edits and earlier changes are outside that history.
+
 The local **Tasks** view keeps track of tasks per project, for work that spans repos or has to wait for something else first. Each task is a markdown file in the wiki, `projects/<project>/tasks/<task>.md` (or under Saturn's data folder when no wiki is set up), so you can also edit it in your editor:
 
 ```markdown
 ---
 status: doing
+module: Payments
+labels: [API, Backend]
+work_type: feature
+priority: high
+due: 2027-01-15
 blocked_by: [dinero/api-keys]
 created: 2026-11-26
 ---
@@ -492,7 +521,7 @@ What it is and why.
   > codex: client written, tests pass
 ```
 
-- **Columns** are Backlog, Ready, Doing, Blocked, Review, CI, Mergeable and Done. A task shows under Blocked while anything in `blocked_by` is not done; refs are `<project>/<task>`, or just `<task>` in the same project. Drag a card to move it.
+- **Columns** are Backlog, Ready, Doing, Blocked, Review, CI, Mergeable and Done. A task shows under Blocked while anything in `blocked_by` is not done; refs are `<project>/<task>`, or just `<task>` in the same project. Drag a card to move it. Empty Ready, Blocked, CI and Mergeable columns appear on demand under **Board settings › Show all workflow columns**.
 - **Pull requests** move a task on by themselves. Saturn finds the open pull request from the branch a subtask's agent worked on, or from a `pr:` line (a number or URL; set it under **Pull request** in the task). While its checks run or fail the task shows under CI, while it waits for a review under Review, and once checks pass and nobody has asked for changes under Mergeable. A draft leaves the task where it is. Pull requests come from [Forge](#forge), so this needs a forge account.
 - **Subtasks** are the checklist in the file. **Send to agent** starts a chat on one, in the project's folder or a worktree branch, and links the session in the file. The agent marks it for review when it is done and leaves a note; you tick it off with **Approve**. When every subtask is done or in review, the task moves to Review. Only you move a task to Done.
 - **Agents** get five MCP tools for the board: `tasks_list`, `task_read`, `task_create`, `task_update` and `task_review`. An agent working on a subtask finds its task without a ref, and can file new tasks it runs into, also in other projects.
@@ -530,6 +559,18 @@ Nothing is written to `~/.claude`, `~/.codex` or other agents' config folders, s
 ## Project threads and Settled
 
 On desktop, **Projects** groups agent threads by project. Use **Projects › … › Show standalone terminals** to include independent shells and commands in the sidebar. Click a project name to see recent activity or start a thread. The clock beside **Projects** opens thread history. Each project also folds out its own settled threads under the open ones. **Settled** at the bottom of the sidebar folds out the threads you settled in every project, newest first, and brings in more as you scroll. Click one to open it again, or use its menu to continue in a new thread or read the summary. Archiving alone does not write a summary.
+
+In **Settings › Thread**, choose **Detailed**, **Compact** or **T3 default**. Drag fields between rows or move them with the arrow keys. Choose **All threads together** for one list across projects. Tap **Ctrl+Tab** to return to the last thread, or hold Ctrl and press Tab to browse recent threads. Shift reverses the order. Escape cancels the switch. In a workspace with several panes these shortcuts move between panes.
+
+In chat, type `$` for skills on the selected machine. Expand **Worked for** to review completed steps. Find in conversation also reveals matching steps. **Workspace changes** shows uncommitted files in the session directory, including edits made outside the conversation. Expand a file and click a line number to quote it in the draft. This leaves the file untouched and lets you edit the question before sending.
+
+Choose `/clear` to make the next message start a fresh chat with the same project files, provider, model and access setting. The previous chat remains available. Choose **Keep current chat** to cancel before sending.
+
+Use **Plan** or choose `/plan` in a Claude, Codex or Pi chat to inspect the project with read-only tools. Pick **Revise** to draft a follow-up, or **Implement plan** to put the proposal in the composer and return to the thread’s usual access setting. Review the draft before sending it. You can also copy the proposal, download Markdown or save a new Markdown file in the session directory. Saving never replaces an existing file.
+
+**Changes during this turn** compares Git workspace content before and after a reply. This includes other edits made at the same time. It does not count unrelated changes that were already present. Open a file to quote a line or confirm **Undo change**. Saturn checks the file contents before applying undo or redo. Rewinding a conversation still leaves the files alone.
+
+Turn previews are kept in the local daemon database for up to 200 replies and 4 MiB per session. Binary, large and common credential files are omitted. Git-ignored untracked files are excluded. Folders without Git and very large working sets can lack a preview. A preview contains source text, so treat the database with the same care as the workspace.
 
 When a session is done, **Settle** (Ctrl+Shift+E, the session panel, or `saturn settle` inside it) writes a markdown file to the project's wiki folder, stops the session and archives it:
 

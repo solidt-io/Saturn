@@ -58,6 +58,11 @@ function Pictures({ text, from }: { text: string; from?: FileSource }) {
 function block(b: Block, i: number, c: Colors, from?: FileSource): ReactNode {
   const body = { color: c.text, fontSize: 16, lineHeight: 23 };
   switch (b.t) {
+    case "details":
+      return <View key={i} style={{gap:6}}>
+        <Text style={[body,{fontWeight:"600"}]}>{inline(b.title,c)}</Text>
+        {b.children.map((child,j)=>block(child,j,c,from))}
+      </View>;
     case "code":
       return (
         <ScrollView key={i} horizontal style={[s.code, { backgroundColor: c.code, borderColor: c.sep }]} contentContainerStyle={{ padding: 10 }}>

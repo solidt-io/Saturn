@@ -12,6 +12,12 @@ const OUTPUT_LIMIT: usize = 64_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChatEvent {
     Reset(ChatState),
+    Context {
+        session_id: String,
+        used: Option<u64>,
+        limit: Option<u64>,
+        reset: bool,
+    },
     Suggestion {
         session_id: String,
         enabled: bool,
@@ -86,7 +92,8 @@ impl ChatEvent {
                 "chat.status",
                 json!({ "sessionId": session_id, "busy": busy, "approvals": approvals, "background": background }),
             ),
-            Self::PlanLimits { .. }
+            Self::Context { .. }
+            | Self::PlanLimits { .. }
             | Self::Ref { .. }
             | Self::Model { .. }
             | Self::Usage { .. } => return None,
@@ -96,7 +103,8 @@ impl ChatEvent {
     pub fn session_id(&self) -> &str {
         match self {
             Self::Reset(s) => &s.session_id,
-            Self::Suggestion { session_id, .. }
+            Self::Context { session_id, .. }
+            | Self::Suggestion { session_id, .. }
             | Self::Item { session_id, .. }
             | Self::Delta { session_id, .. }
             | Self::Status { session_id, .. }
@@ -214,6 +222,7 @@ pub struct ChatLog {
     pub suggestions: bool,
     suggestion: Option<String>,
     buf: ItemBuffer,
+    pub(crate) prefix: Vec<ChatItem>,
     pub busy: bool,
     pub approvals: Vec<ChatApproval>,
     background: usize,
@@ -271,6 +280,7 @@ impl ChatLog {
             suggestions: false,
             suggestion: None,
             buf: ItemBuffer::new(),
+            prefix: Vec::new(),
             busy: false,
             approvals: Vec::new(),
             background: 0,
@@ -287,6 +297,17 @@ impl ChatLog {
     }
 
     /// Only parsed windows leave the daemon. Never forward a raw provider payload to clients.
+    pub fn context(&self, used: Option<u64>, limit: Option<u64>, reset: bool) {
+        if reset || used.is_some() || limit.is_some() {
+            (self.sink)(ChatEvent::Context {
+                session_id: self.session_id.clone(),
+                used,
+                limit,
+                reset,
+            });
+        }
+    }
+
     pub fn plan_limits(&self, provider: &'static str, data: Value) {
         (self.sink)(ChatEvent::PlanLimits {
             session_id: self.session_id.clone(),
@@ -319,7 +340,7 @@ impl ChatLog {
     pub fn reset(&mut self, items: Vec<ChatItem>) {
         self.suggestion = None;
         self.buf.clear();
-        for it in items {
+        for it in self.prefix.iter().cloned().chain(items) {
             self.buf.upsert(mask_item(it, &self.secrets));
         }
         self.ready = true;

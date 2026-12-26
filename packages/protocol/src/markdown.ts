@@ -1,7 +1,8 @@
 /** What agents write, parsed once for the desktop and the mobile app, which each draw it their own way. */
 export type Block =
+  | { t:"details"; title:string; open:boolean; children:Block[] }
   | { t: "math"; text: string }
-  | { t: "code"; lang: string; text: string }
+  | { t: "code"; lang: string; text: string; meta?:string; incomplete?:true }
   | { t: "h"; level: number; text: string }
   | { t: "list"; ordered: boolean; items: string[] }
   | { t: "quote"; text: string }
@@ -42,17 +43,39 @@ const DISPLAY = /^\s*(\$\$|\\\[)\s*$/;
 /** Covers what agents write: fences, headings, flat lists, quotes, tables. An unclosed fence while streaming still renders as code. */
 export function blocks(src: string): Block[] {
   const lines = src.replace(/\r\n/g, "\n").split("\n");
-  const out: Block[] = [];
+  const root: Block[] = [];
+  let out=root;
+  const stack:Block[][]=[];
+
   let i = 0;
   while (i < lines.length) {
     const line = lines[i];
+    const details=/^\s*<details(\s+open)?>\s*(?:<summary>(.*?)<\/summary>)?\s*$/i.exec(line);
+    if(details && stack.length<20){
+      i++;
+      const summary=details[2]===undefined && /^\s*<summary>(.*?)<\/summary>\s*$/i.exec(lines[i]??"");
+      if(summary)i++;
+      const children:Block[]=[];
+      const title=details[2] || (summary && summary[1]) || "Details";
+      out.push({t:"details",title,open:!!details[1],children});
+      stack.push(out);
+      out=children;
+      continue;
+    }
+    if(stack.length && /^\s*<\/details>\s*$/i.test(line)){
+      out=stack.pop()!;
+      i++;
+      continue;
+    }
     const fence = /^\s*(```+|~~~+)\s*([\w+-]*)/.exec(line);
     if (fence) {
       const body: string[] = [];
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+      const meta=line.slice(fence[0].length).trim();
+      const incomplete=i>=lines.length;
       i++;
-      out.push({ t: "code", lang: fence[2], text: body.join("\n") });
+      out.push({ t: "code", lang: fence[2], text: body.join("\n"), ...(meta?{meta}:{}), ...(incomplete?{incomplete:true as const}:{}) });
       continue;
     }
     if (!line.trim()) {
@@ -108,11 +131,11 @@ export function blocks(src: string): Block[] {
       continue;
     }
     const body: string[] = [];
-    while (i < lines.length && lines[i].trim() && !DISPLAY.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|>|\s*([-*+]|\d+[.)])\s)/.test(lines[i])) body.push(lines[i++]);
+    while (i < lines.length && lines[i].trim() && !/^\s*<\/?details\b/i.test(lines[i]) && !DISPLAY.test(lines[i]) && !/^(#{1,6}\s|\s*```|\s*~~~|>|\s*([-*+]|\d+[.)])\s)/.test(lines[i])) body.push(lines[i++]);
     if (!body.length) body.push(lines[i++]);
     out.push({ t: "p", text: body.join("\n") });
   }
-  return out;
+  return root;
 }
 
 /** A web image becomes a link: loading it by itself would tell its server what the chat holds. */
@@ -146,4 +169,9 @@ export function spans(text: string): Span[] {
   }
   if (last < text.length) out.push({ t: "text", text: text.slice(last) });
   return out;
+}
+
+/** Ranges the clipboard serializer needs to escape literal math markers. */
+export function markdownMathRanges(text:string) {
+  return Array.from(text.matchAll(new RegExp(MATH.source,"g")),m=>({start:m.index,end:m.index+m[0].length}));
 }

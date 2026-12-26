@@ -1,3 +1,4 @@
+import { RowEditor } from "./ThreadRows.tsx";
 import { For, type JSX, Show, createMemo } from "solid-js";
 import type { SessionView } from "@saturn/protocol";
 import { type Cards, type ChatWidth, type Fold, type NewSession, type Prefs, type SendKey, type WhileBusy, prefs, setPref } from "../prefs.ts";
@@ -61,7 +62,7 @@ export function ThreadPane() {
           hint={
             prefs().while_busy === "queue"
               ? "A message waits and goes out when the agent is done."
-              : "Sending stops the agent and sends your message straight after."
+              : "Pi picks up the message during its turn. Other agents stop and receive the message straight after."
           }
         >
           <Segmented<WhileBusy>
@@ -103,10 +104,12 @@ export function ThreadPane() {
               { id: "narrow", label: "Narrow" },
               { id: "comfortable", label: "Comfortable" },
               { id: "wide", label: "Wide" },
+              { id: "full", label: "Full" },
             ]}
           />
         </Row>
       </div>
+      <RowEditor />
       <h2 class="label">New threads</h2>
       <div class="group">
         <Row label="Start with" hint={prefs().new_session === "last" ? "The agent, model, effort and view you used last." : "The same agent every time."}>

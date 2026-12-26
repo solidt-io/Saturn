@@ -1,0 +1,382 @@
+/* Project surfaces use theme colors so custom themes still control contrast. */
+:root {
+  --space: #9a8bfa;
+}
+:root[data-theme="light"] {
+  --sec: #60616f;
+  --ter: #717280;
+  --orange: #b8590c;
+  --yellow: #966a00;
+  --red: #c52e49;
+  --green: #148150;
+}
+.app {
+  --surface: linear-gradient(130deg, color-mix(in srgb, var(--space) 9%, var(--content)), var(--content) 80%);
+  --paper: color-mix(in srgb, var(--space) 6%, var(--elev));
+  --rail: linear-gradient(145deg, color-mix(in srgb, var(--space) 17%, transparent), transparent 90%);
+  --selection: color-mix(in srgb, var(--space) 17%, var(--hover));
+  --edge: inset 0 0 0 1px var(--sep);
+  --lift: 0 2px 6px #0001;
+  --accent-ink: color-mix(in srgb, var(--space) 66%, var(--text));
+}
+:root[data-theme="light"] .app {
+  --surface: linear-gradient(
+    140deg,
+    color-mix(in srgb, var(--space) 10%, var(--win)),
+    color-mix(in srgb, var(--win) 93%, var(--side))
+  );
+  --paper: var(--elev);
+  --accent-ink: color-mix(in srgb, var(--space) 47%, var(--text));
+}
+.main,
+.chat {
+  background: var(--surface);
+}
+.space-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  background: color-mix(in srgb, var(--space) 84%, #352f66);
+  color: white;
+  border-radius: 8px;
+  box-shadow: inset 0 1px 1px #fff3;
+  font-weight: 650;
+}
+.page-title,
+.field-title,
+.menu-label,
+.issue-priority,
+.project-dialog-head,
+.project-color-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.page-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.3px;
+  min-height: 28px;
+}
+.page-head {
+  padding-bottom: 12px;
+}
+.page-head .page-sub {
+  padding-left: 34px;
+}
+.welcome .page-title {
+  font-size: 23px;
+}
+.welcome .page-title .space-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.page :is(.group, .resource-machine),
+.usage-limits .groups,
+.launch-actions button,
+.chat-task,
+.chat-approval,
+.board-page .board-card {
+  background: var(--paper);
+  border-color: var(--sep);
+  box-shadow: var(--lift);
+}
+.page .usage-limits .groups .group {
+  box-shadow: none;
+}
+.launch-actions button:first-child {
+  background: var(--selection);
+  border-color: color-mix(in srgb, var(--space) 42%, var(--sep));
+}
+.launch-actions button .icon {
+  color: var(--accent-ink);
+}
+.page :is(.label, .section-head h2) {
+  font-size: 13px;
+  font-weight: 600;
+}
+:is(.page, .modal, .sheet, .project-dialog, .inspector)
+  :is(select, input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), textarea) {
+  border-radius: 8px;
+}
+:is(.modal, .sheet, .palette, .project-dialog) {
+  border-radius: 15px;
+  background: var(--paper);
+  border-color: var(--sep-2);
+}
+.btn:not(.plain),
+.seg,
+.seg button,
+.new-thread {
+  border-radius: 20px;
+}
+.btn:not(.plain, .primary) {
+  background: var(--elev-2);
+  box-shadow:
+    var(--edge),
+    0 1px 3px #0001;
+}
+:root[data-theme="light"] .btn:not(.plain, .primary) {
+  background: var(--elev);
+}
+.btn.primary,
+.new-thread {
+  background: color-mix(in srgb, var(--space) 23%, var(--elev-2));
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--space) 22%, var(--sep));
+}
+.btn.primary:hover:not(:disabled),
+.new-thread:hover {
+  background: color-mix(in srgb, var(--space) 35%, var(--elev-2));
+}
+.seg {
+  background: var(--fill-2);
+  box-shadow: var(--edge);
+}
+.seg button.on {
+  background: var(--btn);
+  box-shadow:
+    var(--edge),
+    0 1px 3px #0001;
+}
+.icon-btn,
+.icon-btn.small {
+  border-radius: 50%;
+}
+.icon-btn.on,
+.icon-btn[aria-pressed="true"] {
+  background: var(--selection);
+  color: var(--accent-ink);
+}
+.menu {
+  border-radius: 12px;
+}
+.menu button {
+  height: 29px;
+  border-radius: 7px;
+}
+.menu button:not(.danger, :disabled):is(:hover, :focus-visible) {
+  background: var(--acc-soft);
+  color: var(--text);
+}
+.menu-label {
+  gap: 9px;
+}
+.field-title {
+  gap: 6px;
+  min-height: 17px;
+}
+.field-title > .icon {
+  color: var(--sec);
+}
+
+/* Navigation */
+.sidebar:not(:has(.task-nav)) {
+  background: var(--rail), var(--side);
+}
+.sidebar .side-search {
+  margin-bottom: 2px;
+  border: 1px solid var(--sep);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--side) 62%, transparent);
+}
+.sidebar .side-search:hover {
+  background: var(--fill);
+}
+.brand {
+  font-size: 16px;
+  letter-spacing: -0.35px;
+}
+.brand-logo {
+  color: var(--accent-ink);
+}
+.activity-summary button {
+  background: var(--fill-2);
+  border-radius: 8px;
+}
+.activity-summary button:disabled {
+  opacity: 0.78;
+}
+.activity-summary strong {
+  background: var(--fill);
+  min-width: 16px;
+  border-radius: 8px;
+  font-size: 11px;
+  text-align: center;
+}
+.sidebar .navlink,
+.settings-tab {
+  font-size: 13px;
+  gap: 10px;
+  padding-inline: 10px;
+  border-radius: 8px;
+  color: var(--text);
+}
+.sidebar .navlink > .icon,
+.settings-tab > .icon {
+  color: var(--sec);
+}
+.sidebar .navlink.on,
+.sidebar .srow.on,
+.settings-tab.on,
+.wiki-item.on {
+  color: var(--text);
+  background: var(--selection);
+  box-shadow: var(--edge);
+}
+.sidebar .navlink.on > .icon,
+.settings-tab.on > .icon {
+  color: var(--accent-ink);
+}
+.sidebar .srow.on .session-title {
+  font-weight: 550;
+  color: var(--text);
+}
+.sidebar .srow {
+  border-radius: 9px;
+}
+.project-mark {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  border-radius: 6px;
+  margin-right: 6px;
+  width: 21px;
+  height: 21px;
+  background: color-mix(in srgb, var(--mark) 15%, transparent);
+  color: color-mix(in srgb, var(--mark) 66%, var(--text));
+}
+.settings-nav,
+.wiki-nav,
+.inspector {
+  background: color-mix(in srgb, var(--side) 50%, transparent);
+}
+.settings-nav {
+  padding-block: 14px;
+  overflow: auto;
+}
+.settings-tab {
+  min-height: 33px;
+  flex-shrink: 0;
+}
+.wiki-item.on .wiki-item-sub {
+  color: var(--sec);
+}
+.sidebar-foot .icon-btn:hover,
+.sidebar-foot button.on {
+  background: var(--selection);
+}
+.sidebar {
+  container-type: inline-size;
+}
+@container (max-width:235px) {
+  .side-top .new-thread {
+    font-size: 0;
+    gap: 0;
+  }
+}
+
+/* Sessions and conversations */
+.titlebar {
+  background: transparent;
+  gap: 9px;
+  padding-inline: 16px 10px;
+  overflow-x: auto;
+}
+.tb-title .tb-project {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 620;
+  letter-spacing: -0.2px;
+}
+.tb-title .tb-name {
+  font-weight: 500;
+}
+.tb-tools {
+  gap: 5px;
+}
+.tb-tools > .icon-btn {
+  background: var(--paper);
+  color: var(--sec);
+  box-shadow:
+    var(--edge),
+    0 1px 3px #0001;
+}
+.tb-tools > .icon-btn:hover:not(:disabled),
+.tb-tools > .icon-btn.on {
+  background: var(--selection);
+  color: var(--text);
+}
+.pane-controls {
+  background: transparent;
+  gap: 5px;
+  min-height: 41px;
+  padding: 5px 12px;
+}
+.pane-controls .pane-chip,
+.pane-controls .add-pane,
+.pane-controls select {
+  height: 29px;
+  border-radius: 17px;
+}
+.pane-controls .pane-chip.selected {
+  background: var(--paper);
+  box-shadow:
+    var(--edge),
+    0 1px 3px #0001;
+}
+.pane-controls .pane-chip.selected button {
+  color: var(--text);
+}
+.pane-controls .pane-chip.selected .icon {
+  color: var(--accent-ink);
+}
+.pane-controls .pane-chip button {
+  border-radius: inherit;
+}
+.chat-user {
+  background: color-mix(in srgb, var(--space) 14%, var(--paper));
+  box-shadow:
+    var(--edge),
+    0 1px 4px #0001;
+  border-radius: 14px 14px 5px 14px;
+}
+.chat-input .capsule,
+.new-session .capsule {
+  background: var(--paper);
+  box-shadow:
+    0 0 0 1px var(--sep-2),
+    0 4px 16px #0001;
+}
+.chat-input .capsule:focus-within,
+.new-session .capsule:focus-within {
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--space) 55%, var(--sep)),
+    0 5px 22px #0002;
+}
+.capsule .send:not(:disabled, .stop) {
+  background: color-mix(in srgb, var(--space) 80%, #343046);
+  color: white;
+}
+.chat .chat-pre,
+.chat .chat-queued,
+.chat .chat-q-opt {
+  border-radius: 9px;
+}
+
+/* Keep the thread title readable when the sidebar or tools take more room. */
+.tb-title {
+  container: session-title / inline-size;
+}
+.tb-title .tb-project {
+  flex-shrink: 0;
+}
+@container session-title (max-width: 320px) {
+  .tb-sub { display: none; }
+}
+@container session-title (max-width: 155px) {
+  .tb-project, .tb-project + .icon { display: none; }
+}

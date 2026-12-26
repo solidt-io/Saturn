@@ -64,7 +64,7 @@
           buildInputs = webkitLibs pkgs ++ [ pkgs.gsettings-desktop-schemas pkgs.sqlite ];
           # Snapshots run grim and wf-recorder; ones the user has installed come first.
           preFixup = ''
-            gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp ]})
+            gappsWrapperArgs+=(--suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.grim pkgs.slurp pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp ]})
           '';
           # The tests run git, sh and real sockets; run them with cargo test in the dev shell.
           doCheck = false;
@@ -77,7 +77,7 @@
         mobile = android pkgs.stdenv.hostPlatform.system;
         default = pkgs.mkShell {
           packages = [ pkgs.bun pkgs.git pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.rust-analyzer pkgs.pkg-config ]
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp pkgs.xvfb-run pkgs.xwininfo pkgs.xdotool pkgs.python3 pkgs.dbus ];
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.grim pkgs.slurp pkgs.wf-recorder pkgs.ffmpeg-headless pkgs.pulseaudio pkgs.whisper-cpp pkgs.xvfb-run pkgs.xwininfo pkgs.xdotool pkgs.python3 pkgs.dbus ];
           # The desktop host (wry/tao) links WebKitGTK and GTK.
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux (webkitLibs pkgs);
           # Playwright's own browser downloads don't run on NixOS, so the e2e tests use nixpkgs' build;

@@ -115,6 +115,7 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     let client = Arc::new(Client {
+        uploads: Default::default(),
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         tx,
         attached: Default::default(),
@@ -141,7 +142,9 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
             continue;
         };
         if req.method == "hub.pty" {
-            let result = terminals.call(&core, &client, req.params.unwrap_or_default()).await;
+            let result = terminals
+                .call(&core, &client, req.params.unwrap_or_default())
+                .await;
             let reply = match result {
                 Ok(value) => json!({"id": req.id, "result": value}),
                 Err(error) => json!({"id": req.id, "error": {"message": error.to_string()}}),
@@ -169,7 +172,11 @@ async fn handle(core: &Arc<Core>, c: &Arc<Client>, req: RpcRequest) {
     if req.method == "hub.environments" {
         c.relay.store(true, Ordering::Relaxed);
     }
-    let reply = match core.clone().handle(&req.method, params).await {
+    let reply = match core
+        .clone()
+        .handle_client(&req.method, params, &c.uploads)
+        .await
+    {
         Ok(result) => {
             if let Some(id) = id_param {
                 if req.method == "pty.attach" {

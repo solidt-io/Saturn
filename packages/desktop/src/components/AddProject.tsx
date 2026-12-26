@@ -1,3 +1,5 @@
+import { NewProject } from "./ProjectPicker.tsx";
+import { Icon } from "../ui/Icon.tsx";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { ForgeRepo, Project } from "@saturn/protocol";
 import { attempt, call, pickFolders, setSt, st, toast } from "../state.ts";
@@ -6,6 +8,7 @@ import { attempt, call, pickFolders, setSt, st, toast } from "../state.ts";
 const GIT_URL = /^(https?:\/\/|ssh:\/\/|git:\/\/|file:\/\/|[\w.-]+@[\w.-]+:)\S+$|^[\w.-]+\/[\w.-]+$/;
 
 export function AddProject() {
+  const [blank, setBlank] = createSignal(false);
   const [q, setQ] = createSignal("");
   const [busy, setBusy] = createSignal<string | null>(null);
   const close = () => setSt("adding", false);
@@ -44,58 +47,80 @@ export function AddProject() {
     void pickFolders();
   };
   const empty = () => {
-    if (!st.forge?.accounts.length) return "No GitHub or Forgejo account is set up, so paste a URL. Accounts go under [forge] in config.toml.";
+    if (!st.forge?.accounts.length)
+      return "No GitHub or Forgejo account is set up, so paste a URL. Accounts go under [forge] in config.toml.";
     if (!st.forge.fetchedAt) return "Loading your repos…";
-    return text() ? "None of your repos match. Paste a URL to clone any repo." : "Every repo of yours is already a project.";
+    return text()
+      ? "None of your repos match. Paste a URL to clone any repo."
+      : "Every repo of yours is already a project.";
   };
 
   return (
-    <div class="overlay top" onClick={(e) => e.target === e.currentTarget && !busy() && close()}>
-      <div class="modal add-project" role="dialog" aria-modal="true" aria-labelledby="add-h">
-        <div class="modal-head">
-          <h2 id="add-h">Add a project</h2>
-        </div>
-        <div class="add-folders">
-          <p class="hint">Folders already on this machine. Pick several to keep repos together, like a monorepo and its infra.</p>
-          <button class="btn" disabled={!!busy()} onClick={folders}>
-            Choose folders
-          </button>
-        </div>
-        <label class="field">
-          <span>Clone a git repo</span>
-          <input
-            class="search"
-            ref={(el) => queueMicrotask(() => el.focus())}
-            value={q()}
-            onInput={(e) => setQ(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key !== "Enter") return;
-              e.preventDefault();
-              enter();
-            }}
-            placeholder="Search your repos, or paste a URL or owner/name"
-            spellcheck={false}
-            disabled={!!busy()}
-          />
-          <small class="muted">It is cloned into forge.clone_dir (~/dev by default) and added as a project.</small>
-        </label>
-        <div class="repo-list add-repos" role="list">
-          <Show when={url()}>
-            <button class="repo-row" disabled={!!busy()} onClick={() => void fromUrl()}>
-              <span class="repo-name">Clone {text()}</span>
-              <span class="repo-meta muted">{busy() === text() ? "Cloning…" : "git URL · Enter"}</span>
+    <Show
+      when={!blank()}
+      fallback={<NewProject close={() => setBlank(false)} created={() => setSt({ adding: false, view: "project" })} />}
+    >
+      <div class="overlay top" onClick={(e) => e.target === e.currentTarget && !busy() && close()}>
+        <div class="modal add-project" role="dialog" aria-modal="true" aria-labelledby="add-h">
+          <div class="modal-head">
+            <h2 id="add-h">Add a project</h2>
+            <span class="grow" />
+            <button class="btn primary" disabled={!!busy()} onClick={() => setBlank(true)}>
+              <Icon name="plus" size={14} />
+              New project
             </button>
-          </Show>
-          <For each={repos()} fallback={<Show when={!url()}><div class="hint pad">{empty()}</div></Show>}>
-            {(r) => (
-              <button class="repo-row" disabled={!!busy()} onClick={() => void fromForge(r)}>
-                <span class="repo-name">{r.name}</span>
-                <span class="repo-meta muted">{busy() === r.name ? "Cloning…" : r.forge}</span>
+          </div>
+          <div class="add-folders">
+            <p class="hint">
+              Folders already on this machine. Pick several to keep repos together, like a monorepo and its infra.
+            </p>
+            <button class="btn" disabled={!!busy()} onClick={folders}>
+              Choose folders
+            </button>
+          </div>
+          <label class="field">
+            <span>Clone a git repo</span>
+            <input
+              class="search"
+              ref={(el) => queueMicrotask(() => el.focus())}
+              value={q()}
+              onInput={(e) => setQ(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                enter();
+              }}
+              placeholder="Search your repos, or paste a URL or owner/name"
+              spellcheck={false}
+              disabled={!!busy()}
+            />
+            <small class="muted">It is cloned into forge.clone_dir (~/dev by default) and added as a project.</small>
+          </label>
+          <div class="repo-list add-repos" role="list">
+            <Show when={url()}>
+              <button class="repo-row" disabled={!!busy()} onClick={() => void fromUrl()}>
+                <span class="repo-name">Clone {text()}</span>
+                <span class="repo-meta muted">{busy() === text() ? "Cloning…" : "git URL · Enter"}</span>
               </button>
-            )}
-          </For>
+            </Show>
+            <For
+              each={repos()}
+              fallback={
+                <Show when={!url()}>
+                  <div class="hint pad">{empty()}</div>
+                </Show>
+              }
+            >
+              {(r) => (
+                <button class="repo-row" disabled={!!busy()} onClick={() => void fromForge(r)}>
+                  <span class="repo-name">{r.name}</span>
+                  <span class="repo-meta muted">{busy() === r.name ? "Cloning…" : r.forge}</span>
+                </button>
+              )}
+            </For>
+          </div>
         </div>
       </div>
-    </div>
+    </Show>
   );
 }

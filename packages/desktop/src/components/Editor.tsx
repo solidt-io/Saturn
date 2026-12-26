@@ -1,11 +1,11 @@
-import { focusPane } from "../editors.ts";
-import { For, createEffect, createSignal, onCleanup, onMount, Show } from "solid-js";
+import { editorTarget,setEditorTarget,focusPane, newChatTab } from "../editors.ts";
+import { For, createEffect, createResource, createSignal, onCleanup, onMount, Show } from "solid-js";
 import { basicSetup } from "codemirror";
 import { EditorState, Compartment } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { vim } from "@replit/codemirror-vim";
+import { vim, getCM } from "@replit/codemirror-vim";
 import { attempt, call, st, toast } from "../state.ts";
 import { setHandoff } from "../snapshots.ts";
 import { confirmSheet } from "../ui/Confirm.tsx";
@@ -120,7 +120,15 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     setBusy(false);
   }
 
-  function ask() {
+  const [folder, setFolder] = createSignal("");
+  const [browse, setBrowse] = createSignal(true);
+  const [entries, {refetch}] = createResource(
+    () => p.visible && browse() ? { sessionId: p.id, path: folder() } : false,
+    args => call("editor.list", args),
+  );
+  const [comment, setComment] = createSignal<string | null>(null);
+  const [notes, setNotes] = createSignal<string[]>([]);
+  function selection() {
     if (!view) return;
     const { from, to } = view.state.selection.main;
     const doc = view.state.doc;
@@ -128,9 +136,59 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     const snippet = from === to ? start.text : doc.sliceString(from, to);
     if (snippet.length > 50000) return toast("Select a smaller range", "error");
     const location = file() + ":" + start.number + "-" + doc.lineAt(Math.max(from, to - 1)).number;
-    setHandoff({ sid: p.id, files: [], text: location + (dirty() ? " (unsaved)" : "") + "\n\n```\n" + snippet + "\n```\n\n" });
+    return location + (dirty() ? " (unsaved)" : "") + "\n\n```\n" + snippet + "\n```\n\n";
+  }
+  function ask(text = selection()) {
+    if (!text) return;
+    setHandoff({ sid: p.id, files: [], text });
     focusPane("main");
   }
+
+  let browser!: HTMLDivElement;
+  let windowKey = 0;
+  function navigateFiles(e: KeyboardEvent) {
+    if (e.ctrlKey && e.key === "w") {
+      windowKey = Date.now() + 1200;
+      e.preventDefault();
+      return;
+    }
+    if (Date.now() < windowKey && ["h","l"].includes(e.key)) {
+      windowKey = 0;
+      e.preventDefault();
+      if (e.key === "l") view?.focus();
+      else {
+        setBrowse(true);
+        queueMicrotask(() => browser?.querySelector("button")?.focus());
+      }
+      return;
+    }
+    if (!browser?.contains(e.target as Node) || !["j","k","ArrowDown","ArrowUp"].includes(e.key)) return;
+    const entries = Array.from(browser.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"));
+    const next = entries.indexOf(e.target as HTMLButtonElement) + (["j","ArrowDown"].includes(e.key) ? 1 : -1);
+    e.preventDefault();
+    entries[next]?.focus();
+  }
+  let prefix = "";
+  let deadline = 0;
+  function leader(e: KeyboardEvent) {
+    if (!view || !keyboard() || st.sessions[p.id]?.view !== "chat" || getCM(view)?.state.vim?.insertMode ||
+        e.ctrlKey || e.metaKey || e.altKey || e.isComposing || !(e.target instanceof Node && view.dom.contains(e.target))) return;
+    if (Date.now() > deadline) prefix = "";
+    const key = prefix + e.key;
+    prefix = "";
+    if (key === " " || key === " a") {
+      prefix = key;
+      deadline = Date.now() + 1500;
+    } else if (key === " av") ask();
+    else if (key === " ac") setComment(selection() || null);
+    else if (key === " as") newChatTab(p.id, selection() || "");
+    else if (key === " am" && notes().length) { ask(notes().join("\n\n")); setNotes([]); }
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+  onMount(() => host.addEventListener("keydown", leader, true));
+  onCleanup(() => host.removeEventListener("keydown", leader, true));
 
   function warn(e: BeforeUnloadEvent) {
     if (modified().size) {
@@ -144,12 +202,26 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     for (const b of buffers.values()) b.view.destroy();
     window.removeEventListener("beforeunload", warn);
   });
+  createEffect(() => {
+    const target=editorTarget();
+    if (!target || target.id!==p.id || !p.visible || busy()) return;
+    setEditorTarget(undefined);
+    input.value=target.path;
+    void open().then(()=>{
+      if(disposed || !view || file()!==target.path || !target.line) return;
+      const doc=view.state.doc;
+      const line=doc.line(Math.min(doc.lines,target.line));
+      const anchor=Math.min(line.to,line.from+(target.column??1)-1);
+      const head=target.endLine?doc.line(Math.min(doc.lines,target.endLine)).to:anchor;
+      view.dispatch({selection:{anchor,head},effects:EditorView.scrollIntoView(anchor,{y:"center"})});
+    });
+  });
   let restored = false;
   createEffect(() => {
     if (p.visible && !restored) {
       restored = true;
       const path = localStorage.getItem(recentKey);
-      if (path) {
+      if (path && !input.value) {
         input.value = path;
         void open();
       }
@@ -167,6 +239,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
       classList={{ hidden: !p.visible }}
       aria-label="Session editor"
       onKeyDown={(e) => {
+        navigateFiles(e);
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
           e.preventDefault();
           void save();
@@ -179,7 +252,8 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
           void open();
         }}
       >
-        <input ref={input} aria-label="File path" placeholder="Path relative to session" disabled={busy()} />
+        <button class="btn" type="button" aria-expanded={browse()} onClick={() => setBrowse(!browse())}>Files</button>
+        <input ref={input} aria-label="File path" placeholder="Open file…" disabled={busy()} />
         <button class="btn" disabled={busy()}>
           Open
         </button>
@@ -197,6 +271,39 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
           Vim {keyboard() ? "on" : "off"}
         </button>
       </form>
+      <Show when={browse()}>
+        <div class="file-browser" ref={browser} title="J/K to move · Enter to open · Ctrl+W H/L to change focus">
+          <button class="muted" onClick={() => void refetch()} title="Refresh">{st.sessions[p.id]?.cwd}/{folder()} ↻</button>
+          <Show when={folder()}><button onClick={() => setFolder(folder().split("/").slice(0,-1).join("/"))}>↑ ..</button></Show>
+          <Show when={entries.error}><span class="error-text">{String(entries.error)}</span></Show>
+          <For each={entries()}>{entry =>
+            <button disabled={busy() || entries.loading} onClick={() => {
+              const path = [folder(), entry.name].filter(Boolean).join("/");
+              if (entry.directory) setFolder(path);
+              else { input.value = path; void open(); }
+            }}>{entry.directory ? "▸ " : ""}{entry.name}</button>
+          }</For>
+        </div>
+      </Show>
+      <Show when={comment()}>{snippet =>
+        <form onSubmit={e => {
+          e.preventDefault();
+          const note = String(new FormData(e.currentTarget).get("note") ?? "").trim();
+          if (note) setNotes([...notes(), snippet() + note]);
+          setComment(null);
+          view?.focus();
+        }}>
+          <input required name="note" ref={el => queueMicrotask(() => el.focus())} placeholder={"Comment on " + snippet().split("\n")[0]} />
+          <button class="btn">Add</button>
+          <button class="btn" type="button" onClick={() => setComment(null)}>Cancel</button>
+        </form>
+      }</Show>
+      <Show when={notes().length}>
+        <div class="editor-tools">
+          <button class="btn" title="Space A M" onClick={() => { ask(notes().join("\n\n")); setNotes([]); }}>Add {notes().length} comments to chat</button>
+          <button class="btn" onClick={() => setNotes(notes().slice(0,-1))}>Undo last</button>
+        </div>
+      </Show>
       <Show when={paths().length}>
         <div class="buffer-strip" role="group" aria-label="Open files">
           <For each={paths()}>
@@ -221,7 +328,9 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
             {file()}
           </span>
           <Show when={st.sessions[p.id]?.view === "chat"}>
-            <button class="btn" disabled={busy()} onClick={ask}>
+            <button class="btn" title="Space A S" onClick={() => newChatTab(p.id, selection() || "")}>Ask in side chat</button>
+            <button class="btn" title="Space A C" onClick={() => setComment(selection() || null)}>Comment</button>
+            <button class="btn" title="Space A V" disabled={busy()} onClick={() => ask()}>
               Add to chat
             </button>
           </Show>

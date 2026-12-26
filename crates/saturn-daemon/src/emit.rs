@@ -5,6 +5,7 @@ use serde::Serialize;
 use tokio::sync::mpsc::UnboundedSender;
 
 pub struct Client {
+    pub(crate) uploads: crate::uploads::Uploads,
     pub id: u64,
     pub relay: std::sync::atomic::AtomicBool,
     pub tx: UnboundedSender<String>,
