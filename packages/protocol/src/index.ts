@@ -373,7 +373,7 @@ export interface WikiStatus {
   remote: string | null;
   projectId: string | null;
   sync: { at: string | null; lastRun: number | null; lastResult: string | null };
-  maintainer: { run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
+  maintainer: { model: string | null; prAuto: boolean; run: string | null; at: string | null; lastRun: number | null; lastSession: string | null };
 }
 
 /** Another saturnd from [machines.<name>], with its token read from `token` or `token_file`. */
@@ -1090,7 +1090,7 @@ export interface Methods {
   "worktrees.clean": { params: Record<string, never>; result: { removed: string[] } };
   "wiki.status": { params: Record<string, never>; result: WikiStatus };
   "wiki.setup": {
-    params: { path: string; remote?: string | null; syncAt?: string | null; maintainerRun?: string | null; maintainerAt?: string | null };
+    params: { path: string; remote?: string | null; syncAt?: string | null; prAuto?: boolean; maintainerModel?: string | null; maintainerRun?: string | null; maintainerAt?: string | null };
     result: WikiStatus;
   };
   "wiki.sync": { params: Record<string, never>; result: WikiStatus };

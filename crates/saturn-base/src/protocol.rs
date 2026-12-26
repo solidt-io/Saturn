@@ -715,6 +715,9 @@ pub struct WikiSync {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct WikiMaintainer {
+    pub model: Option<String>,
+    #[serde(default)]
+    pub pr_auto: bool,
     pub run: Option<String>,
     pub at: Option<String>,
     pub last_run: Option<i64>,

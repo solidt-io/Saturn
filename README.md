@@ -510,12 +510,16 @@ remote = "git@github.com:you/wiki.git"   # backup and sharing between machines
 at = "03:30"                             # daily commit + pull --rebase + push
 
 [wiki.maintainer]
-run = "claude -p --permission-mode acceptEdits {prompt}"
+pr_auto = false
+run = "claude -p --permission-mode acceptEdits --model {model} {prompt}"
+model = "sonnet"
 at = "03:00"
 # prompt = "..."                         # default: merge duplicates, fix links, keep index.md current
 ```
 
 - **Sync** commits as "Saturn", runs `pull --rebase --autostash`, then pushes. Each machine running saturnd does the same, so the remote is how servers share the wiki. If you only want a local history, leave out `remote`.
+- Enable **LLM Wiki** in Wiki settings to configure a bot on this machine. Choose an agent and model with the chat model picker. The bot defaults to the first available preset at 03:00 local time. The picker offers Claude Code, Codex, Pi, Gemini, OpenCode and Cursor when configured. Picking a model replaces a custom command. Sign in to the CLI first or replace the command. Clear the time for manual runs. Turning it off clears the command and schedule.
+- **PR Auto** refreshes Forge before each bot run and asks the bot to update `pull-requests.md` with up to 100 open PRs from your Forge inbox. Repository names, PR numbers and status from all accounts go to the configured model and may be shared through wiki sync. If any account fails, Saturn skips the PR snapshot. No PR actions are requested.
 - **Maintainer** is any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, so you can open it and read what it did. Saturn syncs when it finishes.
 - Missed runs, for example while the laptop was asleep, catch up within 12 hours. **Sync now** and **Run maintainer** are on the Wiki page, and also available as `saturn wiki sync` and `saturn wiki maintain`.
 - The **Wiki** page lists the pages and edits them as markdown, with a preview. Project tasks live under **Tasks**. If a page changed on disk after you opened it, for example because an agent edited it, saving is refused instead of overwriting; reload and edit again.

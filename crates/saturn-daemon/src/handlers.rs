@@ -492,6 +492,9 @@ struct SkillName {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WikiSetup {
+    #[serde(default, deserialize_with = "double_option")]
+    maintainer_model: Option<Option<String>>,
+    pr_auto: Option<bool>,
     path: String,
     #[serde(default, deserialize_with = "double_option")]
     remote: Option<Option<String>>,
@@ -1522,8 +1525,22 @@ impl Core {
                     if let Some(at) = a.sync_at {
                         set_or_remove(sub_table(raw, &["wiki", "sync"]), "at", at);
                     }
-                    if a.maintainer_run.is_some() || a.maintainer_at.is_some() {
+                    if a.maintainer_model.is_some()
+                        || a.pr_auto.is_some()
+                        || a.maintainer_run.is_some()
+                        || a.maintainer_at.is_some()
+                    {
                         let m = sub_table(raw, &["wiki", "maintainer"]);
+                        if let Some(model) = a.maintainer_model {
+                            set_or_remove(m, "model", model);
+                        } else if a.maintainer_run.as_ref().is_some_and(|run| {
+                            !run.as_ref().is_some_and(|cmd| cmd.contains("{model}"))
+                        }) {
+                            m.remove("model");
+                        }
+                        if let Some(enabled) = a.pr_auto {
+                            m.insert("pr_auto".into(), toml::Value::Boolean(enabled));
+                        }
                         if let Some(run) = a.maintainer_run {
                             set_or_remove(m, "run", run);
                         }
@@ -1545,7 +1562,7 @@ impl Core {
                 c.run_sync(&path, &format!("wiki: sync {at}"));
                 ok(c.wiki_status())
             }
-            "wiki.maintain" => ok(c.maintain()?),
+            "wiki.maintain" => ok(c.maintain().await?),
             "chat.cacheIndex" => {
                 let loaded: std::collections::HashSet<_> =
                     c.chat.loaded_ids().into_iter().collect();

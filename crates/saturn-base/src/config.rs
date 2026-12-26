@@ -8,6 +8,8 @@ use crate::protocol::{AgentDef, ChatDriver, DEFAULT_PORT, ForgeKind, MachineInfo
 
 #[derive(Clone, Debug)]
 pub struct Maintainer {
+    pub model: Option<String>,
+    pub pr_auto: bool,
     pub run: Option<String>,
     pub at: Option<String>,
     pub prompt: String,
@@ -319,6 +321,11 @@ pub fn parse_config(raw: &Table) -> Config {
             remote: str_of(sync, "remote"),
             sync_at: str_of(sync, "at"),
             maintainer: Maintainer {
+                model: str_of(maint, "model"),
+                pr_auto: maint
+                    .get("pr_auto")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
                 run: str_of(maint, "run"),
                 at: str_of(maint, "at"),
                 prompt: str_of(maint, "prompt").unwrap_or_else(|| DEFAULT_MAINTAINER_PROMPT.into()),
