@@ -2,7 +2,7 @@ const { app, dialog, shell } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 const semver = require("semver");
-const { latest } = require("./channels.cjs");
+const { findRelease } = require("./channels.cjs");
 const repo = require("./package.json").saturnRepository || "solidt-io/Saturn";
 const version = app.getVersion();
 const preference = path.join(app.getPath("userData"), "desktop-channel");
@@ -28,12 +28,7 @@ async function check(requested) {
       fs.writeFileSync(preference, requested);
       channel = requested;
     }
-    const response = await fetch(
-      "https://api.github.com/repos/" + repo + "/releases?per_page=100",
-      { signal: AbortSignal.timeout(20000) },
-    );
-    if (!response.ok) throw Error("GitHub returned HTTP " + response.status);
-    const release = latest(await response.json(), channel);
+    const release = await findRelease(repo, channel);
     if (!release) return "No desktop release on this channel yet.";
     if (!semver.gt(release.version, version))
       return "No newer " + channel + " build available.";

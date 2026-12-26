@@ -6,10 +6,10 @@ A desktop workspace for coding agents with keyboard shortcuts and mouse controls
 
 Saturn has two parts:
 
-- **saturnd** is a small headless daemon. It owns the PTYs, git worktrees, test runs, usage polling and the wiki schedule. Sessions keep running when the window closes. You can run it on a server and connect from elsewhere.
-- **Saturn desktop** is a lean Solid + xterm.js client in a small Rust host ([wry](https://github.com/tauri-apps/wry) + tao) around the system WebKitGTK, instead of a bundled Chromium. It talks to saturnd over a WebSocket, and so does the `saturn` CLI. The desktop host is Linux only for now.
+- **saturnd** is a small headless daemon. It owns the PTYs, git worktrees, test runs, usage polling and the wiki schedule. With a persistent service, sessions keep running when the window closes. You can run it on a server and connect from elsewhere.
+- **Saturn desktop** is a Solid + xterm.js client. The Linux service installation uses a Rust host with [wry](https://github.com/tauri-apps/wry), tao and WebKitGTK. The Linux AppImage, macOS DMG and Windows installer use Electron with the same renderer. Both clients and the `saturn` CLI connect to saturnd over WebSocket.
 
-saturnd, the CLI and the desktop host are Rust; the UI is TypeScript.
+The daemon, CLI and native Linux host use Rust. The UI uses TypeScript.
 
 ```
 crates/
@@ -21,7 +21,8 @@ crates/
   saturn-tools/     settle, wiki, keybindings
   saturn-daemon/    saturnd: sessions, PTYs, sqlite, the WebSocket server
   saturn-cli/       the saturn CLI, its client and the MCP server
-  saturn-desktop/   the desktop host
+  saturn-desktop/   the native Linux desktop host
+packaging/desktop/   Electron host, installer configuration and release channels
 packages/
   protocol/   shared types, RPC method map, WebSocket client for the UI
   desktop/    Solid renderer (src/) and its e2e tests
@@ -44,7 +45,7 @@ To install it for yourself on Linux, run `scripts/install.sh` from the checkout,
 
 ### Desktop packages and release channels
 
-[Desktop release](https://github.com/solidt-io/Saturn/actions/workflows/desktop-release.yml) packages the shared desktop UI and a private copy of saturnd. Linux gets an x86-64 AppImage, macOS an Apple Silicon DMG and Windows an x64 installer. Windows runs local projects in the default WSL 2 distribution (use Ubuntu 24.04). Alternatively set `SATURN_URL` to a trusted WebSocket endpoint and `SATURN_TOKEN` to its token to use an existing daemon. Use wss outside loopback. The packaged app has its own data directory and stops its local service when the window closes. Linux users who want the persistent systemd service and native WebKit features can continue using the installation above.
+[Desktop release](https://github.com/solidt-io/Saturn/actions/workflows/desktop-release.yml) packages the shared desktop UI and a private copy of saturnd. Linux gets an x86-64 AppImage, macOS an Apple Silicon DMG and Windows an x64 installer. Windows runs local projects in the default WSL 2 distribution (use Ubuntu 24.04). Alternatively set `SATURN_URL` to a trusted WebSocket endpoint and `SATURN_TOKEN` to its token to use an existing daemon. Use wss outside loopback. The packaged app has its own data directory and stops its local service when the window closes. The packaged app does not yet include the native Linux browser, capture or voice integrations. The Linux installation above retains those integrations and the persistent systemd service.
 
 On main, select **Run workflow** and choose a channel.
 

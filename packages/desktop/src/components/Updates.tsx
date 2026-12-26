@@ -127,6 +127,7 @@ function Agent(p: { key: string; a: AgentUpdate }) {
 }
 
 function MachineUpdates(p: { key: string; name: string }) {
+  const bundled = () => !p.key && st.bundledService;
   const u = () => st.updates[p.key];
   const running = () => u()?.job?.state === "running";
   const update = async () => {
@@ -151,7 +152,7 @@ function MachineUpdates(p: { key: string; name: string }) {
       <div class="update-head">
         <span class="update-icon">{machineIcon(p.name)}</span>
         <span class="machine-title">{p.name}</span>
-        <Show when={u()}>
+        <Show when={u() && !bundled()} fallback={<Show when={bundled()}><span class="update-muted">Included with desktop</span></Show>}>
           <span class="update-muted">{buildText(u()!.current)}</span>
           <Channel key={p.key} u={u()!} busy={running()} />
         </Show>
@@ -166,6 +167,7 @@ function MachineUpdates(p: { key: string; name: string }) {
           </p>
         }
       >
+        <Show when={!bundled()}>
         <div class="update-saturn">
           <Show when={running()}>
             <p class="update-status">
@@ -230,6 +232,7 @@ function MachineUpdates(p: { key: string; name: string }) {
             </Show>
           </div>
         </div>
+        </Show>
         <Show when={u()!.agents.length}>
           <ul class="update-agents" aria-label={`Agent CLIs on ${p.name}`}>
             <For each={u()!.agents}>{(a) => <Agent key={p.key} a={a} />}</For>
@@ -243,35 +246,60 @@ function MachineUpdates(p: { key: string; name: string }) {
   );
 }
 
-function DesktopUpdates(){
+function DesktopUpdates() {
   const updater = window.saturnHost!.desktopUpdates!;
-  const [state,{refetch}] = createResource(()=>updater.info());
-  const [message,setMessage] = createSignal("");
-  const [busy,setBusy] = createSignal(false);
-  async function check(channel:"stable"|"nightly"){
-    if (channel==="nightly" && state()?.channel!=="nightly" && !(await confirmSheet({
-      title:"Switch to Nightly?",body:"Nightly builds may break. Switching back waits for a newer stable build.",ok:"Switch"
-    }))) return;
+  const [state, { refetch }] = createResource(() => updater.info());
+  const [message, setMessage] = createSignal("");
+  const [busy, setBusy] = createSignal(false);
+
+  async function check(channel: "stable" | "nightly") {
+    if (channel === "nightly" && state()?.channel !== "nightly") {
+      const confirmed = await confirmSheet({
+        title: "Switch to Nightly?",
+        body: "Nightly builds may break. Switching back waits for a newer stable build.",
+        ok: "Switch",
+      });
+      if (!confirmed) return;
+    }
     setBusy(true);
     setMessage("Checking GitHub Releases…");
-    try { setMessage(await updater.check(channel)); }
-    catch (e) {setMessage(String(e))}
-    finally {setBusy(false);void refetch()}
+    try {
+      setMessage(await updater.check(channel));
+    } catch (e) {
+      setMessage(String(e));
+    } finally {
+      setBusy(false);
+      void refetch();
+    }
   }
-  return <section class="update-machine">
-    <strong>Desktop app · {state()?.version}</strong>
-    <div class="update-actions">
-      <select aria-label="Desktop release channel" disabled={busy()} value={state()?.channel??"stable"} onChange={e=>{
-        const choice=e.currentTarget.value;
-        e.currentTarget.value=state()?.channel??"stable";
-        void check(choice==="nightly"?"nightly":"stable");
-      }}>
-        <option value="stable">Stable</option><option value="nightly">Nightly</option>
-      </select>
-      <button class="btn small" disabled={busy()||!state()} onClick={()=>void check(state()!.channel)}>Check desktop</button>
-    </div>
-    <p class="update-muted">{message()}</p>
-  </section>;
+
+  return (
+    <section class="update-machine" aria-label="Desktop app">
+      <div class="update-head">
+        <span class="machine-title">Desktop app</span>
+        <span class="update-muted">{state()?.version}</span>
+        <span class="update-channel">
+          <select
+            aria-label="Desktop release channel"
+            disabled={busy() || !state()}
+            value={state()?.channel ?? "stable"}
+            onChange={(e) => {
+              const choice = e.currentTarget.value;
+              e.currentTarget.value = state()?.channel ?? "stable";
+              void check(choice === "nightly" ? "nightly" : "stable");
+            }}
+          >
+            <option value="stable">Stable</option>
+            <option value="nightly">Nightly</option>
+          </select>
+        </span>
+        <button class="btn small" disabled={busy() || !state()} onClick={() => void check(state()!.channel)}>
+          Check desktop
+        </button>
+      </div>
+      <Show when={message()}><p class="update-status">{message()}</p></Show>
+    </section>
+  );
 }
 
 export function UpdatesSheet() {

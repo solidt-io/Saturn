@@ -139,8 +139,8 @@ export interface BrowserHost {
 
 export interface Host {
   desktopUpdates?: {
-    info(): Promise<{version:string; channel:"stable"|"nightly"; busy:boolean}>;
-    check(channel:"stable"|"nightly"): Promise<string>;
+    info(): Promise<{ version: string; channel: "stable" | "nightly"; busy: boolean }>;
+    check(channel: "stable" | "nightly"): Promise<string>;
   };
   voice?: { start(): Promise<number>; stop(id: number, discard: boolean): Promise<string> };
   browser?: BrowserHost;
@@ -228,6 +228,7 @@ export interface State {
   machines: Record<string, Machine>;
   owner: Record<string, string>;
   machinesOpen: boolean;
+  bundledService: boolean;
   updatesOpen: boolean;
   /** Each machine's update status; "" is this machine. */
   updates: Record<string, UpdateStatus>;
@@ -365,6 +366,7 @@ export const [st, setSt] = createStore<State>({
   machines: {},
   owner: {},
   machinesOpen: false,
+  bundledService: false,
   updatesOpen: false,
   updates: {},
   updatesUnsupported: {},
@@ -580,6 +582,7 @@ export async function init(): Promise<void> {
     return;
   }
   const c = await host.connection();
+  setSt("bundledService", !!host.desktopUpdates && c.local);
   localUrl = c.url;
   localToken = c.token;
   if (c.error) setSt("error", c.error);

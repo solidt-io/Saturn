@@ -20,3 +20,13 @@ test("nightly uses numeric prerelease order and never falls back to Android", ()
   );
   assert.equal(latest(releases.slice(0, 2), "nightly"), undefined);
 });
+test("an older stable release is still visible after 100 nightly releases", async () => {
+  const { findRelease } = require("./channels.cjs");
+  const release = await findRelease("org/Saturn", "stable", async (url) => {
+    const page = new URL(url).searchParams.get("page");
+    return Response.json(
+      page === "1" ? Array(100).fill(releases[5]) : releases,
+    );
+  });
+  assert.equal(release.version, "0.1.10");
+});

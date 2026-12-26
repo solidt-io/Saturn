@@ -40,6 +40,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: bash packaging/desktop/plan.check.sh
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -136,6 +137,13 @@ jobs:
       - name: Launch the packaged Linux application
         if: runner.os == 'Linux'
         run: timeout 60 xvfb-run -a release/linux-unpacked/saturn-desktop --no-sandbox --disable-gpu --saturn-smoke
+      - name: Launch the packaged macOS application
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          apps=(release/mac*/Saturn.app)
+          codesign --verify --deep --strict "${apps[0]}"
+          "${apps[0]}/Contents/MacOS/Saturn" --saturn-smoke
       - name: Verify the update feed and installer
         run: |
           feed=latest

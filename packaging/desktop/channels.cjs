@@ -20,4 +20,21 @@ function latest(releases, channel) {
     })
     .sort((a, b) => semver.rcompare(a.version, b.version))[0];
 }
-module.exports = { latest };
+// Both platforms publish nightlies. A stable release can be several pages back.
+async function findRelease(repo, channel, request = fetch) {
+  const signal = AbortSignal.timeout(20000);
+  for (let page = 1; ; page++) {
+    const response = await request(
+      "https://api.github.com/repos/" +
+        repo +
+        "/releases?per_page=100&page=" +
+        page,
+      { signal },
+    );
+    if (!response.ok) throw Error("GitHub returned HTTP " + response.status);
+    const releases = await response.json();
+    const found = latest(releases, channel);
+    if (found || releases.length < 100) return found;
+  }
+}
+module.exports = { latest, findRelease };

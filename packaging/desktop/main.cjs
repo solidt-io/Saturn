@@ -112,6 +112,11 @@ async function start() {
   handle("checkUpdates", (channel) => updates.check(channel));
   await win.loadFile(index);
   if (smoke) {
+    const desktop = await win.webContents.executeJavaScript(
+      "window.saturnHost.desktopUpdates.info()",
+    );
+    if (desktop.version !== app.getVersion())
+      throw Error("Desktop bridge failed");
     const health = await fetch(conn.url.replace("ws:", "http:") + "/health");
     if (!(await health.json()).ok) throw Error("Daemon health check failed");
     for (let i = 0; i < 60; i++) {
