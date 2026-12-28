@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use regex::Regex;
+use saturn_base::agents::shared_codex_home;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort, Tone,
@@ -300,6 +301,12 @@ pub fn codex_access_args(access: Access) -> Vec<String> {
     match access {
         Access::Full => vec!["--dangerously-bypass-approvals-and-sandbox".into()],
         Access::Auto => vec!["--approve-for-me".into()],
+        Access::Readonly => vec![
+            "--sandbox".into(),
+            "read-only".into(),
+            "--ask-for-approval".into(),
+            "never".into(),
+        ],
         Access::Ask => Vec::new(),
     }
 }
@@ -325,6 +332,7 @@ fn codex_policy(access: Access) -> Json {
         Access::Auto => {
             json!({ "approvalPolicy": "on-request", "sandbox": "workspace-write", "approvalsReviewer": "auto_review" })
         }
+        Access::Readonly => json!({ "approvalPolicy": "never", "sandbox": "read-only" }),
         Access::Ask => json!({ "approvalPolicy": "on-request", "sandbox": "workspace-write" }),
     };
     obj(&v).clone()
@@ -360,11 +368,19 @@ impl Wire {
 
 /// The socket of Codex's shared app-server, which its CLI also uses. None when this Codex has none.
 async fn daemon_socket(o: &DriverOpts) -> Option<String> {
+    let home = o.env.get("CODEX_HOME");
+    // The daemon found through a home that shares state answers with the other home's login.
+    if home.is_some_and(|h| shared_codex_home(h).is_some()) {
+        return None;
+    }
     let mut cmd = tokio::process::Command::new(&o.bin);
     cmd.args(["app-server", "daemon", "start"])
         .current_dir(&o.cwd)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
+    if let Some(home) = home {
+        cmd.env("CODEX_HOME", home);
+    }
     let out = tokio::time::timeout(Duration::from_secs(30), cmd.output())
         .await
         .ok()?
@@ -505,6 +521,7 @@ struct State {
     pending: HashMap<u64, Reply>,
     requests: HashMap<String, Request>,
     thread: String,
+    plan_model: Option<String>,
     effort: Option<Effort>,
     turn: Option<String>,
     prediction: Option<String>,
@@ -540,6 +557,7 @@ impl CodexDriver {
                 pending: HashMap::new(),
                 requests: HashMap::new(),
                 thread: String::new(),
+                plan_model: None,
                 effort: None,
                 turn: None,
                 prediction: None,
@@ -735,6 +753,13 @@ impl Shared {
             .lock()
             .map(|mut st| {
                 st.thread = id;
+                if o.plan {
+                    st.plan_model = Some(if res.str("model").is_empty() {
+                        o.model.clone().unwrap_or_default()
+                    } else {
+                        res.str("model").to_string()
+                    });
+                }
                 st.effort = effort;
                 std::mem::take(&mut st.queue)
             })
@@ -788,6 +813,12 @@ impl Shared {
             }
             // Sent after each model request; a resumed thread may repeat the last one before any turn runs.
             "thread/tokenUsage/updated" if st.turn.is_some() => {
+                let usage = params.obj("tokenUsage");
+                log.context(
+                    usage.obj("last").val("totalTokens").as_u64(),
+                    usage.val("modelContextWindow").as_u64(),
+                    false,
+                );
                 if let Some(u) = codex_usage(params.obj("tokenUsage").obj("last")) {
                     (self.hooks.usage)(vec![u]);
                 }
@@ -830,6 +861,11 @@ impl Shared {
                 else {
                     return;
                 };
+                if method == "item/completed"
+                    && params.obj("item").str("type") == "contextCompaction"
+                {
+                    log.context(None, None, true);
+                }
                 let prev = log.get(it.id()).cloned();
                 match (&mut it, &prev) {
                     (
@@ -960,15 +996,22 @@ impl Shared {
                 .iter()
                 .map(|i| json!({ "type": "localImage", "path": i.path })),
         );
-        let (thread, effort) = self
+        let (thread, effort, plan_model) = self
             .state
             .lock()
-            .map(|st| (st.thread.clone(), st.effort))
+            .map(|st| (st.thread.clone(), st.effort, st.plan_model.clone()))
             .unwrap_or_default();
         let mut params = json!({ "threadId": thread, "input": input });
         // Resuming an already loaded shared thread keeps its running configuration.
         if let Some(effort) = effort {
             params["effort"] = json!(effort);
+        }
+        if let Some(model) = plan_model.filter(|s| !s.is_empty()) {
+            let mut settings = json!({"model":model});
+            if let Some(e) = effort {
+                settings["reasoning_effort"] = json!(e.as_str());
+            }
+            params["collaborationMode"] = json!({"mode":"plan","settings":settings});
         }
         let rx = self.request("turn/start", params);
         let s = self.clone();
@@ -1007,6 +1050,20 @@ impl Driver for CodexDriver {
         }
         drop(st);
         s.start_turn(p);
+        Ok(())
+    }
+
+    fn compact(&self) -> anyhow::Result<()> {
+        let s = self.shared.clone();
+        let thread = s.state.lock().unwrap().thread.clone();
+        let rx = s.request("thread/compact/start", json!({"threadId":thread}));
+        tokio::spawn(async move {
+            if let Err(e) = rx.await.unwrap_or_else(|_| Err("Codex stopped".into()))
+                && let Ok(mut log) = s.hooks.log.lock()
+            {
+                log.notice(&e, Tone::Error);
+            }
+        });
         Ok(())
     }
 
@@ -1083,6 +1140,13 @@ impl Driver for CodexDriver {
             && let Some(w) = w.as_ref()
         {
             w.close();
+        }
+    }
+
+    fn pid(&self) -> Option<u32> {
+        match self.shared.wire.lock().ok()?.as_ref()? {
+            Wire::Proc(process) => process.pid(),
+            Wire::Ws(_) => None,
         }
     }
 

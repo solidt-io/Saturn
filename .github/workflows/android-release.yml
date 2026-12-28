@@ -1,0 +1,131 @@
+name: Android release
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Android release channel
+        type: choice
+        options: [nightly, stable]
+        default: nightly
+        required: true
+  schedule:
+    - cron: "40 3 * * *"
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            last=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '[.[] | select(.tag_name | startswith("android-"))][0].target_commitish')
+            if [ "$last" = "$GITHUB_SHA" ]; then exit 0; fi
+          fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      code: ${{ steps.version.outputs.code }}
+    env:
+      EXPO_PUBLIC_SATURN_REPOSITORY: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - run: bun install --frozen-lockfile
+      - run: |
+          bun --filter @saturn/mobile typecheck
+          bun test packages/mobile/test tests/android.test.ts tests/apple.test.ts
+      - id: version
+        run: echo "code=$(($(date +%s) - 1577836800))" >> "$GITHUB_OUTPUT"
+      - name: Build ARM64 package
+        working-directory: packages/mobile
+        env:
+          NODE_ENV: production
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          node node_modules/expo/bin/cli prebuild --platform android --no-install
+          cd android
+          sed -i "s/^[[:space:]]*versionCode 1$/        versionCode $VERSION_CODE/" app/build.gradle
+          grep -F "versionCode $VERSION_CODE" app/build.gradle
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a --max-workers=3
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android
+          path: packages/mobile/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: android-release
+    permissions:
+      contents: write
+    env:
+      CODE: ${{ needs.build.outputs.code }}
+    steps:
+      # No checkout or project scripts on the signing runner.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: android
+      - name: Sign and verify
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          test -x "$tools"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf %s "$KEYSTORE" | base64 -d > "$key"
+          unset KEYSTORE
+          "$tools" sign --ks "$key" --ks-pass env:STORE_PASSWORD --ks-key-alias saturn --out signed.apk app-release.apk
+          unset STORE_PASSWORD
+          "$tools" verify --print-certs signed.apk > cert
+          signer=$(awk '/certificate SHA-256 digest:/ {print $NF}' cert)
+          [[ "$signer" =~ ^[0-9a-f]{64}$ ]]
+          "${tools%/*}/aapt" dump badging signed.apk > info
+          grep -F "package: name='dev.saturn.mobile' versionCode='$CODE'" info
+          mv signed.apk "Saturn-arm64-v8a-${signer:0:16}.apk"
+      - name: Publish Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          flags=(--prerelease)
+          channel=Nightly
+          if [ "${{ inputs.channel }}" = stable ]; then flags=(); channel=Stable; fi
+          gh release create "android-$CODE" "${flags[@]}" Saturn-arm64-v8a-*.apk --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Saturn for Android · $channel · $CODE" \
+            --notes "ARM64 Android build. After installing, select Machines → Android updates → Use GitHub Releases. Android requires the same signing key for upgrades. Update your Hub for the latest mobile features."

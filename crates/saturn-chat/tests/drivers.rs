@@ -11,7 +11,7 @@ use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatDriver, ChatItem, ChatState, Effort, Session,
     SessionKind, SessionStatus, SessionView, Tone,
 };
-use saturn_chat::detect::{detect_agent, procs};
+use saturn_chat::detect::{detect_agent, session_procs};
 use saturn_chat::{AgentOpts, ChatEvent, ChatHub, HubHost, McpServer, Prompt, resume_argv};
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -22,8 +22,12 @@ struct Env {
     acp: PathBuf,
     codex: PathBuf,
     pi: PathBuf,
+    /// Codexes with the shared app-server, each listening on its own socket.
+    codex_daemon: PathBuf,
+    codex_linked: PathBuf,
 }
 
+/// The scripts are all written here, since one written while another test forks can be "text file busy" when it is run.
 /// One config dir for the whole binary: the hub reads Claude's transcripts from CLAUDE_CONFIG_DIR, so it is set once, before any test starts an agent.
 fn env() -> &'static Env {
     static ENV: OnceLock<Env> = OnceLock::new();
@@ -55,7 +59,20 @@ fn env() -> &'static Env {
         let threads = root.join("codex-threads");
         let pi_fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-pi.mjs");
         let pi_dir = root.join("pi-sessions");
+        let daemon = |name: &str, sock: &str| {
+            wrap(
+                name,
+                &codex_fake,
+                &format!(
+                    "export FAKE_CODEX_DIR={}\nexport FAKE_CODEX_SOCKET={}\n",
+                    threads.display(),
+                    root.join(sock).display()
+                ),
+            )
+        };
         Env {
+            codex_daemon: daemon("bin-codex-daemon", "codex.sock"),
+            codex_linked: daemon("bin-codex-linked", "codex-linked.sock"),
             pi: wrap(
                 "bin-pi",
                 &pi_fake,
@@ -71,20 +88,6 @@ fn env() -> &'static Env {
             root,
         }
     })
-}
-
-/// A Codex with the shared app-server, listening on its own socket.
-fn codex_with_daemon(sock: &Path) -> PathBuf {
-    let e = env();
-    let p = e.root.join(format!(
-        "codex-daemon-{}",
-        sock.file_name().unwrap().to_string_lossy()
-    ));
-    let threads = e.root.join("codex-threads");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fake-codex.mjs");
-    std::fs::write(&p, format!("#!/bin/sh\nexport FAKE_CODEX_DIR={}\nexport FAKE_CODEX_SOCKET={}\nexec bun {} \"$@\"\n", threads.display(), sock.display(), script.display())).unwrap();
-    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-    p
 }
 
 fn session(id: &str, driver: ChatDriver, cwd: &Path, model: Option<&str>) -> Session {
@@ -442,6 +445,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &s,
             Prompt {
+                plan: false,
                 text: "look".into(),
                 images: vec![img.clone()],
             },
@@ -460,6 +464,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &s,
             Prompt {
+                plan: false,
                 text: String::new(),
                 images: vec![img.clone(), img.clone()],
             },
@@ -489,6 +494,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &acp,
             Prompt {
+                plan: false,
                 text: "see".into(),
                 images: vec![img.clone()],
             },
@@ -513,6 +519,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &plain,
             Prompt {
+                plan: false,
                 text: "see".into(),
                 images: vec![img.clone()],
             },
@@ -650,6 +657,7 @@ async fn applies_codex_effort_to_turns_even_if_the_server_keeps_the_old_setting_
     for (i, (effort, label)) in [
         (Effort::High, "effort: high"),
         (Effort::Xhigh, "effort: xhigh"),
+        (Effort::Persistent, "effort: persistent"),
         (Effort::Default, "effort: medium"),
     ]
     .into_iter()
@@ -671,7 +679,7 @@ async fn chats_with_codex_through_its_shared_app_server() {
         "x2",
         ChatDriver::Codex,
         Some("gpt"),
-        codex_opts(&codex_with_daemon(&sock)),
+        codex_opts(&env().codex_daemon),
     );
     codex_chat(&h, &s, " via ws").await;
     let pid_file = PathBuf::from(format!("{}.pid", sock.display()));
@@ -719,6 +727,24 @@ async fn chats_with_codex_through_its_shared_app_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_codex_home_that_shares_state_stays_off_the_shared_app_server() {
+    let h = Harness::new();
+    let (main, linked) = (h.cwd.path().join("main"), h.cwd.path().join("linked"));
+    std::fs::create_dir_all(main.join("sessions")).unwrap();
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(main.join("sessions"), linked.join("sessions")).unwrap();
+    let sock = env().root.join("codex-linked.sock");
+    let mut opts = codex_opts(&env().codex_linked);
+    opts.env
+        .insert("CODEX_HOME".into(), linked.to_string_lossy().into_owned());
+    let s = h.add("x3", ChatDriver::Codex, Some("gpt"), opts);
+    h.hub.send(&s, "hello").unwrap();
+    assert_eq!(texts(&h.idle(&s, 2).await), ["hello", "echo: hello"]);
+    assert!(!sock.exists());
+    h.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn says_why_a_session_has_no_chat_or_terminal_command() {
     let h = Harness::new();
     let mut s = h.add("n1", ChatDriver::Claude, None, claude_opts());
@@ -757,7 +783,7 @@ async fn finds_claude_started_in_a_shell_and_reads_its_conversation() {
     let mut found = None;
     // The CLI registers itself before it writes its transcript.
     for _ in 0..100 {
-        found = detect_agent(pid, &procs());
+        found = detect_agent(pid, &session_procs([pid]));
         s.ref_ = found.as_ref().map(|f| f.ref_.clone());
         if found.is_some() && !h.hub.text(&s).is_empty() {
             break;
@@ -848,10 +874,13 @@ async fn chats_with_pi_asks_through_its_dialogs_and_resumes_the_session() {
     assert_eq!(texts(&st).last().unwrap(), "chose Approve");
 
     let r = h.current(&s).ref_.unwrap();
+    let argv = resume_argv(&h.current(&s), "pi", None).unwrap();
     assert_eq!(
-        resume_argv(&h.current(&s), "pi", None).unwrap(),
-        ["pi", "--session", r.as_str(), "--model", "local/qwen"]
+        &argv[..6],
+        ["pi", "--session", r.as_str(), "--model", "local/qwen", "-e"]
     );
+    assert!(argv[6].ends_with("pi-saturn.ts"));
+    assert_eq!(&argv[7..], ["--saturn-access", "ask"]);
     let before = texts(&st);
     h.hub.stop("p1").await;
     h.hub.forget("p1");
@@ -879,5 +908,24 @@ async fn prediction_is_scoped_to_the_current_codex_turn_and_never_sent() {
         .await;
     assert_eq!(st.suggestion.as_deref(), Some("Run the tests"));
     assert_eq!(users(&st), [("hello".to_string(), None)]);
+    h.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_uses_plan_collaboration_with_the_selected_model_and_effort() {
+    let h = Harness::new();
+    let mut opts = codex_opts(&env().codex);
+    opts.effort = Some(Effort::High);
+    opts.plan = true;
+    opts.access = Access::Readonly;
+    opts.mcp = None;
+    let s = h.add("plan", ChatDriver::Codex, Some("gpt"), opts);
+    h.hub.send(&s, "describe collaboration").unwrap();
+    let state = h.idle(&s, 2).await;
+    let mode: serde_json::Value = serde_json::from_str(texts(&state).last().unwrap()).unwrap();
+    assert_eq!(
+        mode,
+        serde_json::json!({"mode":"plan","settings":{"model":"gpt","reasoning_effort":"high"}})
+    );
     h.hub.shutdown();
 }

@@ -13,6 +13,8 @@ object Endpoints {
   /** Set while the module is loaded, so the app hears of a new endpoint at once. */
   @Volatile var listener: ((String) -> Unit)? = null
 
+  @Volatile var testReceived: ((String) -> Unit)? = null
+
   /** While the app is open it shows what waits on you itself. */
   @Volatile var foreground = false
 

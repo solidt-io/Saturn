@@ -1277,6 +1277,10 @@ impl Driver for AcpDriver {
         self.shared.proc.kill();
     }
 
+    fn pid(&self) -> Option<u32> {
+        self.shared.proc.pid()
+    }
+
     fn alive(&self) -> bool {
         self.shared.running.load(Ordering::SeqCst)
     }

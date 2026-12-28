@@ -1,4 +1,8 @@
-import { createEffect, onCleanup, onMount } from "solid-js";
+import { ownerOf, members } from "../workspaceStore.ts";
+import { focusPane } from "../editors.ts";
+import { normalizeTerminalContextText, type TerminalContextSelection } from "../t3/terminalContext.ts";
+import { terminalSelections, updateSelections } from "../terminalSelections.ts";
+import { createSignal, Show, createEffect, onCleanup, onMount } from "solid-js";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -11,6 +15,20 @@ import { openLink } from "../browser.ts";
 
 export function Terminal(p: { id: string; visible: boolean; focused:boolean; via?: {hub:string|null; name:string} }) {
   let el!: HTMLDivElement;
+  const [selection,select]=createSignal<TerminalContextSelection>();
+  const target=()=>{
+    if(p.via || !p.visible)return;
+    const root=ownerOf(p.id)??p.id;
+    return [root,...members(root)].find(id=>st.sessions[id]?.view==="chat" && !st.sessions[id]?.archived);
+  };
+  let clear=()=>{};
+  function attachSelection(){
+    const id=target(), value=selection();
+    if(!id || !value)return;
+    updateSelections(id,[...terminalSelections(id),value]);
+    clear();
+    focusPane(id===st.active?"main":id);
+  }
 
   onMount(() => {
     const term = new XTerm({
@@ -27,6 +45,13 @@ export function Terminal(p: { id: string; visible: boolean; focused:boolean; via
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon((_e, uri) => openLink(uri)));
     term.open(el);
+    clear=()=>term.clearSelection();
+    term.onSelectionChange(()=>{
+      const pos=term.getSelectionPosition();
+      const text=normalizeTerminalContextText(term.getSelection());
+      select(pos && text ? {terminalId:p.id,terminalLabel:st.sessions[p.id]?.title||"Terminal",
+        lineStart:pos.start.y+1,lineEnd:Math.max(pos.start.y+1,pos.end.y+Number(pos.end.x>0)),text}:undefined);
+    });
     try {
       const gl = new WebglAddon();
       gl.onContextLoss(() => gl.dispose());
@@ -138,5 +163,9 @@ export function Terminal(p: { id: string; visible: boolean; focused:boolean; via
     });
   });
 
-  return <div class="term" classList={{ hidden: !p.visible }} ref={el} />;
+  return <><div class="term" classList={{ hidden: !p.visible }} ref={el} />
+    <Show when={selection() && target()}>{id=>
+      <button class="terminal-attach btn" title={"Add selection to "+st.sessions[id()]?.title}
+        onMouseDown={e=>e.preventDefault()} onClick={attachSelection}>Add to chat</button>
+    }</Show></>;
 }

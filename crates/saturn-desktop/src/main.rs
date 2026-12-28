@@ -360,14 +360,14 @@ fn dispatch(call: Call, proxy: &EventLoopProxy<UserEvent>, parent: &gtk::Applica
             let target = param("target");
             let p = proxy.clone();
             std::thread::spawn(move || {
-                let r = capture::client(&target).and_then(|c| {
+                let r = {
                     // The drawing stays in the picture; the overlay's own frame and hint don't.
                     let _ = p.send_event(UserEvent::OverlayScript(bare(true)));
                     std::thread::sleep(Duration::from_millis(150));
-                    let r = capture::shoot(&c);
+                    let r = capture::shoot(&target);
                     let _ = p.send_event(UserEvent::OverlayScript(bare(false)));
                     r
-                });
+                };
                 reply(r.and_then(|c| serde_json::to_value(c).map_err(|e| e.to_string())));
             });
         }
@@ -510,6 +510,13 @@ fn keep_placed(under: capture::Client, id: u64, proxy: EventLoopProxy<UserEvent>
                 Ok(c) => {
                     let now = (c.at, c.size, c.workspace.clone());
                     if now != last && GENERATION.load(Ordering::SeqCst) == mine {
+                        // wf-recorder crops a fixed rectangle. Avoid sending another window after a move.
+                        if capture::recording() {
+                            let _ = proxy.send_event(UserEvent::Emit(
+                                "capture",
+                                serde_json::json!({"event":"moved"}),
+                            ));
+                        }
                         let _ = capture::place(&over, &c);
                         last = now;
                     }

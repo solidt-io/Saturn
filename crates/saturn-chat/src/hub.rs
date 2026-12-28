@@ -58,6 +58,7 @@ pub fn resume_argv(s: &Session, bin: &str, template: Option<&str>) -> anyhow::Re
         }
         Some(ChatDriver::Pi) => {
             let mut argv = pi_resume_argv(bin, r, s.model.as_deref());
+            argv.extend(crate::pi::pi_access_args(s.access)?);
             argv.extend(effort_args(s.driver, s.effort));
             return Ok(argv);
         }
@@ -146,6 +147,10 @@ impl ChatHub {
                 });
                 let mut log = ChatLog::new(sid, sink);
                 log.handoff = (self.inner.host.handoff)(sid);
+                // A handoff already includes the saved branch or imported conversation.
+                if log.handoff.is_none() {
+                    log.prefix = self.saved(sid);
+                }
                 Arc::new(Mutex::new(log))
             })
             .clone()
@@ -212,7 +217,7 @@ impl ChatHub {
             ChatDriver::Claude => Arc::new(ClaudeDriver::new(opts, hooks)),
             ChatDriver::Acp => Arc::new(AcpDriver::new(opts, hooks)),
             ChatDriver::Codex => Arc::new(CodexDriver::new(opts, hooks)),
-            ChatDriver::Pi => Arc::new(PiDriver::new(opts, hooks)),
+            ChatDriver::Pi => Arc::new(PiDriver::new(opts, hooks)?),
         };
         st.drivers.insert(
             s.id.clone(),
@@ -238,6 +243,13 @@ impl ChatHub {
         Ok(driver)
     }
 
+    pub fn running_pids(&self) -> Vec<(String, u32)> {
+        let drivers: Vec<_> = self.lock().drivers.iter()
+            .map(|(id, d)| (id.clone(), d.driver.clone())).collect();
+        drivers.into_iter().filter(|(_, driver)| driver.alive())
+            .filter_map(|(id, driver)| Some((id, driver.pid()?))).collect()
+    }
+
     /// Do not start a provider process just to mirror its conversation.
     pub fn loaded_ids(&self) -> Vec<String> {
         self.lock().logs.keys().cloned().collect()
@@ -247,6 +259,14 @@ impl ChatHub {
         let log = self.lock().logs.get(sid)?.clone();
         let state = log.lock().ok()?.state();
         (state.ready && !state.busy).then_some(state)
+    }
+
+    fn codex_rollout(&self, s: &Session, id: &str) -> Option<PathBuf> {
+        let home = (self.inner.host.opts)(s)
+            .env
+            .get("CODEX_HOME")
+            .map_or_else(codex_home, PathBuf::from);
+        codex_rollout(id, &home)
     }
 
     /// Read only a known Saturn chat. Never start, resume or attach a provider.
@@ -266,7 +286,7 @@ impl ChatHub {
             Some(ChatDriver::Claude) => {
                 claude_history(&claude_transcript(r, &projects_dir())?, &s.cwd, None)
             }
-            Some(ChatDriver::Codex) => codex_history(&codex_rollout(r, &codex_home())?),
+            Some(ChatDriver::Codex) => codex_history(&self.codex_rollout(s, r)?),
             Some(ChatDriver::Pi) => {
                 pi_history(&pi_session_file(r, &pi_sessions_dir())?, &s.cwd, None)
             }
@@ -299,7 +319,7 @@ impl ChatHub {
                     (Some(ChatDriver::Claude), Some(r)) => claude_transcript(r, &projects_dir()),
                     _ => None,
                 };
-                let mut items = self.saved(&s.id);
+                let mut items = Vec::new();
                 items.extend(
                     file.map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images)))
                         .unwrap_or_default(),
@@ -413,6 +433,17 @@ impl ChatHub {
         }
     }
 
+    pub async fn compact(&self, s: &Session) -> anyhow::Result<()> {
+        let d = self.start_in(&mut self.lock(), s)?;
+        d.ready()
+            .wait()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("Agent stopped"))?
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(!self.busy(&s.id), "Wait for this turn to finish");
+        d.compact()
+    }
+
     pub fn interrupt(&self, sid: &str) {
         let d = self.lock().drivers.get(sid).map(|r| r.driver.clone());
         if let Some(d) = d {
@@ -482,7 +513,7 @@ impl ChatHub {
         let own = s.ref_.as_deref().and_then(|r| match s.driver {
             Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
                 .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
-            Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).map(|f| codex_history(&f)),
+            Some(ChatDriver::Codex) => self.codex_rollout(s, r).map(|f| codex_history(&f)),
             Some(ChatDriver::Pi) => pi_session_file(r, &pi_sessions_dir())
                 .map(|f| pi_history(&f, &s.cwd, Some(&self.inner.host.images))),
             _ => None,

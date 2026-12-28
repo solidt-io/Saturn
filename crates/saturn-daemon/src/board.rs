@@ -15,8 +15,129 @@ use crate::util::title_from;
 /// Read, change, write: one at a time, so the user and agents writing at once don't drop each other's change.
 static LOCK: Mutex<()> = Mutex::new(());
 
+#[derive(Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Properties {
+    pub module: Option<String>,
+    pub labels: Option<Vec<String>>,
+    pub priority: Option<String>,
+    pub due: Option<String>,
+    pub work_type: Option<String>,
+}
+
+impl Properties {
+    fn apply(&self, doc: &mut Doc) -> R<()> {
+        for (key, value, allowed) in [
+            (
+                "priority",
+                &self.priority,
+                &["urgent", "high", "medium", "low"][..],
+            ),
+            (
+                "work_type",
+                &self.work_type,
+                &["task", "feature", "bug", "improvement"][..],
+            ),
+            ("due", &self.due, &[][..]),
+            ("module", &self.module, &[][..]),
+        ] {
+            let Some(value) = value else { continue };
+            let v = value.trim();
+            if !v.is_empty() {
+                if !allowed.is_empty() && !allowed.contains(&v) {
+                    anyhow::bail!("Invalid {key}");
+                }
+                if key == "due"
+                    && (v.len() != 10 || chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").is_err())
+                {
+                    anyhow::bail!("Use a valid due date in YYYY-MM-DD format");
+                }
+                validate_name(v)?;
+            }
+            doc.set(key, (!v.is_empty()).then_some(v));
+        }
+        if let Some(labels) = &self.labels {
+            let mut seen = HashSet::new();
+            let mut list = Vec::new();
+            for label in labels.iter().map(|x| x.trim()).filter(|x| !x.is_empty()) {
+                validate_name(label)?;
+                if seen.insert(label.to_lowercase()) {
+                    list.push(label.to_owned());
+                }
+            }
+            if list.len() > 24 {
+                anyhow::bail!("Use at most 24 labels");
+            }
+            doc.set_list("labels", &list);
+        }
+        Ok(())
+    }
+}
+
+fn validate_name(s: &str) -> R<()> {
+    if s.chars().count() > 80
+        || s.chars().any(char::is_control)
+        || s.contains([',', '[', ']'])
+        || s.starts_with(['"', '\''])
+    {
+        anyhow::bail!("Use a single name of up to 80 characters without commas or brackets");
+    }
+    Ok(())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Change {
+    at: i64,
+    changes: Vec<String>,
+}
+
+fn changes(before: &Doc, after: &Doc) -> Vec<String> {
+    let mut changes = Vec::new();
+    if before.title != after.title {
+        changes.push(format!("Renamed {} → {}", before.title, after.title));
+    }
+    for (key, label) in [
+        ("status", "Status"),
+        ("module", "Module"),
+        ("labels", "Labels"),
+        ("priority", "Priority"),
+        ("due", "Due"),
+        ("work_type", "Type"),
+        ("pr", "Pull request"),
+        ("blocked_by", "Dependencies"),
+    ] {
+        let value = |d: &Doc| d.get(key).unwrap_or_else(|| "None".into());
+        if value(before) != value(after) {
+            changes.push(format!("{label} · {} → {}", value(before), value(after)));
+        }
+    }
+    if before.body != after.body {
+        let subs = after.subtasks();
+        let old = before.subtasks();
+        let text = if old.len() != subs.len() {
+            format!("Subtasks · {} → {}", old.len(), subs.len())
+        } else if let Some((a, b)) = old.iter().zip(subs.iter()).find(|(a, b)| a != b) {
+            let activity = if a.done != b.done {
+                if b.done { "Completed" } else { "Reopened" }
+            } else if a.session_id != b.session_id {
+                "Sent to agent"
+            } else if b.review {
+                "Ready for review"
+            } else {
+                "Updated subtask"
+            };
+            format!("{activity} · {}", b.text)
+        } else {
+            "Edited description".into()
+        };
+        changes.push(text);
+    }
+    changes
+}
+
 #[derive(Default)]
 pub struct Patch {
+    pub properties: Properties,
     pub title: Option<String>,
     pub status: Option<BoardStatus>,
     pub body: Option<String>,
@@ -233,6 +354,11 @@ impl Core {
             id: l.id.clone(),
             project_id: pl.project.id.clone(),
             title: l.doc.title.clone(),
+            module: l.doc.get("module"),
+            labels: l.doc.get_list("labels"),
+            priority: l.doc.get("priority"),
+            due: l.doc.get("due"),
+            work_type: l.doc.get("work_type"),
             status,
             column,
             blocked_by,
@@ -295,11 +421,41 @@ impl Core {
         );
     }
 
+    pub fn board_history(&self, r: &str) -> Vec<Change> {
+        self.store
+            .get(&format!("board.history:{r}"))
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default()
+    }
+
+    fn record_task(&self, r: &str, changes: Vec<String>, new: bool) {
+        if changes.is_empty() {
+            return;
+        }
+        let mut history = if new { vec![] } else { self.board_history(r) };
+        history.insert(
+            0,
+            Change {
+                at: crate::util::now(),
+                changes: changes
+                    .into_iter()
+                    .map(|s| s.chars().take(400).collect())
+                    .collect(),
+            },
+        );
+        history.truncate(100);
+        if let Ok(data) = serde_json::to_string(&history) {
+            self.store.set(&format!("board.history:{r}"), &data);
+        }
+    }
+
     fn edit<F: FnOnce(&mut Doc) -> R<()>>(&self, pl: &Place, id: &str, f: F) -> R<BoardTask> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut l = board::load_one(&pl.dir, id)?;
+        let before = l.doc.clone();
         f(&mut l.doc)?;
         board::save(&l.path, &l.doc)?;
+        self.record_task(&fmt_ref(&pl.slug, id), changes(&before, &l.doc), false);
         drop(_g);
         let t = self.task_at(pl, id)?;
         self.changed(&t);
@@ -331,6 +487,7 @@ impl Core {
         std::fs::create_dir_all(&pl.dir)?;
         let id = board::new_id(&pl.dir, title);
         let mut doc = Doc::new(title);
+        p.properties.apply(&mut doc)?;
         doc.set_status(p.status.unwrap_or_default());
         if let Some(refs) = &p.blocked_by {
             let refs = self.check_blockers(&pl, &id, refs)?;
@@ -340,6 +497,7 @@ impl Core {
         doc.body = p.body.unwrap_or_default().trim().to_string();
         doc.add_subtasks(&p.add_subtasks);
         board::save(&pl.dir.join(format!("{id}.md")), &doc)?;
+        self.record_task(&fmt_ref(&pl.slug, &id), vec!["Created task".into()], true);
         drop(_g);
         let t = self.task_at(&pl, &id)?;
         self.changed(&t);
@@ -365,6 +523,7 @@ impl Core {
             None => None,
         };
         self.edit(&pl, &id, |d| {
+            p.properties.apply(d)?;
             if let Some(t) = p.title.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 d.title = t.split_whitespace().collect::<Vec<_>>().join(" ");
             }
@@ -401,6 +560,7 @@ impl Core {
         let t = self.task_at(&pl, &id)?;
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::fs::remove_file(pl.dir.join(format!("{id}.md")))?;
+        self.store.set(&format!("board.history:{}", t.ref_), "[]");
         drop(_g);
         self.changed(&t);
         Ok(())
@@ -466,6 +626,7 @@ impl Core {
                 ..Default::default()
             },
             saturn_chat::driver::Prompt {
+                plan: false,
                 text: prompt,
                 images: vec![],
             },

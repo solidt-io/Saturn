@@ -1,10 +1,11 @@
+import {keyboard,setVimMode} from "../vimMode.ts";
 import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type { CustomBinding } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
 import { activeSession, refreshUsage, setSt, st, toast } from "../state.ts";
 import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
-import { Icon, type IconName } from "../ui/Icon.tsx";
+import { Icon, PageTitle, type IconName } from "../ui/Icon.tsx";
 import { agoText, shortPath } from "../format.ts";
 import { EnvironmentsPane } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
@@ -135,6 +136,12 @@ function Keyboard() {
 
   return (
     <>
+      <h2 class="label">Editor</h2>
+      <div class="group">
+        <Row label="Vim mode" hint="Use Vim in the editor, Skills, Wiki and Code review. Press Space in normal mode for commands.">
+          <Toggle label="Vim mode" checked={keyboard()} onChange={setVimMode}/>
+        </Row>
+      </div>
       <Show when={st.keys?.error}>
         <div class="notice bad">{st.keys!.error}</div>
       </Show>
@@ -363,6 +370,9 @@ function Providers() {
                 <Show when={a.installed === false}>
                   <span class="muted">Not installed</span>
                 </Show>
+                <Show when={a.home}>
+                  <span class="chip mono" title="The CODEX_HOME this agent signs in from">{a.home}</span>
+                </Show>
                 <Show when={a.chat}>
                   <span class="chip">chat · {a.chat}</span>
                 </Show>
@@ -378,7 +388,7 @@ function Providers() {
       </div>
       <p class="hint">
         Add one under <span class="mono">[agents.&lt;name&gt;]</span> in config.toml with the command that starts it; <span class="mono">{"{model}"}</span> and{" "}
-        <span class="mono">{"{prompt}"}</span> are filled in.
+        <span class="mono">{"{prompt}"}</span> are filled in. For another Codex account, set only <span class="mono">home</span> to its CODEX_HOME.
       </p>
       <Plans />
       <h2 class="label">Forge accounts</h2>
@@ -434,7 +444,7 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "environments", label: "Environments", icon: "laptop" },
   { id: "worktrees", label: "Worktrees", icon: "branch" },
   { id: "phone", label: "Phone", icon: "phone" },
-  { id: "wiki", label: "Wiki", icon: "wiki" },
+  { id: "wiki", label: "LLM Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
 ];
@@ -462,7 +472,7 @@ export function SettingsView() {
       </nav>
       <div class="page settings narrow-page">
         <div class="page-head">
-          <h1>{current().label}</h1>
+          <PageTitle icon={current().icon}>{current().label}</PageTitle>
         </div>
         <Switch>
           <Match when={pane() === "general"}>

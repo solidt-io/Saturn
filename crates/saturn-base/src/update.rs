@@ -18,7 +18,7 @@ const LATEST: &str = "refs/saturn/latest";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Channel {
-    /// The newest v* tag.
+    /// The newest vMAJOR.MINOR.PATCH tag.
     Stable,
     /// The `nightly` tag, which CI moves to main once main has built.
     Nightly,
@@ -189,7 +189,11 @@ fn ensure_checkout(paths: &Paths, repo: &str) -> anyhow::Result<PathBuf> {
 fn newest_tag(tags: &str) -> Option<String> {
     tags.lines()
         .map(str::trim)
-        .filter_map(|t| Some((t, version_of(t.strip_prefix('v')?)?)))
+        .filter_map(|t| {
+            let version = t.strip_prefix('v')?;
+            let digits = version_of(version)?;
+            (digits.len() == 3 && !version.contains(['-', '+', ' '])).then_some((t, digits))
+        })
         .max_by(|a, b| a.1.cmp(&b.1))
         .map(|(t, _)| t.to_string())
 }
@@ -518,6 +522,10 @@ mod tests {
             Some("v0.10.0")
         );
         assert_eq!(newest_tag("nightly"), None);
+        assert_eq!(
+            newest_tag("v2.0.0-nightly.1\nv1.0.0\nv2.0.0-rc.3\nv99").as_deref(),
+            Some("v1.0.0")
+        );
     }
 
     #[test]

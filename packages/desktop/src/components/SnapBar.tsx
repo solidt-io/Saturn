@@ -246,6 +246,7 @@ export function SnapBar() {
               <Icon name="camera" size={14} />
               {snap.countdown ? `${snap.countdown}…` : "Screenshot"}
             </button>
+            <Show when={snap.check?.region}><button class="btn small" disabled={busy() || !!snap.recording || !!pendingCapture()} onClick={() => void shoot(true)}>Select area</button></Show>
             <label title="Include the default microphone in the video sent to this session’s machine">
               <input type="checkbox" checked={mic()} disabled={!!snap.recording || busy()} onChange={e => setMic(e.currentTarget.checked)} /> Mic
             </label>
@@ -269,6 +270,7 @@ export function SnapBar() {
               </>
               }
             >
+              <span class="snap-note">Recording visible area · {snap.windows.find(w => w.id === snap.target)?.title} · Keep it uncovered</span>
               <RecordingControls />
             </Show>
           </div>

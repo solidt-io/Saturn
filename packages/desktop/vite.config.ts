@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
@@ -5,7 +6,15 @@ import solid from "vite-plugin-solid";
 export default defineConfig({
   root: "src",
   base: "./",
-  plugins: [solid()],
+  plugins: [
+    solid(),
+    {
+      name: "t3-license",
+      generateBundle() {
+        this.emitFile({ type: "asset", fileName: "LICENSE-T3", source: readFileSync(resolve(import.meta.dirname, "../../LICENSE-T3")) });
+      },
+    },
+  ],
   build: {
     outDir: "../dist",
     emptyOutDir: true,

@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use saturn_base::agents::agent_binary;
+use saturn_base::agents::{agent_binary, codex_env, shared_codex_home};
 use saturn_base::argv::{display, fill_template, quote, vars};
 use saturn_base::config::{Config, load_config};
 use saturn_base::git::{current_branch, is_repo, remote_url, remote_urls, worktree_for};
@@ -26,6 +26,14 @@ pub const MAX_IMAGES: usize = 10;
 pub const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 
 pub type R<T> = anyhow::Result<T>;
+
+/// The CLI would join the shared daemon, which runs on the login of the home it belongs to.
+fn home_args(home: Option<&str>) -> Vec<String> {
+    match home.and_then(shared_codex_home) {
+        Some(_) => vec!["--no-daemon".into()],
+        None => vec![],
+    }
+}
 
 #[derive(Default, Clone)]
 pub struct StartInput {
@@ -73,6 +81,7 @@ pub struct Mutable {
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct Core {
+    pub(crate) turns: crate::turns::Turns,
     pub(crate) bots_lock: Mutex<()>,
     pub(crate) workers: crate::workers::Workers,
     pub(crate) orchestrator: crate::orchestrator::Orchestrator,
@@ -174,6 +183,7 @@ impl Core {
             Core {
                 store,
                 bots_lock: Mutex::new(()),
+                turns: Default::default(),
                 relay: Default::default(),
                 archive,
                 usage_poll: Default::default(),
@@ -248,6 +258,7 @@ impl Core {
                 tokio::task::block_in_place(|| c.clean_worktrees_when_due());
                 c.schedule();
                 tokio::task::block_in_place(|| crate::handlers::bots::tick(&c));
+                crate::resume::tick(&c).await;
             }
         });
         let weak = Arc::downgrade(&core);
@@ -610,6 +621,9 @@ impl Core {
         env: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
         let mut out = self.slot_env(s);
+        if let Some(home) = self.agent_def(s).and_then(|d| d.home) {
+            out.extend(codex_env(&home));
+        }
         out.extend(env.iter().map(|(k, v)| (k.clone(), v.clone())));
         out.insert("SATURN_SESSION".into(), s.id.clone());
         out.insert("SATURN_PROJECT".into(), s.project_id.clone());
@@ -642,6 +656,9 @@ impl Core {
 
     /// Every chat gets Saturn's MCP server, so its agent can delegate to other agents. The token stays in its file.
     pub fn mcp_for(&self, s: &Session) -> Option<saturn_chat::driver::McpServer> {
+        if s.access == Access::Readonly {
+            return None;
+        }
         let url = self.m().url.clone();
         if url.is_empty() {
             return None;
@@ -663,7 +680,30 @@ impl Core {
 
     pub async fn send_chat(&self, sid: &str, prompt: saturn_chat::driver::Prompt) -> R<()> {
         let _guard = self.chat_lifecycle.lock().await;
-        self.send_chat_now(&self.session(sid)?, prompt).await
+        let s = self.session(sid)?;
+        let key = format!("planning:{sid}");
+        if prompt.plan {
+            anyhow::ensure!(
+                matches!(
+                    s.driver,
+                    Some(ChatDriver::Claude | ChatDriver::Pi | ChatDriver::Codex)
+                ) && s.access != Access::Readonly,
+                "Plan mode needs a regular Claude, Pi or Codex chat"
+            );
+        }
+        if self.store.get(&key).is_some() != prompt.plan {
+            anyhow::ensure!(
+                !self.chat.busy(sid),
+                "Wait until the current turn finishes before changing plan mode"
+            );
+            self.chat.stop(sid).await;
+            if prompt.plan {
+                self.store.set(&key, "1");
+            } else {
+                self.store.del(&key);
+            }
+        }
+        self.send_chat_now(&s, prompt).await
     }
 
     /// Setup starts before a chat has a live log. Include its reservation until
@@ -708,29 +748,68 @@ impl Core {
     }
 
     /// The hub cannot report a bad agent command itself, so it is checked here first.
-    async fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+    pub(crate) async fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
         if s.view != SessionView::Chat {
             anyhow::bail!("this session is shown as a terminal");
         }
         self.chat_command(s)?;
         self.chat.prepare_send(s).await?;
+        let mut prompt = prompt;
+        let planning = self.store.get(&format!("planning:{}", s.id)).is_some();
+        if planning {
+            prompt.text = format!(
+                "Plan only. Inspect without editing files or running commands. Ask for clarification if needed. Return a proposed Markdown plan with a title, implementation steps and tests. Wait for explicit approval before implementing.\n\n{}",
+                prompt.text
+            );
+        }
+        let fresh = !self.chat.busy(&s.id);
+        if fresh {
+            self.turns.begin(s, planning);
+        }
+        let send = |prompt| {
+            self.chat.send(s, prompt).inspect_err(|_| {
+                if fresh {
+                    self.turns.cancel(&s.id);
+                }
+            })
+        };
         let carry = crate::import::carry_key(&s.id);
         let Some(file) = self.store.get(&carry) else {
-            return self.chat.send(s, prompt);
+            return send(prompt);
         };
         self.chat.state(s);
-        self.chat.send(
-            s,
-            saturn_chat::driver::Prompt {
-                text: format!(
-                    "{}\n\n(This continues an earlier conversation you do not have. It is in {file}; read it first.)",
-                    prompt.text
-                ),
-                ..prompt
-            },
-        )?;
+        send(saturn_chat::driver::Prompt {
+            text: format!(
+                "{}\n\n(This continues an earlier conversation you do not have. It is in {file}; read it first.)",
+                prompt.text
+            ),
+            ..prompt
+        })?;
         self.store.del(&carry);
         Ok(())
+    }
+
+    pub async fn set_chat_access(&self, sid: &str, access: Access) -> R<Session> {
+        let _guard = self.chat_lifecycle.lock().await;
+        let s = self.session(sid)?;
+        if s.view != SessionView::Chat || s.driver.is_none() || s.archived {
+            anyhow::bail!("this session has no active chat");
+        }
+        if s.access == Access::Readonly || access == Access::Readonly {
+            anyhow::bail!("read-only chats cannot change access");
+        }
+        if s.driver == Some(ChatDriver::Acp) && access == Access::Auto {
+            anyhow::bail!("this provider does not support auto approval");
+        }
+        if s.access == access {
+            return Ok(s);
+        }
+        if self.chat.busy(sid) {
+            anyhow::bail!("wait for the agent to finish before changing access");
+        }
+        self.chat.stop(sid).await;
+        self.patch(sid, |s| s.access = access)
+            .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))
     }
 
     pub async fn set_chat_effort(&self, sid: &str, effort: Option<Effort>) -> R<Session> {
@@ -820,6 +899,14 @@ impl Core {
         let driver = def
             .chat
             .ok_or_else(|| anyhow::anyhow!("{agent} has no chat view"))?;
+        anyhow::ensure!(
+            s.access != Access::Readonly
+                || matches!(
+                    driver,
+                    ChatDriver::Claude | ChatDriver::Codex | ChatDriver::Pi
+                ),
+            "Read-only chat requires Codex, Claude or Pi"
+        );
         let same = s.agent.as_deref() == Some(agent);
         let model = model.filter(|m| !m.is_empty());
         if same && model == s.model {
@@ -843,6 +930,7 @@ impl Core {
         }
         self.chat.stop(sid).await;
         self.chat.forget(sid);
+        self.store.del(&format!("context:{sid}"));
         let mut refs = s.refs.clone();
         if !same && let Some(r) = &s.ref_ {
             refs.insert(old.clone(), r.clone());
@@ -948,13 +1036,14 @@ impl Core {
         }
     }
 
+    pub(crate) fn agent_def(&self, s: &Session) -> Option<AgentDef> {
+        let name = s.agent.as_ref()?;
+        self.config().agents.into_iter().find(|a| &a.name == name)
+    }
+
     pub fn chat_binary(&self, s: &Session) -> String {
-        let def = self
-            .config()
-            .agents
-            .into_iter()
-            .find(|a| Some(&a.name) == s.agent.as_ref());
-        def.and_then(|d| agent_binary(&d.run))
+        self.agent_def(s)
+            .and_then(|d| agent_binary(&d.run))
             .filter(|b| !b.is_empty())
             .or_else(|| s.driver.map(|d| d.as_str().to_string()))
             .unwrap_or_default()
@@ -965,12 +1054,7 @@ impl Core {
         if s.driver != Some(ChatDriver::Acp) {
             return Ok((self.chat_binary(s), vec![]));
         }
-        let def = self
-            .config()
-            .agents
-            .into_iter()
-            .find(|a| Some(&a.name) == s.agent.as_ref());
-        let argv = match def.and_then(|d| d.acp) {
+        let argv = match self.agent_def(s).and_then(|d| d.acp) {
             Some(acp) => fill_template(&acp, &vars(&[("model", s.model.as_deref())]))?,
             None => vec![],
         };
@@ -1070,12 +1154,16 @@ impl Core {
                 e
             }
             Some(ChatDriver::Codex) => saturn_chat::codex::codex_access_args(access),
-            Some(ChatDriver::Pi) => match ref_ {
-                Some(r) => vec!["--session-id".to_string(), r.to_string()],
-                None => vec![],
-            },
+            Some(ChatDriver::Pi) => {
+                let mut args = saturn_chat::pi::pi_access_args(access)?;
+                if let Some(r) = ref_ {
+                    args.extend(["--session-id".to_string(), r.to_string()]);
+                }
+                args
+            }
             _ => vec![],
         };
+        extra.extend(home_args(def.home.as_deref()));
         if let Some(effort) = effort {
             effort.validate(def.chat)?;
             extra.extend(saturn_chat::driver::effort_args(def.chat, Some(effort)));
@@ -1128,15 +1216,19 @@ impl Core {
 
     /// Notices Claude Code or Codex running in a terminal, also one typed into a plain shell, and which of its sessions it is on.
     /// That is what lets a terminal switch to chat and settle from the agent's own history instead of the screen.
-    pub fn detect(&self, only: Option<&str>) {
+    /// Returns the agent whose login the last one found runs on, for a CLI the user typed themselves.
+    pub fn detect(&self, only: Option<&str>) -> Option<String> {
         let ids = match only {
             Some(id) => vec![id.to_string()],
             None => self.pty.ids(),
         };
         if ids.is_empty() {
-            return;
+            return None;
         }
-        let all = saturn_chat::detect::procs();
+        let mut login = None;
+        let all = saturn_chat::detect::session_procs(
+            ids.iter().filter_map(|id| self.pty.pid(id).map(|p| p as i32)),
+        );
         let mut cfg: Option<Config> = None;
         for sid in ids {
             let (Some(s), Some(pid)) = (self.store.session(&sid), self.pty.pid(&sid)) else {
@@ -1148,6 +1240,18 @@ impl Core {
             let Some(f) = saturn_chat::detect::detect_agent(pid as i32, &all) else {
                 continue;
             };
+            login = f.home.as_deref().and_then(|home| {
+                let home = std::fs::canonicalize(home).ok()?;
+                let cfg = cfg.get_or_insert_with(|| self.config());
+                cfg.agents
+                    .iter()
+                    .find(|a| {
+                        a.home
+                            .as_ref()
+                            .is_some_and(|h| std::fs::canonicalize(h).is_ok_and(|h| h == home))
+                    })
+                    .map(|a| a.name.clone())
+            });
             if Some(f.driver) == s.driver
                 && Some(&f.ref_) == s.ref_.as_ref()
                 && f.access == s.access
@@ -1166,16 +1270,14 @@ impl Core {
                 x.access = f.access;
             });
         }
+        login
     }
 
     fn resume_command(&self, s: &Session) -> R<Vec<String>> {
-        let resume = self
-            .config()
-            .agents
-            .into_iter()
-            .find(|a| Some(&a.name) == s.agent.as_ref())
-            .and_then(|a| a.resume);
-        let argv = saturn_chat::hub::resume_argv(s, &self.chat_binary(s), resume.as_deref())?;
+        let def = self.agent_def(s);
+        let resume = def.as_ref().and_then(|a| a.resume.as_deref());
+        let mut argv = saturn_chat::hub::resume_argv(s, &self.chat_binary(s), resume)?;
+        argv.extend(home_args(def.as_ref().and_then(|a| a.home.as_deref())));
         Ok(self.wrap(SessionKind::Agent, Some(&argv), &[]))
     }
 
@@ -1232,9 +1334,11 @@ impl Core {
 
     pub async fn switch_view(&self, sid: &str, view: SessionView) -> R<Session> {
         let _guard = self.chat_lifecycle.lock().await;
-        if view == SessionView::Chat {
-            self.detect(Some(sid));
-        }
+        let login = if view == SessionView::Chat {
+            self.detect(Some(sid))
+        } else {
+            None
+        };
         let s = self.session(sid)?;
         if s.view == view {
             return Ok(s);
@@ -1254,6 +1358,7 @@ impl Core {
             let agent = s
                 .agent
                 .clone()
+                .or(login)
                 .or_else(|| s.driver.map(|d| d.as_str().to_string()));
             return self
                 .patch(sid, |x| {
@@ -1318,7 +1423,18 @@ impl Core {
             .filter(|s| s.status != SessionStatus::Exited)
             .collect();
         let agents = live.iter().filter(|s| s.kind == SessionKind::Agent).count() as u32;
-        let m = saturn_forge::usage::machine(&self.config().machine, agents, live.len() as u32);
+        let mut m = saturn_forge::usage::machine(&self.config().machine, agents, live.len() as u32);
+        let sample = m.clone();
+        let data = self.paths.data.clone();
+        let chat = self.chat.clone();
+        let pty = self.pty.clone();
+        m.pressure = tokio::task::spawn_blocking(move || {
+            crate::pressure::sample(&sample, &data, || {
+                let mut roots = chat.running_pids();
+                roots.extend(pty.ids().into_iter().filter_map(|id| Some((id.clone(), pty.pid(&id)?))));
+                roots
+            })
+        }).await.unwrap_or_default();
         if !refresh
             && let Some((u, at)) = &self.m().usage
             && now() - at < 60_000
@@ -1329,7 +1445,13 @@ impl Core {
             };
         }
         let started = now();
-        let plans = saturn_forge::usage::plans().await;
+        let homes: Vec<(String, String)> = self
+            .config()
+            .agents
+            .into_iter()
+            .filter_map(|a| Some((a.name, a.home?)))
+            .collect();
+        let plans = saturn_forge::usage::plans(&homes).await;
         let mut u = Usage { plans, machine: m };
         let mut state = self.m();
         // Keep newer stream updates and fill in missing windows after a failed poll.
@@ -1410,6 +1532,12 @@ impl Core {
             path: w.path.clone(),
             exists: ex,
             is_git: ex && is_repo(&path),
+            commits: if ex {
+                saturn_base::git::try_git(&path, &["rev-list", "--count", "HEAD"])
+                    .and_then(|v| v.trim().parse().ok())
+            } else {
+                None
+            },
             remote: if ex {
                 saturn_base::git::remote_url(&path, "origin")
             } else {
@@ -1629,6 +1757,7 @@ impl Core {
         std::fs::write(&path, &md)?;
         self.pty.kill(sid);
         self.chat.forget(sid);
+        self.store.del(&format!("context:{sid}"));
         self.archive_tasks(sid);
         let _ = saturn_tools::snapshots::clear(&self.paths.state, sid);
         let p2 = path.clone();

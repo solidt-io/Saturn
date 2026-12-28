@@ -115,8 +115,9 @@ impl Journal {
     }
     fn record(&mut self, note: &Note, at: i64) -> Cursor {
         self.head.seq += 1;
-        self.recent
-            .retain(|(_, _, old)| old.session != note.session);
+        self.recent.retain(|(_, _, old)| {
+            old.session != note.session || old.environment != note.environment
+        });
         self.recent.push_back((self.head.seq, at, note.generic()));
         if self.recent.len() > 256 {
             self.recent.pop_front();
@@ -172,6 +173,10 @@ pub struct Push {
     devices: Mutex<Vec<Device>>,
     seen: Mutex<HashMap<String, Seen>>,
     journal: Mutex<Journal>,
+    // Phones see this Hub and all its sources. Keep this separate from the
+    // local-only relay journal so reciprocal Hubs cannot forward in circles.
+    direct: Mutex<Journal>,
+    live: tokio::sync::broadcast::Sender<(Cursor, Note)>,
     tx: mpsc::UnboundedSender<(String, Change)>,
     http: reqwest::Client,
 }
@@ -220,6 +225,8 @@ impl Push {
             devices: Mutex::new(saved.devices),
             seen: Mutex::default(),
             journal: Mutex::new(Journal::new()),
+            direct: Mutex::new(Journal::new()),
+            live: tokio::sync::broadcast::channel(128).0,
             tx,
             http: reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -383,7 +390,22 @@ impl Push {
         })
     }
 
+    pub(crate) fn subscribe_phone(
+        &self,
+        after: Option<Cursor>,
+    ) -> (Replay, tokio::sync::broadcast::Receiver<(Cursor, Note)>) {
+        // Subscribe under the same lock as publication. Nothing can land
+        // between the snapshot and the first live packet.
+        let journal = lock(&self.direct);
+        (journal.replay(after, now()), self.live.subscribe())
+    }
+
     pub(crate) async fn send_all(&self, note: Note) {
+        {
+            let mut journal = lock(&self.direct);
+            let cursor = journal.record(&note, now());
+            let _ = self.live.send((cursor, note.clone()));
+        }
         let wants = |d: &Device| {
             (note.environment.is_none() || d.relay)
                 && match note.kind {
@@ -594,6 +616,27 @@ mod tests {
             j.record(&n, 5);
         }
         assert_eq!(j.recent.len(), 256);
+    }
+
+    #[tokio::test]
+    async fn phone_replay_distinguishes_sources_without_relaying_them_again() {
+        let (_dir, p) = push();
+        let (snapshot, mut live) = p.subscribe_phone(None);
+        for source in [None, Some("desk".to_string())] {
+            p.send_all(Note {
+                kind: Kind::Approval,
+                session: "same".into(),
+                environment: source.clone(),
+                title: "hidden".into(),
+                body: "private".into(),
+            })
+            .await;
+            assert_eq!(live.recv().await.unwrap().1.environment, source);
+        }
+        let (back, _) = p.subscribe_phone(Some(snapshot.cursor));
+        assert_eq!(back.notes.len(), 2);
+        assert!(back.notes.iter().all(|n| n.title == "Saturn"));
+        assert!(p.missed(None).notes.is_empty());
     }
 
     #[test]

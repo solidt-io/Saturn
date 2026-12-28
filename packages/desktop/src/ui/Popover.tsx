@@ -14,6 +14,7 @@ export function Popover(p: { class?: string; panel?: string; align?: "right"; la
   const esc = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     e.preventDefault();
+    e.stopPropagation();
     close();
     trigger.focus();
   };
@@ -31,15 +32,15 @@ export function Popover(p: { class?: string; panel?: string; align?: "right"; la
     setRoom(Math.min(360, openUp ? above : below));
     untrack(() => p.onOpen?.());
     window.addEventListener("pointerdown", outside, true);
-    window.addEventListener("keydown", esc);
+    window.addEventListener("keydown", esc, true);
     onCleanup(() => {
       window.removeEventListener("pointerdown", outside, true);
-      window.removeEventListener("keydown", esc);
+      window.removeEventListener("keydown", esc, true);
     });
   });
   return (
     <div class="ns-pop-root" ref={root} data-popover={open() ? "open" : undefined}>
-      <button
+      <button type="button"
         ref={trigger}
         class={`ns-tool ${p.class ?? ""}`}
         aria-haspopup="menu"

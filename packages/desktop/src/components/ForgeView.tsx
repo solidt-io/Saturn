@@ -1,13 +1,18 @@
-import { For, Show, createMemo, createSignal, onMount } from "solid-js";
+import { keyboard } from "../vimMode.ts";
+import { createLeader, type Command } from "./Leader.tsx";
+import { Reviewers } from "./Reviewers.tsx";
+import { For, Show, createMemo, createResource, createSignal, onMount, onCleanup } from "solid-js";
 import type { ForgeItem, ForgeRepo } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { ago, slugify } from "../format.ts";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { openLink } from "../browser.ts";
 
-type Filter = "needs" | "all" | string;
+import { Markdown } from "./Markdown.tsx";
+import { ReviewDiff } from "./ReviewDiff.tsx";
+import { openEditorWindow, setReviewTarget } from "../editors.ts";
 
 const COLUMNS: { kind: ForgeItem["kind"]; title: string; empty: string }[] = [
   { kind: "review", title: "Review requested", empty: "No reviews waiting on you" },
@@ -15,7 +20,11 @@ const COLUMNS: { kind: ForgeItem["kind"]; title: string; empty: string }[] = [
   { kind: "issue", title: "Issues assigned", empty: "Nothing assigned to you" },
 ];
 
-const KIND: Record<ForgeItem["kind"], string> = { review: "Review requested", pr: "Your pull request", issue: "Issue assigned to you" };
+const KIND: Record<ForgeItem["kind"], string> = {
+  review: "Review requested",
+  pr: "Your pull request",
+  issue: "Issue assigned to you",
+};
 
 const CI: Record<string, { dot: string; label: string }> = {
   success: { dot: "dot-ok", label: "CI passed" },
@@ -26,7 +35,9 @@ const CI: Record<string, { dot: string; label: string }> = {
 const external = openLink;
 
 export function forgeBadge(): number {
-  return (st.forge?.items ?? []).filter((i) => i.kind === "review" || (i.kind === "pr" && (i.ci === "failure" || i.review === "changes"))).length;
+  return (st.forge?.items ?? []).filter(
+    (i) => i.kind === "review" || (i.kind === "pr" && (i.ci === "failure" || i.review === "changes")),
+  ).length;
 }
 
 function CiDot(p: { ci: ForgeItem["ci"] }) {
@@ -45,13 +56,13 @@ function sessionFor(repo: ForgeRepo, branch: string | null): string | null {
   return s?.id ?? null;
 }
 
-async function open(it: ForgeItem, mode: "shell" | "diff" | "review"): Promise<void> {
+async function open(it: ForgeItem, mode: "review"): Promise<void> {
   const r = await attempt(call("forge.open", { forge: it.forge, repo: it.repo, number: it.number, mode }));
   if (!r) return;
   setSt("sessions", r.session.id, r.session);
   openSession(r.session.id);
   if (r.note) toast(r.note);
-  if (mode !== "review") return;
+
   setSt({
     seed: {
       projectId: r.projectId,
@@ -106,7 +117,7 @@ function Row(p: { it: ForgeItem; on: boolean; pick(): void }) {
       </span>
       <span class="frow-line">
         <span class="session-meta">
-          #{p.it.number}
+          {p.it.repo} #{p.it.number}
           {p.it.author && p.it.kind !== "pr" ? ` · ${p.it.author}` : ""}
           {p.it.draft ? " · draft" : ""}
         </span>
@@ -116,255 +127,505 @@ function Row(p: { it: ForgeItem; on: boolean; pick(): void }) {
   );
 }
 
+const key = (r: ForgeRepo) => r.forge + ":" + r.name;
+const itemKey = (i: ForgeItem) => i.forge + ":" + i.repo + "#" + i.number;
+const [selected, select] = createSignal("");
+type Tab = "summary" | "code" | "timeline" | "commits";
+const [tab, setTab] = createSignal<Tab>("summary");
+const [filter, setFilter] = createSignal("all");
+const [scope, setScope] = createSignal("");
+const [query, setQuery] = createSignal("");
+const [cloning, setCloning] = createSignal(false);
+export function openReviewSummary(item: ForgeItem) {
+  const id = itemKey(item);
+  if (!st.forge?.items.some((i) => itemKey(i) === id)) {
+    toast("This PR is no longer in the inbox.");
+    return;
+  }
+  select(id);
+  setFilter("all");
+  setScope("");
+  setQuery("");
+  setTab("summary");
+  setSt("view", "forge");
+}
+async function clone(r: ForgeRepo) {
+  setCloning(true);
+  const project = await attempt(call("forge.clone", { forge: r.forge, repo: r.name }));
+  setCloning(false);
+  if (project) {
+    toast("Cloned to " + project.repos[0]?.path + " and added " + project.name);
+    await refresh(true);
+  }
+}
+async function refresh(force = false) {
+  const result = await attempt(call("forge.get", { refresh: force }));
+  if (result) setSt("forge", result);
+}
+
 function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
   const it = () => p.it;
+  const issue = () => it().kind === "issue";
   const local = () => !!p.repo.projectId;
   const session = () => sessionFor(p.repo, it().branch);
-  const needsClone = "Clone the repo first";
-  const facts = () =>
-    [
-      [it().kind === "issue" ? "Opened by" : "Author", it().author],
-      ["Branch", it().branch ? `${it().branch}${it().base ? ` → ${it().base}` : ""}` : null],
-      ["Changes", it().additions !== null ? `+${it().additions} −${it().deletions ?? 0}` : null],
-      ["CI", it().ci ? CI[it().ci!]?.label : null],
-      ["Review", it().review === "changes" ? "Changes requested" : it().review === "approved" ? "Approved" : null],
-      ["Updated", ago(it().updatedAt)],
-    ].filter((f): f is [string, string] => !!f[1]);
+  const ref = { forge: it().forge, repo: it().repo, number: it().number };
+  const [busy, setBusy] = createSignal(false);
+  const [detail, { refetch }] = createResource(
+    () => it().updatedAt + ":" + st.forge?.fetchedAt,
+    () => call("forge.detail", ref),
+  );
+  const [code, setCode] = createSignal(tab() === "code");
+  const [diff, { refetch: retry }] = createResource(
+    () => (code() && !issue() ? it().updatedAt + ":" + st.forge?.fetchedAt : false),
+    () => call("forge.patch", ref),
+  );
+  const data = () => (detail.error ? undefined : detail());
+  async function workspace(file?: string, line?: number) {
+    if (busy()) return;
+    setBusy(true);
+    const revision = data();
+    const rev = revision?.head;
+    const source = it();
+    const result = await attempt(call("forge.workspace", ref));
+    setBusy(false);
+    if (!result) return;
+    const { session, head, diff, dirty } = result;
+    if (file && rev && rev !== head) {
+      toast("This PR changed. Showing the latest revision.");
+      file = undefined;
+    }
+    setSt("sessions", session.id, session);
+    openSession(session.id);
+    setReviewTarget({
+      id: session.id,
+      item: source,
+      head,
+      diff,
+      dirty,
+      file,
+      line,
+      comments: rev === head ? revision?.comments : undefined,
+    });
+    openEditorWindow();
+  }
+  const comments = () => data()?.comments.filter((c) => c.body || c.state?.toUpperCase() !== "COMMENTED");
+  const current = () => (issue() && tab() !== "timeline" ? "summary" : tab());
+  let pane!: HTMLElement;
+  const manageReviewers = () => pane.querySelector<HTMLButtonElement>('[aria-label="Manage reviewers"]')?.click();
+  let previousG = 0;
+  function showTab(name: Tab) {
+    if (name === "code") setCode(true);
+    setTab(name);
+    queueMicrotask(() => pane.focus({ preventScroll: true }));
+  }
+  function nextPR(delta: number) {
+    const choices = Array.from(pane.closest(".review-page")?.querySelectorAll<HTMLButtonElement>(".frow") ?? []);
+    const next = choices[choices.findIndex((el) => el.getAttribute("aria-current") === "true") + delta];
+    if (next) {
+      next.click();
+      next.scrollIntoView({ block: "nearest" });
+    }
+  }
+  const commands = createLeader(() => {
+    const list: Command[] = [
+      { key: "s", label: "Summary", run: () => showTab("summary") },
+      { key: "t", label: "Timeline", run: () => showTab("timeline") },
+      { key: "j", label: "Next item", run: () => nextPR(1) },
+      { key: "k", label: "Previous item", run: () => nextPR(-1) },
+      {
+        key: "/",
+        label: "Search inbox",
+        run: () => pane.closest(".review-page")?.querySelector<HTMLInputElement>(".review-inbox input")?.focus(),
+      },
+    ];
+    if (!issue()) {
+      list.push(
+        { key: "c", label: "Code", run: () => showTab("code") },
+        { key: "m", label: "Commits", run: () => showTab("commits") },
+      );
+      if (data()) list.push({ key: "r", label: "Manage reviewers", run: manageReviewers });
+      if (local()) list.push({ key: "o", label: "Open in Saturn", run: () => void workspace() });
+    }
+    return list;
+  });
+  const navigate = (e: KeyboardEvent) => {
+    if (
+      !keyboard() ||
+      e.defaultPrevented ||
+      e.metaKey ||
+      e.altKey ||
+      e.isComposing ||
+      !pane.getClientRects().length ||
+      !(e.target instanceof Element)
+    )
+      return;
+    if (
+      document.querySelector("dialog[open],[data-popover=open]") ||
+      e.target.closest("dialog,[role=dialog],input,textarea,select,[contenteditable=true]")
+    )
+      return;
+    if (e.target !== document.body && !e.target.closest(".review-page")) return;
+    if (current() === "code" && !e.target.closest(".review-inbox")) return;
+    if (commands.handle(e)) return;
+    const scroll = pane.querySelector(".review-scroll");
+    if (e.ctrlKey) {
+      if (e.key === "d" || e.key === "u") scroll?.scrollBy(0, ((e.key === "d" ? 1 : -1) * scroll.clientHeight) / 2);
+      else return;
+    } else if (e.key === "J" || e.key === "K" || (["j", "k"].includes(e.key) && !!e.target.closest(".review-inbox")))
+      nextPR(e.key.toLowerCase() === "j" ? 1 : -1);
+    else if (e.key === "j" || e.key === "k") scroll?.scrollBy(0, e.key === "j" ? 50 : -50);
+    else if (e.key === "g") {
+      if (Date.now() - previousG < 1200) scroll?.scrollTo(0, 0);
+      previousG = Date.now();
+    } else if (e.key === "G") scroll?.scrollTo(0, scroll.scrollHeight);
+    else if (e.key === "h" || e.key === "l") {
+      const tabs = Array.from(pane.querySelectorAll<HTMLButtonElement>(".review-tabs button"));
+      tabs[tabs.findIndex((t) => t.getAttribute("aria-pressed") === "true") + (e.key === "h" ? -1 : 1)]?.click();
+    } else if (e.key === "c" && !issue()) showTab("code");
+    else if (e.key === "/")
+      pane.closest(".review-page")?.querySelector<HTMLInputElement>(".review-inbox input")?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  onMount(() => {
+    document.addEventListener("keydown", navigate, true);
+    if (
+      keyboard() &&
+      !document.activeElement?.matches("input,textarea,select") &&
+      !document.querySelector("dialog[open]")
+    )
+      pane.focus({ preventScroll: true });
+  });
+  onCleanup(() => document.removeEventListener("keydown", navigate, true));
   return (
-    <div class="fdetail">
-      <div class="session-meta">
-        {KIND[it().kind]} · {p.repo.name} #{it().number}
-        <Show when={it().fork}> · from a fork</Show>
-      </div>
-      <h2 class="fdetail-title">{it().title}</h2>
-      <Show when={it().labels.length}>
-        <div class="fitem-tags">
-          <For each={it().labels}>{(l) => <span class="badge">{l}</span>}</For>
+    <article class="review-detail" ref={pane} tabindex="-1">
+      <commands.Panel />
+      <header>
+        <div class="review-meta">
+          {KIND[it().kind]} · {it().repo} #{it().number} {it().draft ? " · Draft" : ""} {it().fork ? " · Fork" : ""}
+          <span class="grow" />
+          <button class="btn plain" onClick={() => external(it().url)}>
+            Open in browser <Icon name="link" size={12} />
+          </button>
         </div>
-      </Show>
-      <dl class="kv">
-        <For each={facts()}>
-          {([k, v]) => (
-            <>
-              <dt>{k}</dt>
-              <dd classList={{ mono: k === "Branch" }}>{v}</dd>
-            </>
-          )}
-        </For>
-      </dl>
-      <div class="fitem-actions">
-        <Show when={it().kind === "review"}>
-          <button
-            class="btn primary"
-            disabled={!local()}
-            title={local() ? "Worktree + session, then the composer with the diff" : needsClone}
-            onClick={() => void open(it(), "review")}
-          >
-            Review with agent
-          </button>
-        </Show>
-        <Show when={it().kind === "issue"}>
-          <button
-            class="btn primary"
-            disabled={!local()}
-            title={local() ? "New thread on a branch for this issue" : needsClone}
-            onClick={() => startFromIssue(p.repo, it())}
-          >
-            Start thread
-          </button>
-        </Show>
-        <Show when={it().kind !== "issue"}>
+        <h2>{it().title}</h2>
+        <div class="review-meta">
+          <strong>{it().author}</strong>
+          <Show when={it().branch}>
+            <code>{it().branch}</code> → <code>{it().base}</code>
+          </Show>
+          <Show when={it().additions != null}>
+            <span class="plus">+{it().additions}</span>
+            <span class="minus">−{it().deletions}</span>
+          </Show>
+          <Show when={it().ci}>
+            <CiDot ci={it().ci} />
+            {CI[it().ci!]?.label}
+          </Show>
+          {it().review === "changes" ? "Changes requested" : it().review === "approved" ? "Approved" : ""}
+          <For each={it().labels}>{(label) => <span class="badge">{label}</span>}</For>
+        </div>
+        <div class="review-actions">
           <Show
-            when={session()}
+            when={local()}
             fallback={
-              <button
-                class="btn"
-                disabled={!local()}
-                title={local() ? "Check out in a hidden worktree and open a shell" : needsClone}
-                onClick={() => void open(it(), "shell")}
-              >
-                Open in Saturn
+              <button class="btn primary" disabled={cloning()} onClick={() => void clone(p.repo)}>
+                {cloning() ? "Cloning…" : "Clone repository"}
               </button>
             }
           >
-            <button class="btn" onClick={() => openSession(session()!)}>
-              Go to session
+            <Show
+              when={!issue()}
+              fallback={
+                <button class="btn primary" onClick={() => startFromIssue(p.repo, it())}>
+                  Start from issue
+                </button>
+              }
+            >
+              <button class="btn primary" disabled={busy()} onClick={() => void workspace()}>
+                <Icon name="pencil" size={14} />
+                {busy() ? "Opening…" : "Open in Saturn"}
+              </button>
+              <button class="btn" onClick={() => void open(it(), "review")}>
+                Review with agent
+              </button>
+              <Show when={session()}>
+                {(id) => (
+                  <button class="btn" onClick={() => openSession(id())}>
+                    Go to session
+                  </button>
+                )}
+              </Show>
+            </Show>
+          </Show>
+          <Show when={!issue() && data()}>
+            {(d) => <Reviewers item={it()} reviewers={d().reviewers ?? []} refresh={async () => refetch()} />}
+          </Show>
+          <Show when={it().kind === "review"}>
+            <button class="btn" onClick={() => void approve(it())}>
+              Approve…
             </button>
           </Show>
-          <button class="btn" disabled={!local()} title={local() ? "Open the diff in your editor" : needsClone} onClick={() => void open(it(), "diff")}>
-            Diff
-          </button>
-        </Show>
-        <Show when={it().kind === "review"}>
-          <button class="btn" onClick={() => void approve(it())}>
-            Approve…
-          </button>
-        </Show>
-        <button class="btn plain" onClick={() => external(it().url)}>
-          Open in browser
-          <Icon name="link" size={12} />
-        </button>
-      </div>
-    </div>
+        </div>
+      </header>
+      <nav class="review-tabs" aria-label="Review sections">
+        <For each={["summary", "code", "timeline", "commits"] as const}>
+          {(name) => (
+            <Show when={!issue() || name === "summary" || name === "timeline"}>
+              <button aria-pressed={name === current()} onClick={() => showTab(name)}>
+                {{ summary: "Summary", code: "Code", timeline: "Timeline", commits: "Commits" }[name]}
+                {name === "timeline"
+                  ? " " + (comments()?.length ?? "")
+                  : name === "commits"
+                    ? " " + (data()?.commits.length ?? "")
+                    : ""}
+              </button>
+            </Show>
+          )}
+        </For>
+      </nav>
+      <Show when={current() !== "code"}>
+        <div class="review-scroll">
+          <Show when={detail.loading}>
+            <p class="hint">Loading review…</p>
+          </Show>
+          <Show when={detail.error}>
+            <div class="notice bad">
+              {String(detail.error)}{" "}
+              <button class="btn" onClick={() => void refetch()}>
+                Retry
+              </button>
+            </div>
+          </Show>
+          <For each={data()?.warnings}>{(msg) => <div class="notice bad">{msg}</div>}</For>
+          <Show when={data()}>
+            {(d) => (
+              <>
+                <Show when={current() === "summary"}>
+                  <section class="review-note">
+                    <div class="review-meta">
+                      <strong>{it().author}</strong> updated {ago(it().updatedAt)}
+                    </div>
+                    <Show when={d().body} fallback={<p class="muted">No description provided.</p>}>
+                      {(body) => <Markdown text={body()} />}
+                    </Show>
+                  </section>
+                </Show>
+                <Show when={current() === "timeline" || current() === "summary"}>
+                  <For
+                    each={comments()}
+                    fallback={
+                      <Show when={current() === "timeline"}>
+                        <p class="hint">No comments or reviews yet.</p>
+                      </Show>
+                    }
+                  >
+                    {(c) => (
+                      <section class="review-note">
+                        <div class="review-meta">
+                          <strong>{c.author}</strong>
+                          {c.state?.toLowerCase().replaceAll("_", " ")} {c.at && new Date(c.at).toLocaleString()}
+                          <Show when={c.path}>
+                            {(path) => (
+                              <button
+                                class="btn plain"
+                                disabled={!local() || busy()}
+                                onClick={() => void workspace(path(), c.line ?? undefined)}
+                              >
+                                {path()}
+                                {c.line ? ":" + c.line : ""}
+                              </button>
+                            )}
+                          </Show>
+                        </div>
+                        <Show when={c.body}>{(body) => <Markdown text={body()} />}</Show>
+                      </section>
+                    )}
+                  </For>
+                </Show>
+                <Show when={current() === "commits"}>
+                  <For each={d().commits} fallback={<p class="hint">No commits available.</p>}>
+                    {(c) => (
+                      <section class="review-note">
+                        <div class="review-meta">
+                          <code title={c.sha}>{c.sha.slice(0, 8)}</code>
+                          <strong>{c.author}</strong>
+                          {c.at && new Date(c.at).toLocaleString()}
+                        </div>
+                        <div class="commit-message">{c.message}</div>
+                      </section>
+                    )}
+                  </For>
+                </Show>
+              </>
+            )}
+          </Show>
+        </div>
+      </Show>
+      <Show when={code() && !issue()}>
+        <div class="review-code" classList={{ hidden: current() !== "code" }}>
+          <Show
+            when={!diff.error}
+            fallback={
+              <div class="notice bad">
+                {String(diff.error)}{" "}
+                <button class="btn" onClick={() => void retry()}>
+                  Retry
+                </button>
+              </div>
+            }
+          >
+            <Show
+              when={!diff.loading && diff() !== undefined}
+              fallback={<p class="hint pad">Loading changed files…</p>}
+            >
+              <ReviewDiff
+                summary={() => showTab("summary")}
+                reviewers={data() ? manageReviewers : undefined}
+                comments={data()?.comments}
+                diff={diff()!}
+                revision={itemKey(it()) + ":" + (data()?.head ?? it().updatedAt)}
+                open={local() ? workspace : undefined}
+              />
+            </Show>
+          </Show>
+        </div>
+      </Show>
+    </article>
   );
 }
 
 export function ForgeView() {
-  const [filter, setFilter] = createSignal<Filter>("needs");
-  const [q, setQ] = createSignal("");
-  const [sel, setSel] = createSignal<string | null>(null);
-  const [pick, setPick] = createSignal<string | null>(null);
-  const [cloning, setCloning] = createSignal(false);
-  onMount(
-    () =>
-      void call("forge.get", {}).then(
-        (f) => setSt("forge", f),
-        () => {},
-      ),
-  );
-
-  const key = (r: ForgeRepo) => `${r.forge}:${r.name}`;
-  const items = () => st.forge?.items ?? [];
-  const matches = (r: ForgeRepo) => {
-    const text = q().trim().toLowerCase();
-    if (!text) return true;
-    if (r.name.toLowerCase().includes(text)) return true;
-    return items().some((i) => i.forge === r.forge && i.repo === r.name && (i.title.toLowerCase().includes(text) || `#${i.number}` === text));
-  };
-  const repos = createMemo(() =>
-    (st.forge?.repos ?? []).filter((r) => {
-      if (filter() === "needs" && r.attention === 0) return false;
-      if (filter() !== "needs" && filter() !== "all" && r.forge !== filter()) return false;
-      return matches(r);
-    }),
-  );
-  const current = createMemo(() => repos().find((r) => key(r) === sel()) ?? repos()[0] ?? null);
-  const repoItems = (kind: ForgeItem["kind"]) => {
-    const r = current();
-    if (!r) return [];
-    return items()
-      .filter((i) => i.kind === kind && i.forge === r.forge && i.repo === r.name)
+  onMount(() => void refresh());
+  const repos = () => st.forge?.repos ?? [];
+  const scoped = () => repos().find((r) => key(r) === scope());
+  const items = createMemo(() => {
+    const text = query().trim().toLowerCase();
+    return (st.forge?.items ?? [])
+      .filter(
+        (i) =>
+          (!scoped() || scope() === i.forge + ":" + i.repo) &&
+          (filter() === "all" ||
+            filter() === i.kind ||
+            (filter() === "needs" &&
+              (i.kind === "review" || (i.kind === "pr" && (i.ci === "failure" || i.review === "changes"))))) &&
+          (i.repo + " #" + i.number + " " + i.title + " " + i.author + " " + i.branch).toLowerCase().includes(text),
+      )
       .sort((a, b) => b.updatedAt - a.updatedAt);
-  };
-  const itemKey = (i: ForgeItem) => `${i.forge}:${i.repo}#${i.number}`;
-  const item = createMemo(() => {
-    const all = COLUMNS.flatMap((c) => repoItems(c.kind));
-    return all.find((i) => itemKey(i) === pick()) ?? all[0] ?? null;
   });
-  const waiting = (r: ForgeRepo) => items().filter((i) => i.forge === r.forge && i.repo === r.name && (i.kind === "review" || i.kind === "issue")).length;
-
-  const clone = async (r: ForgeRepo) => {
-    setCloning(true);
-    const p = await attempt(call("forge.clone", { forge: r.forge, repo: r.name }));
-    setCloning(false);
-    if (p) toast(`Cloned to ${p.repos[0]?.path} and added ${p.name}`);
-  };
-
+  const item = () => items().find((i) => itemKey(i) === selected()) ?? items()[0];
+  const repo = () => repos().find((r) => r.forge === item()?.forge && r.name === item()?.repo);
   return (
-    <div class="page forge">
+    <div class="page review-page">
       <div class="page-head">
-        <h1>Code review</h1>
-        <div class="accounts">
-          <For each={st.forge?.accounts ?? []}>
-            {(a) => (
-              <span class="account" title={a.error ?? `${a.kind} · ${a.host}`}>
-                <span class={`dot ${a.error ? "dot-bad" : "dot-ok"}`} />
-                {a.user ?? a.id}
-              </span>
-            )}
-          </For>
-        </div>
-        <span class="muted small">{st.forge?.loading ? "Refreshing…" : st.forge?.fetchedAt ? `updated ${ago(st.forge.fetchedAt)}` : ""}</span>
+        <PageTitle icon="forge">Code review</PageTitle>
+        <For each={st.forge?.accounts}>
+          {(a) => (
+            <span class="account" title={a.error ?? a.host}>
+              <span class={"dot " + (a.error ? "dot-bad" : "dot-ok")} />
+              {a.user ?? a.id}
+            </span>
+          )}
+        </For>
+        <span class="grow" />
+        <span class="muted small">
+          {st.forge?.loading ? "Refreshing…" : st.forge?.fetchedAt ? "Updated " + ago(st.forge.fetchedAt) : ""}
+        </span>
         <button
           class="icon-btn"
           disabled={st.forge?.loading}
-          onClick={() => void call("forge.get", { refresh: true }).then((f) => setSt("forge", f))}
+          onClick={() => void refresh(true)}
           title="Refresh"
           aria-label="Refresh"
         >
           <Icon name="refresh" size={15} />
         </button>
       </div>
-      <For each={(st.forge?.accounts ?? []).filter((a) => a.error)}>{(a) => <div class="notice bad">{`${a.id}: ${a.error}`}</div>}</For>
-
-      <div class="forge-body">
-        <div class="forge-repos">
+      <For each={st.forge?.accounts.filter((a) => a.error)}>
+        {(a) => (
+          <div class="notice bad">
+            {a.id} · {a.error}
+          </div>
+        )}
+      </For>
+      <div class="review-split">
+        <aside class="review-inbox">
           <input
-            value={q()}
-            onInput={(e) => setQ(e.currentTarget.value)}
-            placeholder="Search repos, PRs and issues"
+            type="search"
             aria-label="Search forge"
-            spellcheck={false}
+            placeholder="Search pull requests and issues"
+            value={query()}
+            onInput={(e) => setQuery(e.currentTarget.value)}
           />
+          <select aria-label="Repository" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
+            <option value="">All repositories</option>
+            <For each={repos()}>
+              {(r) => (
+                <option value={key(r)} selected={key(r) === scope()}>
+                  {r.name} · {r.forge}
+                </option>
+              )}
+            </For>
+          </select>
           <Segmented
             label="Filter"
             value={filter()}
             onChange={setFilter}
             options={[
-              { id: "needs", label: "Needs me" },
               { id: "all", label: "All" },
-              ...((st.forge?.accounts.length ?? 0) > 1 ? st.forge!.accounts.map((a) => ({ id: a.id, label: a.id })) : []),
+              { id: "needs", label: "Needs me" },
+              { id: "pr", label: "Mine" },
+              { id: "issue", label: "Issues" },
             ]}
           />
-          <div class="repo-list">
-            <For
-              each={repos()}
-              fallback={<div class="hint pad">{!st.forge?.fetchedAt ? "Loading…" : filter() === "needs" ? "Nothing waits on you." : "No repos match."}</div>}
-            >
-              {(r) => (
-                <button classList={{ "repo-row": true, on: current() && key(current()!) === key(r) }} onClick={() => setSel(key(r))}>
-                  <span class="repo-name">{r.name}</span>
-                  <CiDot ci={r.ci} />
-                  <Show when={waiting(r)}>
-                    <span class="count">{waiting(r)}</span>
+          <div class="review-list">
+            <For each={COLUMNS}>
+              {(c) => {
+                const rows = () => items().filter((i) => i.kind === c.kind);
+                return (
+                  <Show when={rows().length}>
+                    <h3>
+                      {c.title}
+                      <span>{rows().length}</span>
+                    </h3>
+                    <For each={rows()}>
+                      {(i) => (
+                        <Row
+                          it={i}
+                          on={item() === i}
+                          pick={() => {
+                            if (item() !== i) setTab("summary");
+                            select(itemKey(i));
+                          }}
+                        />
+                      )}
+                    </For>
                   </Show>
-                  <span class="repo-meta">
-                    {r.forge}
-                    {r.projectId ? " · project" : ""}
-                  </span>
-                </button>
-              )}
+                );
+              }}
             </For>
+            <Show when={!items().length}>
+              <p class="hint pad">{st.forge?.loading ? "Loading…" : "No matching reviews or issues."}</p>
+            </Show>
           </div>
-        </div>
-
-        <Show when={current()} fallback={<div class="forge-none">{repos().length ? "Pick a repo." : "No repo to show."}</div>}>
-          <div class="forge-list">
-            <div class="repo-head">
-              <div class="grow">
-                <h2 class="repo-title">{current()!.name}</h2>
-                <div class="session-meta">
-                  {current()!.projectId ? `Project ${st.projects.find((p) => p.id === current()!.projectId)?.name ?? ""}` : "Not a project yet"}
-                </div>
-              </div>
-              <Show when={!current()!.projectId}>
-                <button class="btn small primary" disabled={cloning()} onClick={() => void clone(current()!)} title="Clone and add as project">
-                  {cloning() ? "Cloning…" : "Clone"}
+        </aside>
+        <Show
+          keyed
+          when={item() && repo() && itemKey(item())}
+          fallback={
+            <div class="editor-empty">
+              <Icon name="forge" size={30} />
+              <strong>{scoped()?.name ?? "No review selected"}</strong>
+              <Show when={scoped() && !scoped()?.projectId}>
+                <button class="btn" disabled={cloning()} onClick={() => void clone(scoped()!)}>
+                  Clone repository
                 </button>
               </Show>
-              <button class="icon-btn" onClick={() => external(current()!.url)} title="Open repo in browser" aria-label="Open repo in browser">
-                <Icon name="link" size={14} />
-              </button>
             </div>
-            <div class="forge-items">
-              <For each={COLUMNS}>
-                {(c) => (
-                  <section class="forge-group" aria-label={c.title}>
-                    <h3 class="forge-group-head">
-                      {c.title}
-                      <span>{repoItems(c.kind).length || ""}</span>
-                    </h3>
-                    <For each={repoItems(c.kind)} fallback={<div class="forge-empty">{c.empty}</div>}>
-                      {(it) => <Row it={it} on={!!item() && itemKey(item()!) === itemKey(it)} pick={() => setPick(itemKey(it))} />}
-                    </For>
-                  </section>
-                )}
-              </For>
-            </div>
-          </div>
-          <Show when={item()} fallback={<div class="fdetail-empty">Nothing open in {current()!.name}.</div>}>
-            <Detail it={item()!} repo={current()!} />
-          </Show>
+          }
+        >
+          {(_key) => <Detail it={item()!} repo={repo()!} />}
         </Show>
       </div>
     </div>

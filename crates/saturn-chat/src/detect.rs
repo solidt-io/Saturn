@@ -23,6 +23,8 @@ pub struct Found {
     pub driver: ChatDriver,
     pub ref_: String,
     pub access: Access,
+    /// The Codex home the CLI runs with, which tells its login.
+    pub home: Option<PathBuf>,
 }
 
 const TICK_MS: f64 = 10.0;
@@ -87,6 +89,46 @@ pub fn parse_stat(pid: i32, stat: &str) -> Option<Proc> {
     })
 }
 
+/// Follow only session descendants. Unrelated processes on a busy host must not
+/// slow terminal detection or resource sampling. Each thread may have children.
+pub fn session_procs(roots: impl IntoIterator<Item = i32>) -> HashMap<i32, Proc> {
+    let mut pending: VecDeque<_> = roots.into_iter().collect();
+    let mut all = HashMap::new();
+    let mut budget = 8192usize;
+    while let Some(pid) = pending.pop_front() {
+        if all.contains_key(&pid) || pid <= 0 {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(process) = parse_stat(pid, &stat) else {
+            continue;
+        };
+        all.insert(pid, process);
+        if budget == 0 {
+            continue;
+        }
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for task in tasks.flatten().take(budget) {
+            budget -= 1;
+            let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
+                continue;
+            };
+            let room = 8192usize.saturating_sub(all.len() + pending.len());
+            pending.extend(
+                children
+                    .split_whitespace()
+                    .take(room)
+                    .filter_map(|s| s.parse::<i32>().ok()),
+            );
+        }
+    }
+    all
+}
+
 pub fn procs() -> HashMap<i32, Proc> {
     let mut all = HashMap::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -120,7 +162,11 @@ pub fn descendants(all: &HashMap<i32, Proc>, root: i32) -> Vec<Proc> {
     }
     let mut out: Vec<Proc> = Vec::new();
     let mut queue: VecDeque<&Proc> = all.get(&root).into_iter().collect();
+    let mut seen = std::collections::HashSet::new();
     while let Some(p) = queue.pop_front() {
+        if !seen.insert(p.pid) {
+            continue;
+        }
         out.push(p.clone());
         queue.extend(kids.get(&p.pid).into_iter().flatten());
     }
@@ -138,6 +184,15 @@ fn argv(pid: i32) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn env_of(pid: i32, name: &str) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    String::from_utf8_lossy(&raw)
+        .split('\0')
+        .find_map(|kv| kv.strip_prefix(name)?.strip_prefix('='))
+        .filter(|v| !v.is_empty())
+        .map(String::from)
 }
 
 fn boot_ms() -> f64 {
@@ -311,7 +366,6 @@ pub fn codex_thread_of(cwd: &str, since: f64, home: &Path) -> Option<String> {
 pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
     let mut boot: Option<f64> = None;
     let claude = claude_home();
-    let codex = codex_home();
     for p in descendants(all, root) {
         let args = argv(p.pid);
         let access = access_of(&args);
@@ -320,6 +374,7 @@ pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
                 driver: ChatDriver::Claude,
                 ref_: r,
                 access,
+                home: None,
             });
         }
         if !is_codex(&p, &args) {
@@ -328,16 +383,18 @@ pub fn detect_agent(root: i32, all: &HashMap<i32, Proc>) -> Option<Found> {
         let Ok(cwd) = std::fs::read_link(format!("/proc/{}/cwd", p.pid)) else {
             continue;
         };
+        let home = env_of(p.pid, "CODEX_HOME").map_or_else(codex_home, PathBuf::from);
         let b = *boot.get_or_insert_with(boot_ms);
         if let Some(r) = codex_thread_of(
             &cwd.to_string_lossy(),
             b + p.ticks as f64 * TICK_MS - 2000.0,
-            &codex,
+            &home,
         ) {
             return Some(Found {
                 driver: ChatDriver::Codex,
                 ref_: r,
                 access,
+                home: Some(home),
             });
         }
     }

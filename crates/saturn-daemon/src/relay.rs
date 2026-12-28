@@ -89,6 +89,18 @@ impl Relay {
                 method,
                 "hello"
                     | "projects.list"
+                    | "projects.create"
+                    | "board.list"
+                    | "board.get"
+                    | "board.create"
+                    | "board.update"
+                    | "board.subtask"
+                    | "forge.get"
+                    | "forge.detail"
+                    | "forge.patch"
+                    | "forge.reviewerCandidates"
+                    | "forge.setReviewers"
+                    | "forge.approve"
                     | "sessions.list"
                     | "sessions.view"
                     | "agents.list"
@@ -330,6 +342,7 @@ impl Core {
             for event in [
                 "session.changed",
                 "session.removed",
+                "board.changed",
                 "project.changed",
                 "project.removed",
                 "app.changed",

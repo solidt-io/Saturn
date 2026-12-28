@@ -16,7 +16,34 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
     let w = core.clone();
     let sink = Arc::new(move |ev: ChatEvent| {
         let Some(c) = w.upgrade() else { return };
+        c.turns.observe(&c, &ev);
+        if let ChatEvent::Item { session_id, item } = &ev {
+            crate::resume::observe(&c, session_id, item);
+        }
         match &ev {
+            ChatEvent::Context {
+                session_id,
+                used,
+                limit,
+                reset,
+            } => {
+                let key = format!("context:{session_id}");
+                let mut value = c
+                    .store
+                    .get(&key)
+                    .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
+                    .unwrap_or_else(|| serde_json::json!({}));
+                if *reset {
+                    value["used"] = serde_json::Value::Null;
+                }
+                if let Some(n) = used {
+                    value["used"] = (*n).into();
+                }
+                if let Some(n) = limit {
+                    value["limit"] = (*n).into();
+                }
+                c.store.set(&key, &value.to_string());
+            }
             ChatEvent::Ref { session_id, ref_ } => {
                 let r = ref_.clone();
                 c.patch(session_id, |s| s.ref_ = Some(r));
@@ -40,8 +67,13 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                 let Some(session) = c.store.session(session_id) else {
                     return;
                 };
-                // A custom driver can be signed into a different account.
-                if session.agent.as_deref() != Some(*provider) {
+                // A custom driver can be signed into a different account; one with a home has a plan of its own.
+                let Some(agent) = session.agent.as_deref() else {
+                    return;
+                };
+                let own =
+                    *provider == "codex" && c.agent_def(&session).is_some_and(|a| a.home.is_some());
+                if agent != *provider && !own {
                     return;
                 }
                 let windows = match *provider {
@@ -49,7 +81,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                     "codex" => saturn_forge::usage::codex_app_windows(data),
                     _ => return,
                 };
-                c.update_limits(provider, windows);
+                c.update_limits(agent, windows);
             }
             ChatEvent::Usage { session_id, used } => {
                 let Some(s) = c.store.session(session_id) else {
@@ -102,7 +134,9 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
             return AgentOpts::default();
         };
         let (bin, args) = c.chat_command(s).unwrap_or_default();
+        let plan = c.store.get(&format!("planning:{}", s.id)).is_some();
         AgentOpts {
+            plan,
             suggestions: c.store.get(&format!("suggestions:{}", s.id)).is_some(),
             bin,
             args,
@@ -115,9 +149,13 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
             cwd: s.cwd.clone(),
             model: s.model.clone(),
             effort: s.effort,
-            access: s.access,
+            access: if plan {
+                saturn_base::protocol::Access::Readonly
+            } else {
+                s.access
+            },
             env: c.session_env(s, &Default::default()),
-            mcp: c.mcp_for(s),
+            mcp: if plan { None } else { c.mcp_for(s) },
         }
     });
     Arc::new(ChatHub::new(HubHost {

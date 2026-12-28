@@ -69,11 +69,7 @@ cat >"$bin/saturn" <<EOF
 #!/bin/sh
 exec "$dest/app/bin/saturn" "\$@"
 EOF
-cat >"$bin/saturn-desktop" <<EOF
-#!/bin/sh
-export SATURN_UI="$dest/ui"
-exec "$dest/app/bin/saturn-desktop" "\$@"
-EOF
+install -m 755 "$repo/scripts/saturn-desktop.sh" "$bin/saturn-desktop"
 chmod +x "$bin/saturn" "$bin/saturn-desktop"
 
 cat >"$data/applications/saturn.desktop" <<EOF

@@ -1,0 +1,218 @@
+name: Desktop release
+
+on:
+  workflow_run:
+    workflows: [Nightly]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: Runner for the universal Mac installer
+        type: choice
+        options: [macos-15-intel, macos-latest]
+        default: macos-15-intel
+      channel:
+        description: Preview builds artifacts only. Stable promotes the last published desktop nightly.
+        type: choice
+        options: [preview, nightly, stable]
+        default: preview
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release-${{ inputs.channel == 'preview' && github.sha || 'public' }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event != 'pull_request' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash packaging/desktop/plan.check.sh
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ inputs.channel || 'nightly' }}
+        run: bash packaging/desktop/plan.sh
+
+  renderer:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun --filter @saturn/desktop typecheck
+      - run: bun --filter @saturn/desktop build:renderer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: renderer
+          path: packages/desktop/dist/
+          if-no-files-found: error
+          retention-days: 2
+
+  # One Linux daemon serves the AppImage and Windows via WSL.
+  linux-service:
+    needs: plan
+    if: needs.plan.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p saturn-daemon -p saturn-cli
+      - run: tar -czf service.tgz -C target/release saturnd saturn
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-service
+          path: service.tgz
+          retention-days: 2
+
+  package:
+    needs: [plan, renderer, linux-service]
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, mac, windows-2022]
+    runs-on: ${{ matrix.runner == 'mac' && (inputs.macos_runner || 'macos-15-intel') || matrix.runner }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+        working-directory: packaging/desktop
+    env:
+      SATURN_VERSION: ${{ needs.plan.outputs.version }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@v4
+        with:
+          name: renderer
+          path: packaging/desktop/ui
+      - uses: actions/download-artifact@v4
+        if: runner.os != 'macOS'
+        with:
+          name: linux-service
+          path: packaging/desktop
+      - if: runner.os != 'macOS'
+        run: mkdir -p bin && tar -xzf service.tgz -C bin
+      # Keep the entire macOS build on one runner so that the other
+      # installers can finish even when Apple Silicon capacity is limited.
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.os == 'macOS'
+      - uses: Swatinem/rust-cache@v2
+        if: runner.os == 'macOS'
+      - name: Build the service for both Mac architectures
+        if: runner.os == 'macOS'
+        working-directory: .
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --locked --release -p saturn-daemon -p saturn-cli \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+          mkdir -p packaging/desktop/bin
+          for bin in saturnd saturn; do
+            lipo -create target/{aarch64,x86_64}-apple-darwin/release/"$bin" -output "packaging/desktop/bin/$bin"
+          done
+      - run: npm ci --ignore-scripts
+      - run: node --test channels.check.cjs
+      - if: runner.os == 'macOS'
+        run: npm run pack -- --mac --universal
+      - if: runner.os != 'macOS'
+        run: npm run pack
+      - name: Launch the packaged Linux application
+        if: runner.os == 'Linux'
+        run: timeout 60 xvfb-run -a release/linux-unpacked/saturn-desktop --no-sandbox --disable-gpu --saturn-smoke
+      - name: Launch the packaged macOS application
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: |
+          app=release/mac-universal/Saturn.app
+          codesign --verify --deep --strict "$app"
+          for file in "$app"/Contents/{MacOS/Saturn,Resources/bin/saturn,Resources/bin/saturnd}; do
+            lipo "$file" -verify_arch x86_64 arm64
+          done
+          "$app/Contents/MacOS/Saturn" --saturn-smoke
+      - name: Verify the update feed and installer
+        run: |
+          feed=latest
+          if [[ "$SATURN_VERSION" == *-nightly.* ]]; then feed=nightly; fi
+          case "$RUNNER_OS" in
+            Linux) test -s release/*.AppImage && grep -Fx "version: $SATURN_VERSION" "release/$feed-linux.yml" ;;
+            Windows) test -s release/*.exe && grep -Fx "version: $SATURN_VERSION" "release/$feed.yml" ;;
+            macOS) test -s release/*.dmg ;;
+          esac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.runner }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: |
+            packaging/desktop/release/*.AppImage
+            packaging/desktop/release/*.exe
+            packaging/desktop/release/*.blockmap
+            packaging/desktop/release/*.dmg
+            packaging/desktop/release/latest*.yml
+            packaging/desktop/release/nightly*.yml
+
+  publish:
+    needs: [plan, package]
+    if: needs.plan.outputs.channel != 'preview'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: release
+      - name: Publish desktop installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.plan.outputs.channel }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          (cd release && sha256sum -- * > ../SHA256SUMS)
+          flags=(--latest)
+          notes="Linux x86-64 users can follow the [installation and migration guide](https://github.com/$GITHUB_REPOSITORY/blob/$SHA/docs/linux-releases.md). Windows requires WSL 2 with Ubuntu 24.04 for local projects. The universal macOS installer supports Apple Silicon and Intel. Windows and macOS builds have no trusted publisher signature."
+          if [ "$CHANNEL" = nightly ]; then
+            flags=(--prerelease)
+            notes="Experimental nightly. Features may break. $notes"
+          fi
+          gh release create "$TAG" release/* SHA256SUMS --target "$SHA" --repo "$GITHUB_REPOSITORY" \
+            --title "Saturn Desktop $TAG" --notes "$notes" "${flags[@]}"
