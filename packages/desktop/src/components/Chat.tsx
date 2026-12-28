@@ -30,12 +30,13 @@ import { BrowserReview } from "./BrowserReview.tsx";
 import { review, currentTarget } from "../browser.ts";
 import { Dictation } from "./Dictation.tsx";
 import { For, Match, Show, Switch, createResource, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
-import { delegations } from "@saturn/protocol";
+import { chatRows, delegations, workSummary } from "@saturn/protocol";
 import { createStore } from "solid-js/store";
-import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, Effort } from "@saturn/protocol";
+import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, ChatRow, Effort, WorkItem } from "@saturn/protocol";
 import { agentsOf, attempt, call, connOf, loadChat, machineOf, openSession, st, toast } from "../state.ts";
 import { keyOf, pretty } from "../keys.ts";
 import { behind } from "../phase.ts";
+import { workLabel } from "../format.ts";
 import { CopyText, Markdown } from "./Markdown.tsx";
 import { ACCESS } from "./Composer.tsx";
 import { shouldRedirectInputToComposer, shouldTypeToFocusComposer } from "../t3/composerFocusRedirect.ts";
@@ -133,28 +134,6 @@ function Working() {
   );
 }
 
-function WorkGroup(p: { session:string; items: Tool[]; machine: string | null }) {
-  const [expanded, setExpanded] = createSignal<boolean>();
-  const failed = () => p.items.filter(t => t.status === "error").length;
-  const running = () => p.items.find(t => t.status === "running");
-  const open = () => expanded() ?? (prefs().tool_calls === "expanded" || failed() > 0);
-  return (
-    <div class="work-group">
-      <Show when={p.items.length > 1}>
-        <button class="work-summary" aria-expanded={open()} onClick={() => setExpanded(!open())}>
-          <Icon name={open() ? "chev-d" : "chev-r"} size={13} />
-          <span>{p.items.length} tool calls</span>
-          <Show when={failed()}><span class="bad">{failed()} failed</span></Show>
-          <Show when={running()}>{t => <span class="work-live">{t().name} · {t().summary}</span>}</Show>
-        </button>
-      </Show>
-      <Show when={p.items.length === 1 || open()}>
-        <For each={p.items}>{item => <ToolRow session={p.session} item={item} machine={p.machine} />}</For>
-      </Show>
-    </div>
-  );
-}
-
 function Reasoning(p: { text: string; live: boolean }) {
   const [open, setOpen] = createSignal(prefs().reasoning === "expanded");
   return (
@@ -165,6 +144,53 @@ function Reasoning(p: { text: string; live: boolean }) {
       </button>
       <Show when={open()}>
         <div class="chat-reason-body"><Markdown text={p.text} /></div>
+      </Show>
+    </div>
+  );
+}
+
+/** The work between two messages, folded to one line; while the agent is on it the line shows the latest step. */
+function Work(p: { session: string; items: WorkItem[]; live: string | null; machine: string | null }) {
+  const [open, setOpen] = createSignal(prefs().tool_calls === "expanded");
+  const live = () => p.live !== null && p.items.some((it) => it.id === p.live);
+  const sum = createMemo(() => workSummary(p.items));
+  const label = () => workLabel(sum());
+  const images = () => p.items.flatMap((it) => (it.kind === "tool" ? (it.images ?? []) : []));
+  const step = () => p.items.findLast((it): it is Tool => it.kind === "tool");
+  return (
+    <div class="chat-work">
+      <button class="chat-work-head" onClick={() => setOpen(!open())} aria-expanded={open()}>
+        <Show when={live()} fallback={<span class="chat-work-title">{label().title}</span>}>
+          <span class="dot dot-busy" aria-hidden="true" />
+          <span class="chat-work-title">Working…</span>
+          <Show when={!open()}>
+            <span class="chat-tool-sum mono">{step()?.summary || step()?.name}</span>
+          </Show>
+        </Show>
+        <span class="chat-work-steps">{label().steps}</span>
+        <Show when={sum().failed}>
+          <span class="chat-work-failed">{sum().failed} failed</span>
+        </Show>
+        <span class="chat-work-chev" aria-hidden="true">
+          {open() ? "▾" : "▸"}
+        </span>
+      </button>
+      <Show when={open()}>
+        <div class="chat-work-body">
+          <For each={p.items.map((it) => it.id)}>
+            {(id) => {
+              const it = createMemo<WorkItem>((prev) => p.items.find((x) => x.id === id) ?? prev, p.items.find((x) => x.id === id)!);
+              return (
+                <Show when={it().kind === "tool"} fallback={<Reasoning text={txt(it())} live={p.live === id} />}>
+                  <ToolRow session={p.session} item={it() as Tool} machine={p.machine} />
+                </Show>
+              );
+            }}
+          </For>
+        </div>
+      </Show>
+      <Show when={!open() && images().length}>
+        <MessageImages ids={images()} machine={p.machine} />
       </Show>
     </div>
   );
@@ -1112,14 +1138,6 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
 
   const modEnter = () => prefs().send_key === "mod-enter";
   const sendHint = () => (modEnter() ? "Ctrl+Enter" : "Enter");
-  const shown = (it: ChatItem): boolean => {
-    const task = tasks().get(it.id);
-    if (task) return prefs().agent_cards !== "hidden" || taskState(task) === "waiting";
-    return it.kind === "tool"
-      ? prefs().tool_calls !== "hidden" || (it as Tool).status !== "done"
-      : it.kind !== "reasoning" || prefs().reasoning !== "hidden" || (!!chat()?.busy && lastId() === it.id);
-  };
-
   const kids = createMemo(
     () =>
       Object.values(st.sessions)
@@ -1132,16 +1150,29 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
   const tasks = createMemo(() => delegations(chat()?.items ?? [], kids()));
   const agents = () => kids().filter((id) => !st.sessions[id]?.archived);
 
-  const items = createMemo(() => (chat()?.items ?? []).filter(shown));
+  const lastId = () => {
+    const items = chat()?.items ?? [];
+    return items.length ? items[items.length - 1].id : null;
+  };
+  const live = () => (chat()?.busy ? lastId() : null);
+
+  const shown = (it: ChatItem): boolean => {
+    const task = tasks().get(it.id);
+    return !task || prefs().agent_cards !== "hidden" || taskState(task) === "waiting";
+  };
+  const rows = createMemo(
+    () => new Map(chatRows((chat()?.items ?? []).filter(shown), { tools: prefs().tool_calls, reasoning: prefs().reasoning, tasks: tasks(), live: live() }).map((r) => [r.key, r])),
+  );
+  const keys = createMemo(() => [...rows().keys()]);
   const [pages, setPages] = createSignal(0);
   let initialPosition=readTimelinePosition(p.id);
   const view = createMemo(
     (v: { start: number; pages: number }) => {
-      const n = items().length;
+      const n = keys().length;
       if(initialPosition && !initialPosition.atEnd && chat()?.ready && n){
         const id=initialPosition.rowId;
         initialPosition=undefined;
-        const index=items().findIndex(item=>item.id===id);
+        const index=keys().indexOf(id);
         if(index>=0){
           stick=false;
           return {start:Math.max(0,index-PAGE),pages:pages()};
@@ -1154,7 +1185,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
   );
 
   function jumpTo(id: string) {
-    const index = items().findIndex(item => item.id === id);
+    const index = keys().indexOf(id);
     if (index < 0) return;
     stick = false;
     const count = Math.ceil((view().start - index) / PAGE);
@@ -1162,13 +1193,23 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
     timeline.jump(id);
   }
 
-  const lastId = () => {
-    const items = chat()?.items ?? [];
-    return items.length ? items[items.length - 1].id : null;
-  };
-
   const [unfolded,setUnfolded]=createSignal(new Set<string>());
-  const folds=createMemo(()=>turnFolds(items().slice(view().start),!!chat()?.busy,id=>tasks().has(id)));
+  // A work row already folds adjacent tools. Keep the whole-turn disclosure
+  // for intermediate assistant messages so search and citations can reveal them.
+  const folds = createMemo(() => {
+    const visible = keys().slice(view().start).flatMap((key): ChatItem[] => {
+      const row = rows().get(key)!;
+      return "work" in row ? row.work : [row.item];
+    });
+    const folds = turnFolds(visible, !!chat()?.busy, id => tasks().has(id));
+    for (const [first, fold] of folds.starts) {
+      if (fold.tools && !fold.entries.some(it => it.kind === "assistant")) {
+        folds.starts.delete(first);
+        for (const it of fold.entries) folds.hidden.delete(it.id);
+      }
+    }
+    return folds;
+  });
   const openFold=(id:string)=>unfolded().has(id) || folds().hidden.get(result()?.id??"")===id;
   const toggleFold=(id:string)=>setUnfolded(current=>{
     const next=new Set(current);
@@ -1176,31 +1217,59 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
     return next;
   });
 
-  // Keep the first item as Solid's key so appending a tool preserves disclosure state.
-  const rows = createMemo(() => {
-    const groups = new Map<ChatItem, Tool[]>();
-    const heads: ChatItem[] = [];
-    let group: Tool[] | undefined;
-    for (const item of items().slice(view().start)) {
-      const fold=folds().hidden.get(item.id);
-      if(fold && !openFold(fold) && prefs().tool_calls!=="expanded" && prefs().reasoning!=="expanded") {
-        if(folds().starts.has(item.id))heads.push(item);
-        group=undefined;
-        continue;
-      }
-      if (item.kind === "tool" && !tasks().has(item.id)) {
-        if (!group) {
-          heads.push(item);
-          groups.set(item, group = []);
-        }
-        group.push(item);
-      } else {
-        group = undefined;
-        heads.push(item);
-      }
-    }
-    return { heads, groups };
-  });
+  const working = () => {
+    const last = [...rows().values()].at(-1);
+    return !!last && "work" in last && last.work.some((it) => it.id === live());
+  };
+
+  const Item = (props: { item: ChatItem }) => (
+    <Switch>
+      <Match when={props.item.kind === "user"}>
+        <div class="chat-user" data-message={props.item.id} classList={{ "find-match": result()?.id === props.item.id }}>
+          <Show when={(props.item as User).images?.length}>
+            <MessageImages ids={(props.item as User).images!} machine={machineOf(p.id)} />
+          </Show>
+          <Show when={txt(props.item)}>
+            <UserMessage text={txt(props.item)} found={result()?.id===props.item.id} />
+            <div class="message-tools">
+              <Show when={canBranch() && checkpoints().has(props.item.id)}><button class="icon-btn" aria-label="Rewind conversation and files" title="Rewind conversation and files" disabled={!!chat()?.busy || sending()} onClick={()=>void rewindFiles(props.item)}><Icon name="clock" size={14}/></button></Show>
+              <Show when={canBranch()}><button class="icon-btn" aria-label="Rewind to prompt" title="Rewind to prompt" disabled={!!chat()?.busy || sending()} onClick={() => void branch(props.item)}><Icon name="undo" size={14} /></button></Show>
+              <CopyText text={txt(props.item)} label="Copy prompt" />
+              <button class="icon-btn" title="Reuse prompt" aria-label="Reuse prompt" onClick={() => insert((text() ? "\n\n" : "") + txt(props.item))}><Icon name="pencil" size={14} /></button>
+            </div>
+          </Show>
+        </div>
+      </Match>
+      <Match when={props.item.kind === "assistant"}>
+        <div class="chat-assistant" data-message={props.item.id} classList={{ "find-match": result()?.id === props.item.id }}>
+          <Show when={records().get(props.item.id)?.plan} fallback={<Markdown text={txt(props.item)} from={{ session: p.id, item: props.item.id }} />}>
+            <ProposedPlan text={txt(props.item)} session={p.id} item={props.item.id} found={result()?.id===props.item.id} draft={preparePlan}/>
+          </Show>
+          <Show when={(!chat()!.busy || lastId() !== props.item.id) && txt(props.item).trim()}>
+            <div class="message-tools">
+              <Show when={canBranch()}><button class="icon-btn" aria-label="Fork from reply" title="Fork from reply" disabled={!!chat()?.busy || sending()} onClick={() => void branch(props.item)}><Icon name="branch" size={14} /></button></Show>
+              <CopyText text={txt(props.item)} label="Copy response" />
+              <Show when={!records().get(props.item.id)?.plan}><ReadAloud/></Show>
+              <button class="icon-btn" title="Quote reply" aria-label="Quote reply" onClick={() => insert((text() ? "\n\n" : "") + txt(props.item).replace(/^/gm, "> ") + "\n")}><Icon name="reply" size={14} /></button>
+            </div>
+          </Show>
+        </div>
+        <Show when={records().get(props.item.id)?.changes}>{saved=>
+          <WorkingChanges id={p.id} saved={saved()} message={props.item.id} changed={()=>setWorkspaceRevision(n=>n+1)} comment={quote=>insert((text()?"\n\n":"")+quote)}/>
+        }</Show>
+      </Match>
+      <Match when={props.item.kind === "reasoning" && (txt(props.item) || (chat()!.busy && lastId() === props.item.id))}>
+        <Reasoning text={txt(props.item)} live={chat()!.busy && lastId() === props.item.id} />
+      </Match>
+      <Match when={tasks().get(props.item.id)}>{(task) => <TaskCard id={task()} />}</Match>
+      <Match when={props.item.kind === "tool"}>
+        <ToolRow session={p.id} item={props.item as Tool} machine={machineOf(p.id)} />
+      </Match>
+      <Match when={props.item.kind === "notice"}>
+        <div class={`chat-notice notice-${tone(props.item)}`}>{txt(props.item)}</div>
+      </Match>
+    </Switch>
+  );
 
   return (
     <div
@@ -1283,9 +1352,18 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                 No messages yet. {session()?.agent} answers here; {pretty(keyOf("session.view")) || "the view toggle"} opens its own CLI on the same session.
               </div>
             </Show>
-            <For each={rows().heads}>
-              {(it) => (<>
-                <Show when={prefs().tool_calls!=="expanded" && prefs().reasoning!=="expanded" && folds().starts.get(it.id)}>{fold=>{
+            <For each={keys().slice(view().start)}>
+              {(key) => {
+                const row = createMemo<ChatRow>((prev) => rows().get(key) ?? prev, rows().get(key)!);
+                const work = () => {
+                  const r = row();
+                  return "work" in r ? r.work : null;
+                };
+                const first = () => work()?.[0].id ?? key;
+                const fold = () => prefs().tool_calls === "expanded" || prefs().reasoning === "expanded"
+                  ? undefined : folds().hidden.get(first());
+                return (<>
+                <Show when={prefs().tool_calls!=="expanded" && prefs().reasoning!=="expanded" && folds().starts.get(first())}>{fold=>{
                   const elapsed=()=>records().get(fold().reply)?.ms??turnTime(p.id,fold().id);
                   return <button class="turn-disclosure" aria-expanded={openFold(fold().id)} onClick={()=>toggleFold(fold().id)}>
                     {elapsed()!==undefined?"Worked for "+duration(elapsed()!):"Work details"}
@@ -1293,57 +1371,19 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                     <span class="grow"/>{fold().tools ? fold().tools+" tool call"+(fold().tools===1?"":"s"):"Thinking"}
                   </button>;
                 }}</Show>
-                <Show when={prefs().tool_calls==="expanded" || prefs().reasoning==="expanded" || !folds().hidden.has(it.id) || openFold(folds().hidden.get(it.id)!)}>
-                <Switch>
-                  <Match when={it.kind === "user"}>
-                    <div class="chat-user" data-message={it.id} classList={{ "find-match": result()?.id === it.id }}>
-                      <Show when={(it as User).images?.length}>
-                        <MessageImages ids={(it as User).images!} machine={machineOf(p.id)} />
+                <Show when={!fold() || openFold(fold()!)}>
+                  <Show when={work()} fallback={<Item item={(row() as { item: ChatItem }).item} />}>
+                    {items => (
+                      <Show when={fold()} fallback={<Work items={items()} session={p.id} live={live()} machine={machineOf(p.id)} />}>
+                        <For each={items()}>{it => <Item item={it} />}</For>
                       </Show>
-                      <Show when={txt(it)}>
-                        <UserMessage text={txt(it)} found={result()?.id===it.id} />
-                        <div class="message-tools">
-                          <Show when={canBranch() && checkpoints().has(it.id)}><button class="icon-btn" aria-label="Rewind conversation and files" title="Rewind conversation and files" disabled={!!chat()?.busy || sending()} onClick={()=>void rewindFiles(it)}><Icon name="clock" size={14}/></button></Show>
-                          <Show when={canBranch()}><button class="icon-btn" aria-label="Rewind to prompt" title="Rewind to prompt" disabled={!!chat()?.busy || sending()} onClick={() => void branch(it)}><Icon name="undo" size={14} /></button></Show>
-                          <CopyText text={txt(it)} label="Copy prompt" />
-                          <button class="icon-btn" title="Reuse prompt" aria-label="Reuse prompt" onClick={() => insert((text() ? "\n\n" : "") + txt(it))}><Icon name="pencil" size={14} /></button>
-                        </div>
-                      </Show>
-                    </div>
-                  </Match>
-                  <Match when={it.kind === "assistant"}>
-                    <div class="chat-assistant" data-message={it.id} classList={{ "find-match": result()?.id === it.id }}>
-                      <Show when={records().get(it.id)?.plan} fallback={<Markdown text={txt(it)} from={{ session: p.id, item: it.id }} />}>
-                        <ProposedPlan text={txt(it)} session={p.id} item={it.id} found={result()?.id===it.id} draft={preparePlan}/>
-                      </Show>
-                      <Show when={(!chat()!.busy || lastId() !== it.id) && txt(it).trim()}>
-                        <div class="message-tools">
-                          <Show when={canBranch()}><button class="icon-btn" aria-label="Fork from reply" title="Fork from reply" disabled={!!chat()?.busy || sending()} onClick={() => void branch(it)}><Icon name="branch" size={14} /></button></Show>
-                          <CopyText text={txt(it)} label="Copy response" />
-                          <Show when={!records().get(it.id)?.plan}><ReadAloud/></Show>
-                          <button class="icon-btn" title="Quote reply" aria-label="Quote reply" onClick={() => insert((text() ? "\n\n" : "") + txt(it).replace(/^/gm, "> ") + "\n")}><Icon name="reply" size={14} /></button>
-                        </div>
-                      </Show>
-                    </div>
-                    <Show when={records().get(it.id)?.changes}>{saved=>
-                      <WorkingChanges id={p.id} saved={saved()} message={it.id} changed={()=>setWorkspaceRevision(n=>n+1)} comment={quote=>insert((text()?"\n\n":"")+quote)}/>
-                    }</Show>
-                  </Match>
-                  <Match when={it.kind === "reasoning" && (txt(it) || (chat()!.busy && lastId() === it.id))}>
-                    <Reasoning text={txt(it)} live={chat()!.busy && lastId() === it.id} />
-                  </Match>
-                  <Match when={tasks().get(it.id)}>{(task) => <TaskCard id={task()} />}</Match>
-                  <Match when={it.kind === "tool"}>
-                    <WorkGroup session={p.id} machine={machineOf(p.id)} items={rows().groups.get(it)!} />
-                  </Match>
-                  <Match when={it.kind === "notice"}>
-                    <div class={`chat-notice notice-${tone(it)}`}>{txt(it)}</div>
-                  </Match>
-                </Switch>
-                </Show></>
-              )}
+                    )}
+                  </Show>
+                </Show>
+                </>);
+              }}
             </For>
-            <Show when={p.visible && !chat()?.busy && items().at(-1)?.kind==="assistant"}><WorkingChanges id={p.id} revision={workspaceRevision()} comment={quote=>insert((text()?"\n\n":"")+quote)}/></Show>
+            <Show when={p.visible && !chat()?.busy && chat()?.items.at(-1)?.kind==="assistant"}><WorkingChanges id={p.id} revision={workspaceRevision()} comment={quote=>insert((text()?"\n\n":"")+quote)}/></Show>
             <Show when={pending()}>{out => <Show when={out().previous === lastUser()}>
               <div class="chat-user pending-prompt" aria-label="Sending message">
                 {out().message.text || out().message.files.map(f => f.name).join(", ") || "Image"}
@@ -1351,7 +1391,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
               </div>
             </Show>}</Show>
             <For each={chat()!.approvals}>{(a) => <Approval id={p.id} a={a} />}</For>
-            <Show when={chat()!.busy && !chat()!.approvals.length}>
+            <Show when={chat()!.busy && !chat()!.approvals.length && !working()}>
               <Working />
             </Show>
             <Show when={!chat()!.busy && chat()!.background}>

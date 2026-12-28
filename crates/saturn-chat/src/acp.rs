@@ -6,7 +6,7 @@ use regex::Regex;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatOption, ChatQuestion, TASK_STARTED,
-    Tone, ToolStatus,
+    Tone, ToolStatus, ToolTime,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -212,6 +212,7 @@ pub fn acp_tool(
             p.map_or(ToolStatus::Running, |p| p.4)
         },
         images,
+        time: ToolTime::default(),
     }
 }
 

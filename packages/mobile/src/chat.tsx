@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { router } from "expo-router";
-import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion } from "@saturn/protocol";
+import { workSummary } from "@saturn/protocol";
+import { workLabel } from "@saturn/protocol/format";
+import type { ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatQuestion, WorkItem } from "@saturn/protocol";
 import { StoredImages } from "./Images.tsx";
 import type { FileSource } from "./Images.tsx";
 import { Markdown } from "./Markdown.tsx";
@@ -117,6 +119,52 @@ export function Reasoning({ text, live, expanded }: { text: string; live: boolea
         {text}
       </Text>
     </Fold>
+  );
+}
+
+/** The work between two messages, folded to one line; while the agent is on it the line shows the latest step. */
+export function Work({ items, live, expanded, machine }: { items: WorkItem[]; live: string | null; expanded: boolean; machine: string }) {
+  const c = useColors();
+  const [open, setOpen] = useState(expanded);
+  const sum = workSummary(items);
+  const label = workLabel(sum);
+  const working = items.some((it) => it.id === live);
+  const images = items.flatMap((it) => (it.kind === "tool" ? (it.images ?? []) : []));
+  const step = items.findLast((it): it is Tool => it.kind === "tool");
+  const title = working ? "Working…" : label.title;
+  return (
+    <View style={{ gap: 8 }}>
+      <Fold
+        open={open}
+        onToggle={() => setOpen(!open)}
+        label={[title, label.steps, sum.failed ? `${sum.failed} failed` : ""].filter(Boolean).join(", ")}
+        head={
+          <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+            {working && <ActivityIndicator size="small" />}
+            <Text style={{ color: c.sec, fontSize: 14 }}>{title}</Text>
+            {working && !open && (
+              <Text numberOfLines={1} style={{ color: c.ter, fontSize: 13, fontFamily: mono, flexShrink: 1 }}>
+                {step?.summary || step?.name}
+              </Text>
+            )}
+            <Text style={{ color: c.ter, fontSize: 13 }}>{label.steps}</Text>
+            {sum.failed > 0 && <Text style={{ color: c.red, fontSize: 13 }}>{sum.failed} failed</Text>}
+            <Text style={{ color: c.ter, fontSize: 14 }}>{open ? "▾" : "▸"}</Text>
+          </View>
+        }
+      >
+        {null}
+      </Fold>
+      {open &&
+        items.map((it) =>
+          it.kind === "tool" ? <ToolRow key={it.id} item={it} machine={machine} expanded={expanded} /> : <Reasoning key={it.id} text={it.text} live={it.id === live} expanded={false} />,
+        )}
+      {!open && images.length > 0 && (
+        <View style={{ paddingHorizontal: 38 }}>
+          <StoredImages machine={machine} ids={images} />
+        </View>
+      )}
+    </View>
   );
 }
 

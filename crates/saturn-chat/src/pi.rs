@@ -9,7 +9,7 @@ use std::time::Duration;
 use saturn_base::images::ImageStore;
 use saturn_base::protocol::{
     ApprovalDecision, ChatAnswers, ChatApproval, ChatItem, ChatOption, ChatQuestion, Effort,
-    TokenUse, Tone, ToolStatus,
+    TokenUse, Tone, ToolStatus, ToolTime,
 };
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
@@ -153,6 +153,7 @@ fn tool_item(id: &str, name: &str, args: &Json, cwd: &str) -> ChatItem {
         output: None,
         status: ToolStatus::Running,
         images: vec![],
+        time: ToolTime::default(),
     }
 }
 
@@ -183,6 +184,7 @@ fn finish_tool(
                 ToolStatus::Done
             },
             images: result_images(result, store),
+            time: ToolTime::default(),
         });
     }
 }
@@ -296,6 +298,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                         ToolStatus::Error
                     },
                     images: vec![],
+                    time: ToolTime::default(),
                 });
             }
             "compactionSummary" => out.upsert(ChatItem::Notice {
@@ -317,6 +320,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                 output,
                 status: ToolStatus::Running,
                 images,
+                time,
             } => ChatItem::Tool {
                 id,
                 name,
@@ -325,6 +329,7 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                 output,
                 status: ToolStatus::Error,
                 images,
+                time,
             },
             other => other,
         })
@@ -757,6 +762,7 @@ impl Shared {
                         output: (!out.is_empty()).then_some(out),
                         status: ToolStatus::Running,
                         images: vec![],
+                        time: ToolTime::default(),
                     });
                 }
             }

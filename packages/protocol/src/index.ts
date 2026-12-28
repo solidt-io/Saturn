@@ -71,7 +71,7 @@ export type ChatItem =
   | { kind: "user"; id: string; text: string; images?: string[] }
   | { kind: "assistant"; id: string; text: string }
   | { kind: "reasoning"; id: string; text: string }
-  | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error"; images?: string[] }
+  | { kind: "tool"; id: string; name: string; summary: string; detail: string; output: string | null; status: "running" | "done" | "error"; images?: string[]; startedAt?: number; endedAt?: number }
   | { kind: "notice"; id: string; text: string; tone: "info" | "error" };
 
 export interface ChatApproval {
@@ -141,6 +141,64 @@ export function delegations(items: ChatItem[], tasks: string[]): Map<string, str
   const rest = tasks.filter((t) => !named.has(t));
   for (const c of calls) if (!out.has(c.id) && c.status !== "error" && rest.length) out.set(c.id, rest.shift()!);
   return out;
+}
+
+export type WorkItem = Extract<ChatItem, { kind: "tool" | "reasoning" }>;
+export type ChatRow = { key: string; item: ChatItem } | { key: string; work: WorkItem[] };
+
+export interface ChatRowOptions {
+  tools: "collapsed" | "expanded" | "hidden";
+  reasoning: "collapsed" | "expanded" | "hidden";
+  /** Items shown as a task's card. */
+  tasks: ReadonlyMap<string, string>;
+  /** The item the agent is on now; null when it is idle. */
+  live: string | null;
+}
+
+/**
+ * A chat as it is shown: the tool calls and thinking between two messages become one row of work. Thinking the user
+ * wants open stays a row of its own, and with tool calls hidden the few left in view are not batched.
+ */
+export function chatRows(items: ChatItem[], o: ChatRowOptions): ChatRow[] {
+  const out: ChatRow[] = [];
+  let run: WorkItem[] = [];
+  const flush = () => {
+    const tool = run.find((it) => it.kind === "tool");
+    if (tool) out.push({ key: `work:${tool.id}`, work: run });
+    else for (const item of run) out.push({ key: item.id, item });
+    run = [];
+  };
+  for (const it of items) {
+    const task = o.tasks.has(it.id);
+    if (it.kind === "tool" && o.tools === "hidden" && it.status === "done" && !task) continue;
+    if (it.kind === "reasoning" && it.id !== o.live && (o.reasoning === "hidden" || !it.text)) continue;
+    const batched = o.tools !== "hidden" && !task && (it.kind === "tool" || (it.kind === "reasoning" && o.reasoning !== "expanded"));
+    if (batched) run.push(it as WorkItem);
+    else {
+      flush();
+      out.push({ key: it.id, item: it });
+    }
+  }
+  flush();
+  return out;
+}
+
+export interface WorkSummary {
+  steps: number;
+  failed: number;
+  /** From the first call's start to the last one's end; null when the agent's history has no times. */
+  ms: number | null;
+}
+
+export function workSummary(work: WorkItem[]): WorkSummary {
+  const calls = work.filter((it) => it.kind === "tool");
+  const starts = calls.flatMap((c) => c.startedAt ?? []);
+  const ends = calls.flatMap((c) => c.endedAt ?? []);
+  return {
+    steps: calls.length,
+    failed: calls.filter((c) => c.status === "error").length,
+    ms: starts.length && ends.length ? Math.max(0, Math.max(...ends) - Math.min(...starts)) : null,
+  };
 }
 
 export type TaskStatus = "running" | "waiting" | "done" | "failed" | "stopped";

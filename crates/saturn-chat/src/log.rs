@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use saturn_base::protocol::{ChatApproval, ChatItem, ChatState, TokenUse, Tone};
+use saturn_base::protocol::{
+    ChatApproval, ChatItem, ChatState, TokenUse, Tone, ToolStatus, ToolTime,
+};
 use serde_json::{Value, json};
 
 use crate::driver::now_ms;
@@ -143,6 +145,8 @@ fn tail(text: String) -> String {
 pub struct ItemBuffer {
     list: Vec<ChatItem>,
     index: HashMap<String, usize>,
+    /// The time tool calls are stamped with as they come in; None leaves them as they are.
+    pub clock: Option<i64>,
 }
 
 impl ItemBuffer {
@@ -170,26 +174,25 @@ impl Items for ItemBuffer {
     }
 
     fn upsert(&mut self, item: ChatItem) {
-        let next = match item {
-            ChatItem::Tool {
-                id,
-                name,
-                summary,
-                detail,
-                output: Some(o),
-                status,
-                images,
-            } if !o.is_empty() => ChatItem::Tool {
-                id,
-                name,
-                summary,
-                detail,
-                output: Some(tail(o)),
-                status,
-                images,
-            },
-            other => other,
-        };
+        let mut next = item;
+        if let ChatItem::Tool {
+            id,
+            output,
+            status,
+            time,
+            ..
+        } = &mut next
+        {
+            *output = output.take().map(tail);
+            let prev = match self.get(id) {
+                Some(ChatItem::Tool { time, .. }) => *time,
+                _ => ToolTime::default(),
+            };
+            time.started_at = time.started_at.or(prev.started_at).or(self.clock);
+            if *status != ToolStatus::Running {
+                time.ended_at = time.ended_at.or(prev.ended_at).or(self.clock);
+            }
+        }
         match self.index.get(next.id()) {
             Some(&i) => self.list[i] = next,
             None => {
@@ -313,6 +316,7 @@ pub struct ChatLog {
     pub ready: bool,
     session_id: String,
     sink: Sink,
+    live: bool,
     secrets: Vec<String>,
 }
 
@@ -332,6 +336,7 @@ fn mask_item(item: ChatItem, secrets: &[String]) -> ChatItem {
             output,
             status,
             images,
+            time,
         } => ChatItem::Tool {
             id,
             name,
@@ -340,6 +345,7 @@ fn mask_item(item: ChatItem, secrets: &[String]) -> ChatItem {
             output: output.map(m),
             status,
             images,
+            time,
         },
         ChatItem::User { id, text, images } => ChatItem::User {
             id,
@@ -373,13 +379,17 @@ impl ChatLog {
             ready: false,
             session_id: session_id.into(),
             sink,
+            live: true,
             secrets: Vec::new(),
         }
     }
 
     /// A log nobody listens to, for history read on the side.
     pub fn detached(session_id: &str) -> Self {
-        Self::new(session_id, Arc::new(|_| {}))
+        Self {
+            live: false,
+            ..Self::new(session_id, Arc::new(|_| {}))
+        }
     }
 
     /// Only parsed windows leave the daemon. Never forward a raw provider payload to clients.
@@ -450,6 +460,7 @@ impl ChatLog {
     pub fn reset(&mut self, items: Vec<ChatItem>) {
         self.suggestion = None;
         self.buf.clear();
+        self.buf.clock = None;
         for it in self.prefix.iter().cloned().chain(items) {
             self.buf.upsert(mask_item(it, &self.secrets));
         }
@@ -590,6 +601,7 @@ impl Items for ChatLog {
             h.display(&mut item);
         }
         let id = item.id().to_string();
+        self.buf.clock = self.live.then(now_ms);
         self.buf.upsert(mask_item(item, &self.secrets));
         if let Some(it) = self.buf.get(&id) {
             (self.sink)(ChatEvent::Item {
@@ -617,7 +629,6 @@ impl Items for ChatLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use saturn_base::protocol::ToolStatus;
 
     #[test]
     fn switching_without_sending_preserves_missing_context() {
@@ -653,6 +664,7 @@ mod tests {
             output: Some("x".repeat(OUTPUT_LIMIT)),
             status: ToolStatus::Running,
             images: vec![],
+            time: ToolTime::default(),
         });
         b.append("t", "yz");
         let Some(ChatItem::Tool {
@@ -664,6 +676,38 @@ mod tests {
         assert!(o.starts_with('…') && o.ends_with("yz"));
         assert_eq!(o.chars().count(), OUTPUT_LIMIT + 1);
         assert!(b.append("missing", "x").is_none());
+    }
+
+    #[test]
+    fn times_live_tool_calls_but_not_replayed_ones() {
+        let tool = |status| ChatItem::Tool {
+            id: "t".into(),
+            name: "Shell".into(),
+            summary: "".into(),
+            detail: "".into(),
+            output: None,
+            status,
+            images: vec![],
+            time: ToolTime::default(),
+        };
+        let time = |log: &ChatLog| match log.get("t") {
+            Some(ChatItem::Tool { time, .. }) => *time,
+            _ => panic!("no tool"),
+        };
+        let mut log = ChatLog::new("s", Arc::new(|_| {}));
+        log.upsert(tool(ToolStatus::Running));
+        let began = time(&log);
+        assert!(began.started_at.is_some() && began.ended_at.is_none());
+        log.upsert(tool(ToolStatus::Done));
+        let ended = time(&log);
+        assert_eq!(ended.started_at, began.started_at);
+        assert!(ended.ended_at >= ended.started_at);
+        log.reset(log.items().to_vec());
+        assert_eq!(time(&log), ended);
+
+        let mut replay = ChatLog::detached("s");
+        replay.upsert(tool(ToolStatus::Done));
+        assert_eq!(time(&replay), ToolTime::default());
     }
 
     #[test]
@@ -739,6 +783,7 @@ mod tests {
             output: Some("\"Token?\"=\"sk-123\"".into()),
             status: ToolStatus::Done,
             images: vec![],
+            time: ToolTime::default(),
         });
         log.upsert(ChatItem::Assistant {
             id: "a".into(),
