@@ -1,5 +1,5 @@
 import { createSignal } from "solid-js";
-import { restore, type Layout } from "./paneLayout.ts";
+import { placePane, restore, type Layout } from "./paneLayout.ts";
 import { machineOf, st } from "./state.ts";
 
 const storage = "saturn.workspace.v1";
@@ -50,12 +50,13 @@ export function ownerOf(id: string) {
 
 export function reveal(root: string, id: string, tab = false) {
   const l = layout(root);
+  if (tab) return store(root, placePane(l,id));
   store(root, {
     ...l,
     panes: [...new Set([...l.panes, id])],
     hidden: l.hidden?.filter((k) => k !== id),
     active: id,
-    mode: tab ? "tabs" : l.mode,
+    mode: l.mode,
     zoom: false,
   });
 }

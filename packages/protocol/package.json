@@ -7,6 +7,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./issues": "./src/issues.ts",
+    "./reviewDiff": "./src/reviewDiff.ts",
     "./preview": "./src/preview.ts",
     "./design": "./src/mergeDesign.ts",
     "./usage": "./src/usageStats.ts",

@@ -1,3 +1,5 @@
+import { PageTitle } from "../ui/Icon.tsx";
+import {PriorityIcon, StatusChip} from "./TaskFields.tsx";
 import { columns, stages, priorities, priorityLabel, issueLabels, matchingIssues, newIssue, type Priority } from "@saturn/protocol/issues";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { For, Show, createMemo, createSignal, onCleanup, onMount } from "solid-js";
@@ -349,7 +351,7 @@ export function HubIssues(p: { close: () => void }) {
   return (
     <div class="page board-page">
       <div class="page-head">
-        <h1>Shared tasks</h1>
+        <PageTitle icon="globe">Shared tasks</PageTitle>
         <span class="muted">{board()?.organization ?? "Hub"}</span>
         <button class="btn" aria-pressed={list()} onClick={() => changeView(!list())}>
           {list() ? "Show board" : "Show list"}
@@ -426,7 +428,7 @@ export function HubIssues(p: { close: () => void }) {
                 }}
               >
                 <h2 class="board-col-head">
-                  {stages[stage]} <span class="muted">{visible(stage).length}</span>
+                  <StatusChip name={stage}/>{stages[stage]} <span class="muted">{visible(stage).length}</span>
                 </h2>
                 <div class="board-cards">
                   <For each={visible(stage)}>
@@ -444,7 +446,7 @@ export function HubIssues(p: { close: () => void }) {
                         <span class="board-card-meta">
                           SAT-{i.id} {i.assignee}
                           <Show when={i.priority && i.priority !== "none"}>
-                            <span class={"issue-priority " + i.priority}>{priorityLabel(i.priority!)}</span>
+                            <span class={"issue-priority " + i.priority}><PriorityIcon value={i.priority}/>{priorityLabel(i.priority!)}</span>
                           </Show>
                         </span>
                         <span class="board-card-title">{i.title}</span>
@@ -527,7 +529,7 @@ export function HubIssues(p: { close: () => void }) {
               </div>
               <div class="field-row">
                 <label class="field">
-                  Priority
+                  <span class="field-title"><PriorityIcon value={d().priority}/>Priority</span>
                   <select
                     aria-label="Priority"
                     value={d().priority ?? "none"}

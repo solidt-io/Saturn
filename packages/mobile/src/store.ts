@@ -34,6 +34,7 @@ export interface Machine {
   conn: ClientState;
   error: string | null;
   hello: Hello | null;
+  boardRevision?: number;
   projects: Project[];
   sessions: Record<string, Session>;
   agents: AgentDef[];
@@ -260,6 +261,7 @@ function wire(c: SaturnClient, name: string, remote?: string): () => void {
       return { sessions };
     }),
   );
+  on("board.changed", () => patch(name, m => ({ boardRevision: (m.boardRevision ?? 0) + 1 })));
   on("project.changed", (p) =>
     patch(name, (m) => ({ projects: m.projects.some((x) => x.id === p.id) ? m.projects.map((x) => (x.id === p.id ? p : x)) : [...m.projects, p] })),
   );

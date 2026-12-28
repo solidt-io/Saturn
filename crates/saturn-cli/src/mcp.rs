@@ -922,6 +922,7 @@ mod tests {
 
     fn plan(label: &str, windows: Vec<UsageWindow>, error: Option<String>) -> PlanUsage {
         PlanUsage {
+            account_key: None,
             provider: label.into(),
             label: label.into(),
             source: "test".into(),

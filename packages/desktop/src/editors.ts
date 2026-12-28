@@ -1,8 +1,22 @@
+import type {ForgeItem,ForgeDetail} from "@saturn/protocol";
+import {createSignal} from "solid-js";
+import type {FilePathPosition} from "./t3/filePosition.ts";
+export type ReviewTarget = {comments?:ForgeDetail["comments"];id:string;item:ForgeItem;diff:string;head:string;dirty:boolean;file?:string;line?:number};
+export const [reviewTarget,setReviewTarget]=createSignal<ReviewTarget>();
+export const [editorTarget,setEditorTarget]=createSignal<(FilePathPosition & {id:string})>();
+export function revealSource(id:string,target:FilePathPosition) {
+  const root=st.active;
+  if(!root || st.view!=="terminal" || (id!==root && ownerOf(id)!==root) ||
+     st.sessions[root]?.cwd!==st.sessions[id]?.cwd) return;
+  setEditorTarget({...target,id:root});
+  openEditorWindow(layout(root).panes.includes("editor")?undefined:"columns");
+}
+
 import { pluginPanes } from "./plugins.ts";
 import { layout, members, compatible, ownerOf, reveal, store } from "./workspaceStore.ts";
 export { layout } from "./workspaceStore.ts";
 import { attempt, callOn, closeTab, focusedId, machineOf, newShell, openSession, st, setSt } from "./state.ts";
-import { type Layout, type Mode, modes, neighbor, removePane, swap } from "./paneLayout.ts";
+import { type Layout, type Mode, modes, placePane, windowLayout, windows, neighbor, removePane, swap } from "./paneLayout.ts";
 
 export function visibleLayout(): Layout {
   const l = layout();
@@ -14,14 +28,14 @@ export function visibleLayout(): Layout {
 export function focusPane(key: string, focus = true) {
   const id = st.active;
   if (!id || !visibleLayout().panes.includes(key)) return;
-  if (layout().active !== key) store(id, { ...layout(), active: key });
+  if (layout().active !== key) store(id, { ...layout(), active: key, zoom:false });
   if (focus)
     requestAnimationFrame(() => {
       if (st.active !== id || st.view !== "terminal" || visibleLayout().active !== key) return;
       if (document.activeElement?.matches(".pane-divider")) return;
       const pane = document.querySelector<HTMLElement>(".workspace-pane.current");
       (
-        pane?.querySelector<HTMLElement>(".cm-content,.xterm-helper-textarea,.chat-input textarea") ??
+        pane?.querySelector<HTMLElement>(".editor-host:not(.hidden) .cm-editor:not(.hidden) .cm-content,.editor-review:not(.hidden) .review-diff,.editor-empty,.xterm-helper-textarea,.chat-input textarea") ??
         pane?.querySelector(
           "input, .plugin-pane textarea, .plugin-pane button, .plugin-pane [tabindex], .plugin-pane [contenteditable=true]",
         )
@@ -52,15 +66,20 @@ export function toggleEditor() {
   if (layout().panes.includes("editor")) return closePane("editor");
   add(id, "editor");
 }
-export async function splitShell(tab = false) {
+export function openEditorWindow(split?: "columns" | "rows") {
+  const id = st.active;
+  if (!id) return;
+  if (split || !layout(id).panes.includes("editor")) store(id,placePane(layout(id),"editor",split));
+  focusPane("editor");
+}
+export async function splitShell(tab = false, direction: "columns" | "rows" = "columns") {
   const id = st.active;
   if (!id || st.view !== "terminal") return;
   const m = machineOf(id);
   const shell = await attempt(callOn(m, "sessions.shellHere", { id: focusedId() ?? id }));
   if (!shell) return;
   setSt("sessions", shell.id, shell);
-  reveal(id, shell.id, tab);
-  if (!tab && layout(id).mode === "tabs") store(id, { ...layout(id), mode: "columns" });
+  store(id,placePane(layout(id), shell.id, tab ? undefined : direction));
   if (st.active === id) focusPane(shell.id);
 }
 export function arrange(mode?: Mode) {
@@ -72,12 +91,16 @@ export function arrange(mode?: Mode) {
 export function zoom() {
   if (!st.active || st.view !== "terminal" || visibleLayout().panes.length < 2) return;
   const l = layout();
-  if (l.mode === "tabs") return arrange("columns");
+  if (windowLayout(l).mode === "tabs") return arrange("columns");
   store(st.active, { ...l, zoom: !l.zoom });
   focusPane(visibleLayout().active);
 }
 export function resizePane(ratio: number) {
-  if (st.active) store(st.active, { ...layout(), ratio: Math.max(20, Math.min(80, ratio)) });
+  if (!st.active) return;
+  const l = layout();
+  ratio = Math.max(20,Math.min(80,ratio));
+  if (l.mode === "tabs") store(st.active,{...l,splits:l.splits?.map(g=>g.panes.includes(l.active)?{...g,ratio}:g)});
+  else store(st.active,{...l,ratio});
 }
 export function movePane(from: string, to: string) {
   if (!st.active) return;
@@ -86,10 +109,16 @@ export function movePane(from: string, to: string) {
 }
 export function navigate(dir: string, move = false) {
   if (!st.active || st.view !== "terminal") return;
-  const l = visibleLayout(),
+  const all = visibleLayout();
+  const l = all.mode === "tabs" && !all.splits?.length ? all : windowLayout(all),
     next = neighbor(l, dir);
   if (move) movePane(l.active, next);
-  else focusPane(next);
+  else if (all.mode === "tabs" && next === l.active && (dir === "Left" || dir === "Right")) {
+    const groups = windows(all);
+    const index = groups.findIndex(group => group.panes.includes(l.active));
+    const target = groups[index + (dir === "Left" ? -1 : 1)];
+    if (target) focusPane(target.panes[dir === "Left" ? target.panes.length - 1 : 0]);
+  } else focusPane(next);
 }
 
 export function canAttach(root: string, id: string) {
@@ -103,10 +132,10 @@ export function canAttach(root: string, id: string) {
   );
 }
 
-export function attach(root: string, id: string) {
+export function attach(root: string, id: string, split?: "columns" | "rows") {
   if (!canAttach(root, id)) return openSession(id);
   closeTab(id);
-  reveal(root, id, true);
+  store(root,placePane(layout(root),id,split));
   openSession(root);
   focusPane(id);
 }
@@ -123,18 +152,18 @@ export function openTerminalHere() {
   return newShell();
 }
 
-export function newChatTab(root: string) {
+export function newChatTab(root: string, prompt = "", split?: "columns" | "rows") {
   const s = st.sessions[focusedId() ?? root];
   if (!s) return;
   setSt({
     composer: true,
     seed: {
-      workspaceId: root,
+      workspaceId: root, split,
       projectId: s.projectId,
       branch: s.branch,
       agent: s.view === "chat" ? s.agent : null,
       model: s.view === "chat" ? s.model : null,
-      prompt: "",
+      prompt,
       attachments: [],
     },
   });

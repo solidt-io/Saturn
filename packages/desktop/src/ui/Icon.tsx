@@ -18,3 +18,12 @@ export function Icon(p: { name: IconName; size?: number; class?: string; title?:
     />
   );
 }
+
+export function PageTitle(p: { icon: IconName; children: string }) {
+  return (
+    <h1 class="page-title">
+      <span class="space-icon"><Icon name={p.icon} /></span>
+      {p.children}
+    </h1>
+  );
+}

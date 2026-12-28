@@ -1,7 +1,7 @@
 import type { ChatApproval, Session } from "@saturn/protocol";
 
 /** Where a session is, as the sidebar, tabs and lists show it. */
-export type Phase = "approval" | "question" | "working" | "background" | "done" | "idle" | "failed" | "ended";
+export type Phase = "limited" | "approval" | "question" | "working" | "background" | "done" | "idle" | "failed" | "ended";
 
 /** What a chat last reported over chat.status. */
 export interface Live {
@@ -11,6 +11,7 @@ export interface Live {
 }
 
 const DOT: Record<Phase, string> = {
+  limited: "dot-wait",
   approval: "dot-wait",
   question: "dot-wait",
   working: "dot-busy",
@@ -49,6 +50,7 @@ export function behind(live: Pick<Live, "background"> | undefined): string {
 /** A terminal agent that went quiet may be done or may be asking in its own UI; only a chat knows which. */
 export function phaseLabel(p: Phase, s: Session, live?: Live): string {
   switch (p) {
+    case "limited": return "Usage limit reached";
     case "approval":
       return live?.approvals[0] ? `Needs approval: ${live.approvals[0].title}` : "Needs approval";
     case "question":
@@ -70,7 +72,7 @@ export function phaseLabel(p: Phase, s: Session, live?: Live): string {
 
 /** The most pressing phase in a group, for a collapsed project. */
 export function urgent(phases: Phase[]): Phase | null {
-  for (const p of [...NEEDS_YOU, "working", "background"] as Phase[]) if (phases.includes(p)) return p;
+  for (const p of [...NEEDS_YOU, "limited", "working", "background"] as Phase[]) if (phases.includes(p)) return p;
   return null;
 }
 

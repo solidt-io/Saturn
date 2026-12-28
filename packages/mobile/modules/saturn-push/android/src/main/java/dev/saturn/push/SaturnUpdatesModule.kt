@@ -15,6 +15,8 @@ import androidx.core.content.FileProvider
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 
@@ -72,6 +74,37 @@ class SaturnUpdatesModule : Module() {
     Name("SaturnUpdates")
     Function("installed") {
       if (Build.VERSION.SDK_INT >= 28) current.longVersionCode.toInt() else 0
+    }
+    Function("signer") { signer(current) }
+    // Stream to the existing staging file. Keep complete 512 KiB blocks on
+    // disconnect, and restart from zero when the CDN ignores a Range request.
+    AsyncFunction("downloadGithub") { repo: String, version: Int, size: Int, offset: Int ->
+      synchronized(this@SaturnUpdatesModule) {
+        require(repo.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")))
+        require(size in 1..268435456 && offset in 0 until size && offset == partial.length().toInt())
+        val name = "Saturn-arm64-v8a-" + signer(current).take(16) + ".apk"
+        val request = Request.Builder().url("https://github.com/$repo/releases/download/android-$version/$name")
+          .header("Accept-Encoding", "identity")
+        if (offset > 0) request.header("Range", "bytes=$offset-")
+        val client = OkHttpClient.Builder().followSslRedirects(false).build()
+        client.newCall(request.build()).execute().use { response ->
+          val resume = response.code == 206 && offset > 0 &&
+            response.header("Content-Range") == "bytes $offset-${size - 1}/$size"
+          check(response.code == 200 || resume) { "GitHub download failed (HTTP ${response.code})" }
+          val stream = checkNotNull(response.body).byteStream()
+          var remaining = if (resume) size - offset else size
+          val buf = ByteArray(524288)
+          java.io.FileOutputStream(partial, resume).use { output ->
+            while (remaining > 0) {
+              val count = minOf(remaining, buf.size)
+              java.io.DataInputStream(stream).readFully(buf, 0, count)
+              output.write(buf, 0, count)
+              remaining -= count
+            }
+            check(stream.read() == -1) { "Unexpected APK size" }
+          }
+        }
+      }
     }
     Function("allowAutomatic") {
       val allowed = context.packageManager.canRequestPackageInstalls()

@@ -1,5 +1,15 @@
+import {useImageSend} from "./HeldSend.tsx";
+import { promptMenu } from "./PromptMenu.tsx";
+import {draftKey,draftInfo,updateDraft,emptyDraft} from "../newThreadDrafts.ts";
+import { readText,persist,recover } from "../composerRecovery.ts";
+import { PromptStash } from "./PromptStash.tsx";
+import { confirmSheet } from "../ui/Confirm.tsx";
+import { lazy } from "solid-js";
+const RichPrompt = lazy(() => import("./RichPrompt.tsx"));
 import { chooseDestination, placement, recordPlacement } from "../chatPlacement.ts";
+import { withThreads, threadDrag, droppedThreads } from "../threadLinks.ts";
 import { attach } from "../editors.ts";
+import { AccessPicker, effectiveAccess } from "./AccessPicker.tsx";
 import { For, Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from "solid-js";
 import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, Effort, Project, SessionView } from "@saturn/protocol";
@@ -17,6 +27,9 @@ import { machineIcon } from "../machines.ts";
 const LAST_KEY = "saturn.composer";
 
 export const ACCESS: { value: Access; label: string; title: string }[] = [
+  {
+    value: "readonly", label: "Read only", title: "Discuss without editing files.",
+  },
   {
     value: "ask",
     label: "Ask first",
@@ -99,16 +112,79 @@ export function Composer() {
   const [branches, setBranches] = createSignal<string[]>([]);
   const [bq, setBq] = createSignal("");
   // Uninstalled agents stay pickable: the binary may live on a PATH the daemon does not see.
-  const agents = createMemo(() => agentsOf(projectId()).filter(a=>!sideChat || a.chat).sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
+  const agents = createMemo(() => agentsOf(projectId()).filter(a=>!sideChat || a.chat === "codex" || a.chat === "claude" || a.chat === "pi").sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
   const [agent, setAgent] = createSignal(seed?.agent ?? last?.agent ?? agents()[0]?.name ?? "claude");
   const [model, setModel] = createSignal(seed?.agent ? (seed.model ?? "") : (last?.model ?? ""));
   const [selectedEffort, setEffort] = createSignal<Effort | null>(seed?.agent ? null : (last?.effort ?? null));
-  const [prompt, setPrompt] = createSignal(seed?.prompt ?? "");
+  const draftId = () => draftKey(projectId(),seed?.workspaceId);
+  const seeded = !!seed?.prompt || !!seed?.attachments.length;
+  const [prompt, setPrompt] = createSignal(seeded ? seed?.prompt ?? "" : readText(draftId()));
+  let submitted = false;
+  const [restoring,setRestoring]=createSignal(false);
+
+  let generation=0;
+  function saveDraft(){
+    if(seeded || !projectId() || restoring() || submitted)return;
+    const id=draftId();
+    const files=docs.list(),pics=images.list().map(({name,upload})=>({name,upload}));
+    const count=files.length+pics.length;
+    try{
+      const old=draftInfo(id);
+      updateDraft(id,prompt(),{agent:agent(),model:model(),time:Date.now(),plan:planning(),count});
+      if(old?.count || count)void persist(id,{files,images:pics,queue:[]}).catch(()=>toast("Could not save draft attachments.","error"));
+    }catch{toast("Could not save your new thread draft on this device.","error");}
+  }
+  async function loadDraft(){
+    if(seeded || !projectId())return;
+    const ticket=++generation;
+    const id=draftId(),info=draftInfo(id);
+    setPrompt(readText(id));
+    setPlanning(!!info?.plan);
+    setRestoring(!!info?.count);
+    if(!info?.count)return;
+    try{
+      const saved=await recover(id);
+      if(disposed || ticket!==generation)return;
+      if(!saved)throw Error("Missing attachments");
+      images.restore(saved.images);
+      await docs.add(saved.files);
+    }catch{
+      if(!disposed && ticket===generation)toast("Could not restore the draft attachments.","error");
+    }finally{if(ticket===generation)setRestoring(false);}
+  }
+  function changeProject(id:string){
+    if(id===projectId())return;
+    saveDraft();
+    if(!seeded){images.clear();docs.clear();}
+    setProjectId(id);
+    void loadDraft();
+    requestAnimationFrame(grow);
+  }
+  onMount(()=>{
+    void loadDraft();
+    window.addEventListener("pagehide",saveDraft);
+    onCleanup(()=>window.removeEventListener("pagehide",saveDraft));
+  });
+  onCleanup(saveDraft);
+  const sent = () => {
+    submitted = true;
+    if(!seeded){
+      try{updateDraft(draftId(),"");}catch{toast("Could not clear the saved draft.","error");}
+      void persist(draftId(),emptyDraft()).catch(()=>toast("Could not clear saved attachments.","error"));
+    }
+    setSt("composer",false);
+  };
   const [view, setView] = createSignal<SessionView>(seed?.workspaceId || prefs().new_session !== "fixed" ? "chat" : last?.view ?? "chat");
-  const [access, setAccess] = createSignal<Access>(DEFAULT_ACCESS);
+  const [access, setAccess] = createSignal<Access>(sideChat ? "readonly" : DEFAULT_ACCESS);
   const images = usePending();
+  const intake=useImageSend(images);
+  const preparing=intake.preparing;
   const docs = usePendingFiles();
   let picker!: HTMLInputElement;
+  const [rich, setRich] = createSignal(false);
+  const toggleRich = () => {
+    if (!setRich(v => !v)) requestAnimationFrame(() => { ta.focus(); grow(); });
+  };
   let ta!: HTMLTextAreaElement;
   const [preview, setPreview] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -118,7 +194,7 @@ export function Composer() {
   const agentDef = createMemo(() => agents().find((a) => a.name === agent()));
   const effort = () => {
     const selected = selectedEffort();
-    return selected && effortOptions(agentDef()?.chat, model()).includes(selected) ? selected : null;
+    return selected && effortOptions(agentDef()?.chat, model(), agentDef()?.efforts).includes(selected) ? selected : null;
   };
   const project = createMemo(() => st.projects.find((p) => p.id === projectId()));
   const groups = createMemo(() => groupProjects(st.projects, machineOf));
@@ -136,8 +212,10 @@ export function Composer() {
     const g = groups().find((x) => x.key === key);
     if (!g) return;
     const here = machineOf(projectId());
-    setProjectId((g.projects.find((p) => machineOf(p.id) === here) ?? g.projects[0]).id);
+    changeProject((g.projects.find((p) => machineOf(p.id) === here) ?? g.projects[0]).id);
   };
+  const [planning,setPlanning]=createSignal(false);
+  const canPlan=()=>!sideChat && asChat() && agentDef()?.chat!=="acp";
   const asChat = () => view() === "chat" && !!agentDef()?.chat;
   const remember = !seed || seed.useProjectPlacement;
   const preference = () => "saturn.autoChat." + group()?.key;
@@ -167,7 +245,10 @@ export function Composer() {
   // The chat view shows images to the agent itself; anything else, or any file for a CLI, goes as a path.
   const addFiles = (files: File[]) => {
     const pics = asChat() ? files.filter((f) => IMAGE_TYPES.includes(f.type)) : [];
-    if (pics.length) void images.add(pics);
+    if (pics.length) {
+      const ticket=generation;
+      void intake.add(pics,()=>!disposed && ticket===generation);
+    }
     const rest = files.filter((f) => !pics.includes(f));
     if (rest.length) void docs.add(rest);
   };
@@ -272,7 +353,7 @@ export function Composer() {
     const m = model();
     const pr = prompt();
     const att = attachments();
-    const acc = access();
+    const acc = effectiveAccess(agentDef()?.chat, access());
     const reasoning = effort();
     if (asChat()) return;
     const machine = machineOf(projectId());
@@ -307,11 +388,24 @@ export function Composer() {
   );
   onCleanup(() => setSt("seed", null));
 
-  const ready = () => !busy() && (!automatic() || (!!base() && hosts().length > 0)) && !!agentDef() && (!sideChat || asChat()) && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
+  // Create each worktree in turn so equal prompt-derived branch names cannot
+  // race. Each agent starts working as soon as its own session is ready.
+  type Target = {agent:string; model:string; effort:Effort|null};
+  const [also,setAlso] = createSignal<Target[]>([]);
+  const canCompare = () => canBalance() && !automatic() && git();
+  const currentTarget = () => ({agent:agent(),model:model(),effort:effort()});
+  const same = (a:Target,b:Target) => a.agent===b.agent && a.model===b.model && a.effort===b.effort;
+  const duplicate = () => also().some(t=>same(t,currentTarget()));
+  const targetName = (t:Target) => [t.agent, t.model||"default", t.effort].filter(Boolean).join(" · ");
+  createEffect(on([projectId,canCompare],()=>setAlso([])));
+  const ready = () => !restoring() && !preparing() && !busy() && !duplicate() && (!automatic() || (!!base() && hosts().length > 0)) && !!agentDef() && (!sideChat || (asChat() && ["codex","claude","pi"].includes(agentDef()?.chat ?? ""))) && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
   const start = async () => {
+    if(intake.hold(()=>[projectId(),generation,agent(),model(),effort(),view(),workspace(),branch(),base(),auto(),
+      access(),planning(),also(),prompt(),docs.list(),attachFails(),extra()],()=>void start()))return;
+    const plan=planning();
+    if(plan && (!canPlan() || also().some(t=>agents().find(a=>a.name===t.agent)?.chat==="acp"))) return toast("Choose Claude, Codex or Pi chat for plan mode.","error");
     const imgs = asChat() ? images.uploads() : [];
-    const fs = docs.uploads();
-    if (!ready() || (!prompt().trim() && !imgs.length && !fs.length)) return;
+    if (!ready()) return;
     setBusy(true);
     const chosen = { agent: agent(), model: model(), effort: effort(), view: view() };
     const balance = automatic();
@@ -329,16 +423,57 @@ export function Composer() {
       prompt: prompt(),
       attachments: attachments(),
       ...(imgs.length ? { images: imgs } : {}),
-      ...(fs.length ? { files: fs } : {}),
       view: asChat() ? "chat" as const : "terminal" as const,
-      access: agentDef()?.chat ? access() : undefined,
+      access: sideChat ? "readonly" as const : agentDef()?.chat ? effectiveAccess(agentDef()?.chat, access()) : undefined,
     };
     if (balance) {
       const destination = await attempt(chooseDestination(hosts(), chosen.agent, chosen.model, agentDef()!.chat!, base()));
       if (disposed || !destination) { setBusy(false); return; }
       request.projectId = destination;
     }
-    const s = await attempt(call("compose.start", request));
+    if (sideChat || request.prompt.includes("saturn://thread/")) {
+      const expanded = await attempt(withThreads(request.prompt, sideChat ? seed?.workspaceId : undefined));
+      if (expanded === undefined || disposed || request.prompt !== prompt()) { setBusy(false); return; }
+      request.prompt = expanded;
+    }
+    const comparisons = also();
+    if (comparisons.length) {
+      const targets = [chosen,...comparisons];
+      if (!canCompare() || !targets.every(t=>agents().some(a=>a.name===t.agent && a.chat))) {
+        setBusy(false);
+        toast("Choose available chat models and a new worktree.","error");
+        return;
+      }
+      const yes = await confirmSheet({
+        title:"Start "+targets.length+" chats?",
+        body: "Each model gets this prompt and its attachments in a separate worktree. Each run may incur charges. " +
+          targets.map(targetName).join(", "),
+        ok: "Start "+targets.length+" chats",
+      });
+      if (!yes || disposed) { setBusy(false); return; }
+      for (const [index,target] of targets.entries()) {
+        if (disposed) return;
+        const driver = agents().find(a=>a.name===target.agent)?.chat;
+        const started = driver && await attempt(docs.start({...request, agent:target.agent, model:target.model,
+          effort:target.effort??undefined, access:effectiveAccess(driver,request.access??"ask")},()=>disposed,plan));
+        if (!started) {
+          // A retry must only dispatch targets that did not start.
+          pick(target.agent,target.model);
+          setEffort(target.effort);
+          setAlso(targets.slice(index+1));
+          setBusy(false);
+          toast(index+" of "+targets.length+" chats started. The unsent models remain in the draft.","error");
+          return;
+        }
+        setSt("sessions",started.id,started);
+        if (!index) openSession(started.id);
+      }
+      setBusy(false);
+      sent();
+      toast(targets.length+" chats started in separate worktrees");
+      return;
+    }
+    const s = await attempt(docs.start(request, () => disposed,plan));
     setBusy(false);
     if (!s) return;
     if (balance) {
@@ -355,11 +490,25 @@ export function Composer() {
       localStorage.setItem(LAST_KEY, JSON.stringify(chosen));
     } catch {}
     setSt("sessions", s.id, s);
-    setSt("composer", false);
-    if (seed?.workspaceId) attach(seed.workspaceId, s.id);
+    sent();
+    if (seed?.workspaceId) attach(seed.workspaceId, s.id, seed.split);
     else openSession(s.id);
   };
 
+  const replaceDraft = (text:string) => {
+    setPrompt(text);
+    ta.focus();
+    grow();
+  };
+  const openButton = (label:string) => ta.closest(".ns-card")?.querySelector<HTMLButtonElement>('button[aria-label="'+label+'"]')?.click();
+  const menu = promptMenu("",()=>ta,()=>replaceDraft(ta.value),()=>[
+    ...(canPlan()?[{id:"plan",detail:planning()?"Exit plan mode":"Plan before implementing",run:()=>setPlanning(v=>!v)}]:[]),
+    {id:"model",detail:"Choose agent and model",run:()=>openButton("Agent and model")},
+    {id:"attach",detail:"Attach files or images",run:()=>picker.click()},
+    {id:"stash",detail:"Restore a saved prompt",run:()=>openButton("Prompt stash")},
+    ...(agentDef()?.chat && !sideChat ? [{id:"access",detail:"Change approval mode",run:()=>openButton("Access")}] : []),
+    ...(canCompare() ? [{id:"compare",detail:"Compare models in separate worktrees",run:()=>openButton("Compare models")}] : []),
+  ],projectId);
   const files = (e: DragEvent) => [...(e.dataTransfer?.files ?? [])];
 
   return (
@@ -372,17 +521,19 @@ export function Composer() {
             <Icon d={ICONS.close} size={14} />
           </button>
         </div>
-        <div class="ns-inner" inert={busy()}>
+        <div class="ns-inner" inert={busy() || restoring()}>
           <div
             classList={{ "ns-card": true, dragging: dragging() }}
             onDragOver={(e) => {
-              if (!e.dataTransfer?.types.includes("Files")) return;
+              if (!e.dataTransfer?.types.some(t=>t==="Files" || t===threadDrag)) return;
               e.preventDefault();
               setDragging(true);
             }}
             onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
             onDrop={(e) => {
               setDragging(false);
+              const refs=droppedThreads(e.dataTransfer);
+              if(refs){e.preventDefault();setPrompt(v=>(v?v+" ":"")+refs+" ");grow();return;}
               const f = files(e);
               if (!f.length) return;
               e.preventDefault();
@@ -412,18 +563,25 @@ export function Composer() {
               </div>
             </Show>
 
+            <Show when={sideChat}><p class="hint">Read-only side chat · Includes recent messages from the main thread. Select Codex, Claude or Pi. Use Handoff to send findings back.</p></Show>
+            <intake.Banner/>
+            <menu.Menu />
+            <Show when={rich()}><RichPrompt menu={menu} label="Prompt" value={prompt()} change={setPrompt} files={list=>addFiles([...list])} send={() => void start()} /></Show>
             <textarea
+              style={{ display: rich() ? "none" : undefined }}
               ref={ta}
               class="ns-prompt"
               rows={3}
               value={prompt()}
               aria-label="Prompt"
-              placeholder={asChat() ? "Ask anything, or paste a screenshot" : "Ask anything"}
+              placeholder={asChat() ? "Ask anything, @ files, $ skills, / commands" : "Ask anything"}
               onInput={(e) => {
                 setPrompt(e.currentTarget.value);
+                menu.update();
                 grow();
               }}
               onKeyDown={(e) => {
+                if (menu.handle(e,e.shiftKey)) {e.preventDefault();e.stopPropagation();return;}
                 if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
                 e.preventDefault();
                 void start();
@@ -450,45 +608,17 @@ export function Composer() {
                     ]}
                   />
                   </Show>
-                  <Popover
-                    label="Access"
-                    class={access() === "full" ? "warn" : ""}
-                    title="What the agent may do without asking"
-                    face={<span>{ACCESS.find((a) => a.value === access())?.label}</span>}
-                  >
-                    {(done) => (
-                      <For each={ACCESS}>
-                        {(a) => (
-                          <button
-                            role="menuitemradio"
-                            aria-checked={access() === a.value}
-                            classList={{
-                              "ns-item": true,
-                              "ns-desc": true,
-                              on: access() === a.value,
-                            }}
-                            onClick={() => {
-                              setAccess(a.value);
-                              done();
-                            }}
-                          >
-                            <span>
-                              <b>{a.label}</b>
-                              <span class="muted small">{a.title}</span>
-                            </span>
-                            <Show when={access() === a.value}>
-                              <Icon d={ICONS.check} />
-                            </Show>
-                          </button>
-                        )}
-                      </For>
-                    )}
-                  </Popover>
+                  <Show when={canPlan() || planning()}><button type="button" class="plan-toggle" aria-pressed={planning()} disabled={busy()} title="Inspect and plan without editing files" onClick={()=>setPlanning(v=>!v)}>Plan</button></Show>
+                  <Show when={!sideChat && !planning()} fallback={<span class="tag">Read only</span>}>
+                  <AccessPicker driver={agentDef()?.chat} value={access()} change={setAccess} />
+                  </Show>
                 </Show>
               </div>
 
               <div class="ns-tools">
-                <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach files" title="Attach files (or paste or drop them)">
+                <PromptStash draft={prompt()} replace={replaceDraft} docs={docs} images={images} disabled={busy() || !asChat()}/>
+                <button type="button" class="format-toggle" aria-label="Rich text" title="Toggle rich text or Markdown source" aria-pressed={rich()} onClick={toggleRich}>Aa</button>
+            <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach files" title="Attach files (or paste or drop them)">
                   <Icon d={ICONS.attach} size={16} />
                 </button>
                 <input
@@ -502,8 +632,12 @@ export function Composer() {
                     ta.focus();
                   }}
                 />
+                <Show when={canCompare()}>
+                  <button type="button" class="ns-tool" aria-label="Compare models" title="Keep this model and choose another" disabled={duplicate()}
+                    onClick={()=>setAlso(items=>[...items,currentTarget()])}>＋</button>
+                </Show>
                 <ModelPicker agents={agents()} agent={agent()} model={model()} effort={effort()} pickModel={pick} pickEffort={setEffort} />
-                <button class="ns-send" disabled={!ready()} onClick={() => void start()} aria-label="Start thread" title="Start (Enter)">
+                <button class="ns-send" disabled={intake.held() || (!ready() && !preparing())} onClick={() => void start()} aria-label="Start thread" title="Start (Enter)">
                   <Show when={busy()} fallback={<Icon d={ICONS.send} size={16} />}>
                     <span class="ns-spin" aria-hidden="true" />
                   </Show>
@@ -512,6 +646,14 @@ export function Composer() {
             </div>
           </div>
 
+          <Show when={also().length}>
+            <div class="compare-models">
+              <For each={also()}>{target=>
+                <button class="ns-tool" title="Remove from comparison" onClick={()=>setAlso(items=>items.filter(t=>t!==target))}>{targetName(target)} ×</button>
+              }</For>
+              <span class="muted small">{duplicate()?"Choose another model or effort to compare.":(also().length+1)+" chats · separate worktrees"}</span>
+            </div>
+          </Show>
           <Show when={automatic()}>
             <p class="hint">
               {hosts().length ? modeName() + " · " + hosts().map(p => machineName(p.id)).join(", ") + ". Uses the destination’s copy of this branch." + (remember ? " Remembered for this project." : "") : "No matching machine online. Check Settings → Environments or choose a machine manually."}
@@ -552,7 +694,7 @@ export function Composer() {
                           classList={{ "ns-item": true, "ns-desc": true, on: !automatic() && p.id === projectId() }}
                           onClick={() => {
                             setAuto(null);
-                            setProjectId(p.id);
+                            changeProject(p.id);
                             done();
                             ta.focus();
                           }}

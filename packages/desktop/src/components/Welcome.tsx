@@ -1,7 +1,8 @@
+import { NewProject } from "./ProjectPicker.tsx";
 import { keyOf, pretty } from "../keys.ts";
 import { For, Show, createMemo, createSignal } from "solid-js";
 import { ago } from "../format.ts";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 import { statusDot } from "./Sidebar.tsx";
 import { currentProject, newShell, openSession, addProject, pickFolders, setSt, st } from "../state.ts";
 import { WikiForm } from "./WikiView.tsx";
@@ -17,6 +18,7 @@ function skipped(): boolean {
 }
 
 export function Welcome() {
+  const [creating, setCreating] = createSignal(false);
   const [wikiDone, setWikiDone] = createSignal(skipped());
   const hasProjects = () => st.projects.some((p) => p.id !== "wiki");
   const needWiki = () => !st.wiki?.path && !wikiDone();
@@ -24,16 +26,18 @@ export function Welcome() {
   return (
     <div class="page welcome">
       <Show when={!hasProjects()} fallback={<ProjectHome />}>
-        <h1>Welcome to Saturn</h1>
+        <PageTitle icon="logo">Welcome to Saturn</PageTitle>
         <p class="lead">Terminals, agents and tests, grouped by project and branch.</p>
         <div class="group welcome-steps">
           <div class="step">
             <div class="step-n">1</div>
             <div class="step-body">
               <h2>Add a project</h2>
-              <p class="muted">Pick one or more folders, or clone a git repo. A project can hold several repos, like a monorepo plus its infra.</p>
+              <p class="muted">Start with an empty workspace, choose folders on this machine or clone a Git repository.</p>
               <div class="welcome-actions">
-                <button class="btn primary" onClick={() => void pickFolders()}>
+                <button class="btn primary" onClick={() => setCreating(true)}><Icon name="plus" size={14}/>New project</button>
+                <Show when={creating()}><NewProject close={()=>setCreating(false)} created={()=>setCreating(false)}/></Show>
+                <button class="btn" onClick={() => void pickFolders()}>
                   Choose folders
                 </button>
                 <button class="btn" onClick={addProject}>
@@ -77,7 +81,7 @@ function ProjectHome() {
   return (
     <>
       <div>
-        <h1>{currentProject()?.name ?? "Saturn"}</h1>
+        <PageTitle icon="folder">{currentProject()?.name ?? "Saturn"}</PageTitle>
         <p class="page-sub project-path">{currentProject()?.repos.map((repo) => repo.path).join(" · ")}</p>
       </div>
       <div class="launch-actions">

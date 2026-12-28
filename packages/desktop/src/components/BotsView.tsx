@@ -1,9 +1,10 @@
+import { ModelPicker } from "./ModelPicker.tsx";
 import { pinBot, pinned, selectedBot, selectBot, refreshPins } from "../botPins.ts";
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
 import { botSchedules, newBot, orchestratorName, type Bot, type BotProfile } from "@saturn/protocol";
 import { callOn, currentProject, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { confirmSheet } from "../ui/Confirm.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
 
 export function BotsView() {
   const [host, setHost] = createSignal(selectedBot()?.host ?? machineOf(currentProject()?.id) ?? "");
@@ -16,6 +17,10 @@ export function BotsView() {
   const [busy, setBusy] = createSignal(false);
   const projects = () => st.projects.filter((p) => machineOf(p.id) === (host() || null) && p.id !== "wiki");
   const agents = () => (host() ? (st.machines[host()]?.agents ?? []) : st.agents).filter((a) => a.chat && a.installed !== false);
+  const [pages] = createResource(
+    () => draft() ? {machine:host() || null, revision: st.wikiRev} : false,
+    async ({machine}) => (await callOn(machine,"wiki.status",{})).exists ? callOn(machine,"wiki.pages",{}) : [],
+  );
   const [tasks, setTasks] = createSignal<Record<string, string>>({});
   const [bots, { refetch }] = createResource(host, async (machine) => ({
     machine,
@@ -49,7 +54,7 @@ export function BotsView() {
   const setOrchestrator = (on: boolean) => {
     const d = draft()!;
     const known = projects().some((x) => x.id === d.projectId);
-    patch(on ? { orchestrator: true, name: d.name || orchestratorName } : { orchestrator: false, projectId: known ? d.projectId : (projects()[0]?.id ?? "") });
+    patch(on ? { orchestrator: true, instructions: d.instructions || "Coordinate work across projects, monitor active threads, and flag decisions that need my input.", name: d.name || orchestratorName } : { orchestrator: false, projectId: known ? d.projectId : (projects()[0]?.id ?? "") });
   };
   const patch = (change: Partial<BotProfile>) => setDraft((d) => d && { ...d, ...change });
 
@@ -108,6 +113,7 @@ export function BotsView() {
           {b.model || "Default model"}
         </span>
         <div class="bot-copy">{b.instructions}</div>
+        <Show when={b.wikiPage}><div class="hint">LLM Wiki · {b.wikiPage}</div></Show>
         <div class="hint">
           {botSchedules.find((x) => x.hours === b.intervalHours)?.label}
           {b.nextRun ? " · Next " + new Date(b.nextRun).toLocaleString() : ""}
@@ -145,7 +151,7 @@ export function BotsView() {
     <div class="page">
       <div class="page-head">
         <div>
-          <h1>Bots</h1>
+          <PageTitle icon="sparkle">Bots</PageTitle>
           <Show when={selectedBot()}>
             <button class="linkish" onClick={() => selectBot(undefined)}>
               Show all bots
@@ -224,28 +230,33 @@ export function BotsView() {
                 </select>
               </label>
             </Show>
-            <label>
-              Agent
-              <select required value={d().agent} onChange={(e) => patch({ agent: e.currentTarget.value, model: "" })}>
-                <For each={agents()}>{(a) => <option value={a.name}>{a.name}</option>}</For>
-              </select>
-            </label>
-            <label>
-              Model
-              <input value={d().model} placeholder="Agent default" onInput={(e) => patch({ model: e.currentTarget.value })} />
-            </label>
+            <div>Agent and model
+              <ModelPicker agents={agents()} agent={d().agent} model={d().model} effort={null} reasoning={false}
+                pickModel={(agent,model) => patch({agent,model})} pickEffort={() => {}} />
+            </div>
             <label>
               Instructions
               <textarea required={!d().orchestrator} rows={3} value={d().instructions} onInput={(e) => patch({ instructions: e.currentTarget.value })} />
             </label>
             <label>
-              Memory
+              Private notes
               <textarea
                 rows={3}
                 placeholder="Notes sent with every run. Do not include secrets."
                 value={d().memory}
                 onInput={(e) => patch({ memory: e.currentTarget.value })}
               />
+            </label>
+            <label>
+              LLM Wiki memory
+              <select value={d().wikiPage ?? ""} onChange={e=>patch({wikiPage:e.currentTarget.value || null})}>
+                <option value="">No linked page</option>
+                <Show when={d().wikiPage && !pages()?.some(page=>page.path===d().wikiPage)}>
+                  <option value={d().wikiPage!}>{d().wikiPage}</option>
+                </Show>
+                <For each={pages() ?? []}>{page=><option value={page.path} selected={page.path===d().wikiPage}>{page.path}</option>}</For>
+              </select>
+              <small>Each run includes the latest text from this page, up to 24,000 characters.</small>
             </label>
             <label>
               Default task

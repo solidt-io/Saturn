@@ -1,6 +1,7 @@
+import { PageTitle } from "../ui/Icon.tsx";
 import { For, Show, createMemo, createSignal, onMount, onCleanup } from "solid-js";
 import type { Design, Result } from "@saturn/protocol";
-import { call, currentProject, machineName, openSession, st } from "../state.ts";
+import { call, currentProject, focusedId, machineName, openSession, st } from "../state.ts";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { mergeDesign, resolveProposal } from "@saturn/protocol/design";
 import { setHandoff } from "../snapshots.ts";
@@ -21,7 +22,7 @@ export function DesignCanvas(p: { back: () => void }) {
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal("");
   const [draw, setDraw] = createSignal(true);
-  const [agent, setAgent] = createSignal(st.active ?? "");
+  const [agent, setAgent] = createSignal(focusedId() ?? "");
   const [mode, setMode] = createSignal("HTML");
   const [stroke, setStroke] = createSignal<[number, number][]>([]);
   const chats = () => Object.values(st.sessions).filter((s) => s.projectId === project() && s.view === "chat" && !s.archived);
@@ -225,9 +226,9 @@ export function DesignCanvas(p: { back: () => void }) {
     <div class="page design-page">
       <div class="page-head">
         <button class="btn" onClick={p.back}>
-          ← Tasks
+          ← Back to session
         </button>
-        <h1>Design</h1>
+        <PageTitle icon="canvas">Design</PageTitle>
         <select aria-label="Design project" disabled={busy()} value={project()} onChange={(e) => load(e.currentTarget.value)}>
           <For each={st.projects}>
             {(pr) => (

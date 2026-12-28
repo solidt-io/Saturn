@@ -83,6 +83,7 @@ function server(send, mode) {
           return reply(t, turn, r.decision === "decline" ? "declined" : `ran it (${r.decision})`);
         }
         if (text.includes("fail")) return notify("turn/completed", { turn: { id: turn, status: "failed", error: { message: "boom" } } });
+        if (text === "describe collaboration") return reply(t,turn,JSON.stringify(p.collaborationMode));
         if (text === "effort") return reply(t, turn, `effort: ${t.effort}`);
         if (text.includes("config")) return reply(t, turn, `config: ${Object.keys(t.config).sort().join(",")} model=${t.model}`);
         return reply(t, turn, `echo: ${text}${images.length ? ` [${images.length} image]` : ""}${via}`);

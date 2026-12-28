@@ -1,3 +1,4 @@
+import { RecentThreads } from "./components/RecentThreads.tsx";
 import { SendToMachine } from "./components/SendToMachine.tsx";
 import { BotsView } from "./components/BotsView.tsx";
 import {Workers,workerParent,setWorkerParent} from "./components/Workers.tsx";
@@ -18,15 +19,13 @@ import {
   init,
   loadSessionInfo,
   machineOf,
-  newShell,
-  openSession,
   setSt,
   st,
   switchView,
   toggleInspector,
 } from "./state.ts";
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
-import { Sidebar, sessionMenu, statusDot, statusLabel } from "./components/Sidebar.tsx";
+import { Sidebar, sessionMenu, statusLabel } from "./components/Sidebar.tsx";
 import { Inspector } from "./components/Inspector.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Palette } from "./components/Palette.tsx";
@@ -39,7 +38,9 @@ import { MachinesSheet } from "./components/Machines.tsx";
 import { UpdatesSheet } from "./components/Updates.tsx";
 import { SessionsView } from "./components/SessionsView.tsx";
 import { ForgeView } from "./components/ForgeView.tsx";
-import { BoardView } from "./components/BoardView.tsx";
+import { DesignCanvas } from "./components/Design.tsx";
+import { projectColor } from "./projectColors.ts";
+import { BoardView,taskProject } from "./components/BoardView.tsx";
 import { ServicesView } from "./components/ServicesView.tsx";
 import { SettingsView } from "./components/SettingsView.tsx";
 import { KeysHelp } from "./components/KeysHelp.tsx";
@@ -87,8 +88,12 @@ function TitleBar() {
   };
   return (
     <header class="titlebar">
+      <span class="space-icon"><Icon name={s()?.view==="chat"?"chat":s()?"terminal":"folder"}/></span>
       <Show when={s()} fallback={<div class="tb-title muted">{currentProject()?.name ?? "Saturn"}</div>}>
         <div class="tb-title">
+          <Show when={st.projects.find((project) => project.id === s()!.projectId)?.name}>{name =>
+            <><span class="tb-project" title={name()}>{name()}</span><Icon name="chev-r" size={13}/></>
+          }</Show>
           <Show when={st.active && st.active !== s()!.id}>
             <button class="tb-parent" onClick={() => focusPane("main")}>{st.sessions[st.active!]?.title}</button>
             <Icon name="chev-r" size={13} />
@@ -116,11 +121,11 @@ function TitleBar() {
               onBlur={(e) => void rename(e.currentTarget.value)}
             />
           </Show>
-          <span class="tb-sub">{[st.projects.find((p) => p.id === s()!.projectId)?.name, s()!.branch, machineOf(s()!.id)].filter(Boolean).join(" · ")}</span>
+          <span class="tb-sub">{[s()!.branch, machineOf(s()!.id)].filter(Boolean).join(" · ")}</span>
         </div>
       </Show>
       <div class="tb-tools">
-        <Show when={singleChat()}>
+        <Show when={st.active}>
           <button class="icon-btn" title="Close session tab (keeps running)" aria-label="Close session tab" onClick={() => closeTab(st.active!)}>
             <Icon name="x" />
           </button>
@@ -167,6 +172,10 @@ function TitleBar() {
         >
           <Icon name="device" />
         </button>
+        <button class="icon-btn" onClick={()=>setSt("view","design")} disabled={!st.projects.length}
+          title={title("Design canvas","design")} aria-label="Design canvas">
+          <Icon name="canvas" />
+        </button>
         <Show when={canCapture()}>
           <button
             classList={{ "icon-btn": true, on: !!s() && snap.sid === s()!.id }}
@@ -194,49 +203,6 @@ function TitleBar() {
   );
 }
 
-function singleChat() {
-  return st.view === "terminal" && st.tabs.length === 1 && st.active && st.sessions[st.active]?.view === "chat";
-}
-
-function TabBar() {
-  return (
-    <div class="tabbar" role="tablist" aria-label="Open sessions">
-      <div class="tabs">
-        <For each={st.tabs}>
-          {(id, i) => {
-            const s = () => st.sessions[id];
-            return (
-              <Show when={s()}>
-                <div classList={{ tab: true, on: st.active === id }} role="tab" aria-selected={st.active === id}>
-                  <button class="tab-main" onClick={() => openSession(id)} title={`${s()!.title}: ${statusLabel(s()!)} (Alt+${i() + 1})`}>
-                    <span class="tab-n">{i() + 1}</span>
-                    <span class={`dot ${statusDot(s()!)}`} role="img" aria-label={statusLabel(s()!)} />
-                    <span class="tab-title">{s()!.kind === "shell" ? "shell" : s()!.title}</span>
-                  </button>
-                  <button
-                    class="tab-close"
-                    onClick={() => closeTab(id)}
-                    aria-label={`Close ${s()!.title}`}
-                    title="Close session tab (keeps running)"
-                  >
-                    <Icon name="x" size={11} />
-                  </button>
-                </div>
-              </Show>
-            );
-          }}
-        </For>
-      </div>
-      <button class="icon-btn small" onClick={() => void newShell()} title="New standalone terminal" aria-label="New shell">
-        <Icon name="terminal" size={14} />
-      </button>
-      <button class="icon-btn small" onClick={() => setSt("composer", true)} title={title("New thread", "composer")} aria-label="New thread">
-        <Icon name="plus" size={14} />
-      </button>
-    </div>
-  );
-}
-
 export function App() {
   const onKey = (e: KeyboardEvent) => {
     if (handleKey(e)) {
@@ -258,8 +224,9 @@ export function App() {
   });
 
   return (
-    <div class="app" data-sidebar={layout().sidebar} data-inspector={layout().inspector} data-tabs={layout().tabs}>
+    <div class="app" style={{"--space":projectColor(st.view==="board"?taskProject():currentProject()?.id)}} data-sidebar={layout().sidebar} data-inspector={layout().inspector} data-tabs={layout().tabs}>
       <Sidebar />
+      <RecentThreads />
       <div class="main">
         <RecordingStatus />
         <Show when={st.error}>
@@ -273,13 +240,16 @@ export function App() {
             <Welcome />
           </Match>
           <Match when={st.view === "bots"}><BotsView /></Match>
+          <Match when={st.view === "design"}>
+            <DesignCanvas back={() => setSt("view","terminal")} />
+          </Match>
           <Match when={st.view === "board"}>
             <BoardView />
           </Match>
           <Match when={st.view === "usage"}>
             <UsageView />
           </Match>
-          <Match when={st.view === "wiki"}>
+          <Match when={st.view === "wiki" || st.view === "skills"}>
             <WikiView />
           </Match>
           <Match when={st.view === "sessions"}>
@@ -314,9 +284,7 @@ export function App() {
             </Show>
           </div>
         </div>
-        <Show when={st.tabs.length && !singleChat()}>
-          <TabBar />
-        </Show>
+
         <Show when={st.composer}>
           <Composer />
         </Show>

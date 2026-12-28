@@ -1,7 +1,7 @@
-import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
+import { type JSX, For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import { Portal } from "solid-js/web";
 
-export type MenuItem = { label: string; run(): void; danger?: boolean; disabled?: boolean; hint?: string } | "sep";
+export type MenuItem = { label: string; icon?: () => JSX.Element; run(): void; danger?: boolean; disabled?: boolean; hint?: string } | "sep";
 
 type Anchor = { x: number; y: number; end: boolean };
 
@@ -72,7 +72,7 @@ function MenuPopup(p: { at: Anchor; items: MenuItem[]; label: string }) {
                 it.run();
               }}
             >
-              <span>{it.label}</span>
+              <span class="menu-label">{it.icon?.()}{it.label}</span>
               <Show when={it.hint}>
                 <span class="menu-hint">{it.hint}</span>
               </Show>

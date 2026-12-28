@@ -33,3 +33,16 @@ test("hidden tabs are distinct from visible panes and can never include main", (
   const layout = restore({ panes: ["main", "chat1"], hidden: ["main", "editor", "chat1", "chat2", "chat2", "bad/key"] });
   expect(layout.hidden).toEqual(["chat2"]);
 });
+
+import {placePane,windowLayout,windows} from "../src/paneLayout.ts";
+test("separate windows retain their own splits after reload and closing a pane", () => {
+  let l = placePane(restore(null),"editor","columns");
+  l = placePane(l,"shell");
+  l = placePane(l,"review","rows");
+  l = restore(JSON.parse(JSON.stringify(l)));
+  expect(windows(l).map(g=>g.panes)).toEqual([["main","editor"],["shell","review"]]);
+  expect(windowLayout(l).mode).toBe("rows");
+  expect(windowLayout({...l,active:"main"}).mode).toBe("columns");
+  expect(removePane(l,"review").active).toBe("shell");
+  expect(windowLayout(removePane(l,"review")).panes).toEqual(["shell"]);
+});

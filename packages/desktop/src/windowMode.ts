@@ -1,13 +1,19 @@
 import { createSignal } from "solid-js";
-import { arrange, closePane, focusPane, navigate, resizePane, splitShell, toggleEditor, visibleLayout, zoom } from "./editors.ts";
-import { cycleTab, st } from "./state.ts";
+import { toggleSnapshots } from "./snapshots.ts";
+import { windows, windowLayout } from "./paneLayout.ts";
+import { arrange, openEditorWindow, newChatTab, closePane, focusPane, navigate, resizePane, splitShell, toggleEditor, visibleLayout, zoom } from "./editors.ts";
+import { cycleTab, focusedId, renameSession, st } from "./state.ts";
 import { type WindowCommand, windowCommand } from "./windowKeys.ts";
 
 const [on, setOn] = createSignal(false);
 
 /** While on, plain keys move between and arrange the panes instead of reaching them. */
 export const windowMode = (): boolean => on() && canControl();
-export const leaveWindowMode = (): void => void setOn(false);
+let prefix = false;
+const [split,setSplit] = createSignal<"columns" | "rows">();
+export const pendingSplit = split;
+export function leaveWindowMode() { prefix = false; setSplit(undefined); setOn(false); }
+export function startPrefix() { prefix = true; setSplit(undefined); setOn(canControl()); }
 export const toggleWindowMode = (): void => void setOn(!windowMode() && canControl());
 
 function canControl(): boolean {
@@ -15,7 +21,7 @@ function canControl(): boolean {
 }
 
 function run(c: WindowCommand): void {
-  const { panes, active } = visibleLayout();
+  const { panes, active } = c.do === "resize" ? windowLayout(visibleLayout()) : visibleLayout();
   switch (c.do) {
     case "focus":
     case "move":
@@ -26,7 +32,7 @@ function run(c: WindowCommand): void {
     case "next":
       return focusPane(panes[(panes.indexOf(active) + 1) % panes.length]);
     case "resize":
-      if (panes.length === 2) resizePane(visibleLayout().ratio + (active === panes[0] ? c.step : -c.step));
+      if (panes.length === 2) resizePane(windowLayout(visibleLayout()).ratio + (active === panes[0] ? c.step : -c.step));
       return;
     case "tab":
       return cycleTab(c.step);
@@ -52,6 +58,28 @@ export function windowModeKey(e: KeyboardEvent): boolean {
   if (e.ctrlKey || e.altKey || e.metaKey) {
     leaveWindowMode();
     return false;
+  }
+  if (prefix) {
+    const key = e.key.toLowerCase();
+    if (key === "v" || key === "%" || key === "-") { setSplit(key === "-" ? "rows" : "columns"); return true; }
+    const direction = split();
+    leaveWindowMode();
+    if (key === "p") { void toggleSnapshots(focusedId()); return true; }
+    const l = visibleLayout();
+    const groups = windows(l);
+    if (key === "," && focusedId()) { renameSession(focusedId()!); return true; }
+    if (key === "n" || /^[1-9]$/.test(key)) {
+      const current = groups.findIndex(g=>g.panes.includes(l.active));
+      const index = key === "n" ? (current + (e.shiftKey ? -1 : 1) + groups.length) % groups.length : Number(key)-1;
+      if (groups[index]) focusPane(groups[index].panes[0]);
+      return true;
+    }
+    if (key === "c" || key === "t") { void splitShell(!direction,direction); return true; }
+    if (key === "s" && st.active) { newChatTab(st.active,"",direction); return true; }
+    if (key === "e") {
+      openEditorWindow(direction);
+      return true;
+    }
   }
   const c = windowCommand(e);
   if (c) run(c);

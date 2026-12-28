@@ -147,6 +147,7 @@ mod tests {
             name: name.into(),
             run: run.into(),
             models: vec![],
+            efforts: Default::default(),
             installed: None,
             chat: None,
             acp: None,

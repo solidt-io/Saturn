@@ -3,11 +3,14 @@ import * as SecureStore from "expo-secure-store";
 import { Alert, AppState, Platform } from "react-native";
 import { useSyncExternalStore } from "react";
 import type { Result } from "@saturn/protocol";
+import { githubRelease, repository } from "./githubUpdates.ts";
 import { call, getState, subscribe } from "./store.ts";
 
 type Release = NonNullable<Result<"android.latest">>;
 interface Installer {
   installed(): number;
+  signer(): string;
+  downloadGithub(repo: string, version: number, size: number, offset: number): Promise<void>;
   allowAutomatic(): boolean;
   attempted(code: number): boolean;
   automatic(hash: string, code: number): Promise<void>;
@@ -20,7 +23,7 @@ interface Installer {
 const native = Platform.OS === "android" ? requireOptionalNativeModule<Installer>("SaturnUpdates") : null;
 export const installedBuild = native?.installed() ?? 0;
 const key = "saturn.android.updates";
-type Source = { name: string; url: string; automatic?: boolean };
+type Source = { github?: boolean; nightly?: boolean; name: string; url: string; automatic?: boolean };
 type Status = { source?: Source; ready?: Release; busy: boolean; message: string };
 let status: Status = { busy: false, message: "Off" };
 const listeners = new Set<() => void>();
@@ -39,7 +42,8 @@ export function useUpdates() {
 }
 let next = 0;
 let started = false;
-function connected(source: Source) {
+export function connected(source: Source) {
+  if (source.github) return true;
   const m = getState().machines[source.name];
   return m && !m.via && m.pairing.url === source.url && m.conn === "open";
 }
@@ -96,14 +100,18 @@ export async function installUpdate() {
 
 export async function checkUpdates(manual = false) {
   const source = status.source;
-  if (!native || !source || status.busy || !connected(source) || (!manual && (AppState.currentState !== "active" || Date.now() < next))) return;
+  if (!native || !source || status.busy || !connected(source) || (!manual && (AppState.currentState !== "active" || Date.now() < next)))
+    return;
   next = Date.now() + 3600000;
   patch({ busy: true, message: "Checking for updates…" });
   try {
-    const release = await call(source.name, "android.latest", {});
+    const release = source.github ? await githubRelease(native.signer(), source.nightly) : await call(source.name, "android.latest", {});
     if (!release || release.versionCode <= installedBuild) {
       await native.clear();
-      patch({ ready: undefined, message: release ? "Up to date" : "No build published on this server." });
+      patch({
+        ready: undefined,
+        message: release ? "Up to date" : source.github ? "No Android release on GitHub yet." : "No build published on this server.",
+      });
       return;
     }
     if (
@@ -121,7 +129,11 @@ export async function checkUpdates(manual = false) {
     }
     patch({ ready: undefined });
     let offset = await native.begin(release.sha256, release.size);
-    while (offset < release.size) {
+    if (source.github && offset < release.size) {
+      patch({ message: "Downloading from GitHub · " + (release.size / 1048576).toFixed(1) + " MB" });
+      await native.downloadGithub(repository, release.versionCode, release.size, offset);
+    }
+    while (!source.github && offset < release.size) {
       if (!connected(source)) throw new Error("Update server disconnected");
       patch({ message: "Downloading · " + Math.floor((100 * offset) / release.size) + "%" });
       const data = await call(source.name, "android.read", { sha256: release.sha256, offset });
@@ -139,23 +151,31 @@ export async function checkUpdates(manual = false) {
     patch({ ready: release, message: "Update ready" });
     if (autoPending(release)) patch({ message: "Will request installation when you leave Saturn." });
     else if (AppState.currentState === "active")
-      Alert.alert("Saturn update ready", "Install build " + release.versionCode + " from " + source.name + "? Android will restart Saturn.", [
-        { text: "Later", style: "cancel" },
-        { text: "Install", onPress: () => void installUpdate() },
-      ]);
+      Alert.alert(
+        "Saturn update ready",
+        "Install build " + release.versionCode + " from " + source.name + "? Android will restart Saturn.",
+        [
+          { text: "Later", style: "cancel" },
+          { text: "Install", onPress: () => void installUpdate() },
+        ],
+      );
   } catch (e) {
-    next = Date.now() + 60000;
+    next = Date.now() + (source.github ? 3600000 : 60000);
     patch({ message: String(e) });
   } finally {
     patch({ busy: false });
   }
 }
 
-export async function chooseUpdates(name?: string) {
+export async function chooseUpdates(name?: string, github = false, nightly = false) {
   if (!native || status.busy) return;
   const machine = name ? getState().machines[name] : undefined;
   if (name && (!machine || machine.via)) return;
-  const source = machine ? { name: machine.pairing.name, url: machine.pairing.url } : undefined;
+  const source = github
+    ? { name: nightly ? "GitHub · Nightly" : "GitHub · Stable", url: repository, github: true, nightly }
+    : machine
+      ? { name: machine.pairing.name, url: machine.pairing.url }
+      : undefined;
   patch({ busy: true });
   try {
     if (source) await SecureStore.setItemAsync(key, JSON.stringify(source));

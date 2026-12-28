@@ -98,7 +98,7 @@ type Target = { id: number; sid: string; machine: string | null; batch: boolean 
 let serial = 0;
 const [target, setTarget] = createSignal<Target>();
 export const annotating = () => target()?.batch;
-export const [review, setReview] = createSignal<{ target: Target; picks: BrowserPick[]; screenshot: Blob }>();
+export const [review, setReview] = createSignal<{ desktop?: boolean; target: Target; picks: BrowserPick[]; screenshot: Blob }>();
 
 export function currentTarget(t: Target) {
   const session = st.sessions[t.sid];

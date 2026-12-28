@@ -1,3 +1,4 @@
+import { setReview } from "./browser.ts";
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
 import type { Snapshot } from "@saturn/protocol";
@@ -115,8 +116,12 @@ export async function openSnapshots(sid: string): Promise<void> {
       if (e.event === "tool:" + tool) setSnap("tool", tool);
     }
     if (e.event === "escape") setDraw(false);
+    if (e.event === "moved" && snap.recording) {
+      void stopRecording(false, true);
+      toast("Capture stopped because the window moved. Review the recording before sharing.");
+    }
     if (e.event === "gone" || e.event === "closed") {
-      if (snap.recording) void stopRecording(true);
+      if (snap.recording) void stopRecording(false, true);
       setSnap({ target: null, draw: false });
       if (e.event === "gone") toast("The capture target is no longer available");
       void refreshWindows();
@@ -227,7 +232,7 @@ export async function retryCapture() {
   await keep(item.file, sid, item.send, item.machine, item.expires).catch(fail);
 }
 
-async function keep(f: CaptureFile, sid: string, send?: Delivery, machine = machineOf(sid), expires = Date.now() + 900000): Promise<void> {
+async function keep(f: CaptureFile, sid: string, send?: Delivery, machine = machineOf(sid), expires = Date.now() + 900000, keepOnly = false): Promise<void> {
   setSnap("working", f.kind === "video" ? "Saving the recording…" : "Saving…");
   try {
     let saved: Snapshot;
@@ -243,15 +248,15 @@ async function keep(f: CaptureFile, sid: string, send?: Delivery, machine = mach
     if (snap.sid === sid) await refreshList().catch(fail);
     if (machine !== machineOf(sid)) return toast("Capture saved on the original machine. Reconnect before sending.", "error");
     if (send) await sendRecording(sid, saved.name, send.microphone, true, send.marks);
-    else if (prefs().snap_after === "attach") await attach(sid, saved);
+    else if (prefs().snap_after === "attach" && !keepOnly) await attach(sid, saved);
   } finally {
     setSnap("working", null);
   }
 }
 
-export async function shoot(): Promise<void> {
+export async function shoot(region = false): Promise<void> {
   const h = host();
-  const target = snap.target;
+  const target = region ? "region" : snap.target;
   const sid = snap.sid;
   if (!sid || pendingCapture() || snap.recording || !h || !target || snap.countdown || snap.working) return;
   try {
@@ -260,11 +265,23 @@ export async function shoot(): Promise<void> {
       await new Promise((r) => setTimeout(r, 1000));
     }
     setSnap("countdown", 0);
-    await keep(await h.shoot(target), sid);
+    setSnap("working", "Taking screenshot…");
+    const file = await h.shoot(target);
+    if (st.sessions[sid]?.view === "chat" && prefs().snap_after === "attach") {
+      try {
+        const parts = [];
+        for (let offset = 0; ; offset += CHUNK) {
+          const piece = await h.read(file.file, offset, CHUNK);
+          parts.push(bytesOf(piece.data));
+          if (piece.eof) break;
+        }
+        setReview({desktop:true, target:{sid,id:0,batch:true,machine:machineOf(sid)}, picks:[], screenshot:new Blob(parts,{type:"image/png"})});
+      } finally { await h.discard(file.file); }
+    } else await keep(file, sid);
   } catch (e) {
     setSnap("countdown", 0);
     fail(e);
-  }
+  } finally { setSnap("working", null); }
 }
 
 let destination: { machine: string | null; sid: string; microphone: boolean; send: boolean; start: number; marks: number[] } | null = null;
@@ -320,7 +337,7 @@ export async function record(microphone: boolean, send = false): Promise<void> {
   }
 }
 
-export async function stopRecording(discard = false): Promise<void> {
+export async function stopRecording(discard = false, keepOnly = false): Promise<void> {
   const h = host();
   const dest = destination;
   if (!dest || !h || !snap.recording) return;
@@ -334,7 +351,7 @@ export async function stopRecording(discard = false): Promise<void> {
       await h.discard(file.file);
       toast("Recording discarded");
     } else {
-      await keep(file, dest.sid, dest.send ? dest : undefined, dest.machine);
+      await keep(file, dest.sid, dest.send && !keepOnly ? dest : undefined, dest.machine, undefined, keepOnly);
     }
   } catch (e) {
     fail(e);

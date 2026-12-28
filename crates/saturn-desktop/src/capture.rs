@@ -141,7 +141,7 @@ pub fn check() -> Value {
         .into_iter()
         .filter_map(|(m, n)| m.then_some(n))
         .collect();
-    json!({ "screenshot": h && g, "record": h && r, "missing": missing })
+    json!({ "region": h && g && on_path("slurp"), "screenshot": h && g, "record": h && r, "missing": missing })
 }
 
 fn need(ok: bool, what: &str) -> Result<(), String> {
@@ -161,7 +161,12 @@ fn run(cmd: &mut Command) -> Result<String, String> {
         .output()
         .map_err(|e| format!("could not run {name}: {e}"))?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+        let err = String::from_utf8_lossy(if out.stderr.is_empty() {
+            &out.stdout
+        } else {
+            &out.stderr
+        });
+        let err = err.trim();
         return Err(format!("{name} failed: {err}"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
@@ -241,9 +246,58 @@ pub fn dispatch(cmds: &[String]) -> Result<(), String> {
     run(Command::new("hyprctl").args(["--batch", &batch])).map(|_| ())
 }
 
+// Hyprland with Lua configuration accepts dispatcher expressions instead of legacy names.
+fn lua_dispatchers() -> bool {
+    static LUA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LUA.get_or_init(|| {
+        run(Command::new("hyprctl").args(["eval", "assert(hl.dsp.window)"])).is_ok()
+    })
+}
+
+fn lua_window(address: &str) -> Result<String, String> {
+    let digits = address.strip_prefix("0x").unwrap_or("");
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid Hyprland window address".into());
+    }
+    Ok(format!("window=\"address:{address}\""))
+}
+
+fn lua_dispatch(expression: &str) -> Result<(), String> {
+    run(Command::new("hyprctl").args(["dispatch", expression])).map(|_| ())
+}
+
 /// Lays the overlay exactly over the window and keeps it out of the way: floating, on the window's workspace, with
 /// no border, shadow or rounding. Props an older Hyprland doesn't know are ignored.
 pub fn place(overlay: &str, target: &Client) -> Result<(), String> {
+    if lua_dispatchers() {
+        let w = lua_window(overlay)?;
+        let command = |action: &str, options: &str| {
+            lua_dispatch(&format!("hl.dsp.window.{action}({{{w},{options}}})"))
+        };
+        command("float", "action=\"set\"")?;
+        for (key, value) in [
+            ("no_anim", 1),
+            ("no_blur", 1),
+            ("border_size", 0),
+            ("no_shadow", 1),
+            ("rounding", 0),
+            ("opaque", 0),
+        ] {
+            let _ = command("set_prop", &format!("prop=\"{key}\",value=\"{value}\""));
+        }
+        command(
+            "move",
+            &format!("workspace={},follow=false", target.workspace.id),
+        )?;
+        command(
+            "resize",
+            &format!("x={},y={},relative=false", target.size[0], target.size[1]),
+        )?;
+        return command(
+            "move",
+            &format!("x={},y={},relative=false", target.at[0], target.at[1]),
+        );
+    }
     let a = format!("address:{overlay}");
     let mut cmds = vec![
         format!("setfloating {a}"),
@@ -286,11 +340,17 @@ pub fn focus(address: &str) {
             .into_iter()
             .find(|c| c.ours() && !c.is_overlay() && c.mapped && !c.hidden)
         {
-            let _ = dispatch(&[format!("focuswindow address:{}", app.address)]);
+            focus(&app.address);
         }
         return;
     }
-    let _ = dispatch(&[format!("focuswindow address:{address}")]);
+    if lua_dispatchers() {
+        if let Ok(w) = lua_window(address) {
+            let _ = lua_dispatch(&format!("hl.dsp.focus({{{w}}})"));
+        }
+    } else {
+        let _ = dispatch(&[format!("focuswindow address:{address}")]);
+    }
 }
 
 /// The overlay's Hyprland address, once the compositor has mapped it.
@@ -345,12 +405,18 @@ pub fn captured(path: &std::path::Path, kind: &'static str) -> Result<Captured, 
     })
 }
 
-pub fn shoot(target: &Client) -> Result<Captured, String> {
+pub fn shoot(address: &str) -> Result<Captured, String> {
     need(on_path("grim"), "grim")?;
-    showing(target)?;
+    let geometry = if address == "region" {
+        run(&mut Command::new("slurp"))?.trim().to_owned()
+    } else {
+        let target = client(address)?;
+        showing(&target)?;
+        target.geometry()
+    };
     let path = dir()?.join(format!("shot-{}.png", stamp()));
     run(Command::new("grim")
-        .args(["-t", "png", "-g", &target.geometry()])
+        .args(["-t", "png", "-g", &geometry])
         .arg(&path))?;
     captured(&path, "image")
 }
@@ -373,7 +439,12 @@ pub fn record(target: &Client, fps: u32, microphone: bool) -> Result<(), String>
     }
     showing(target)?;
     let path = dir()?.join(format!("rec-{}.mp4", stamp()));
+    let output = monitors()?
+        .into_iter()
+        .find(|m| m.id == target.monitor)
+        .ok_or("The display is disconnected")?;
     let mut recorder = Command::new("wf-recorder");
+    recorder.args(["-o", &output.name, "-c", "libx264", "-p", "crf=16"]);
     if microphone {
         recorder.args(["--audio-backend=pulse", "--audio=@DEFAULT_SOURCE@"]);
     }
@@ -423,6 +494,10 @@ pub fn record(target: &Client, fps: u32, microphone: bool) -> Result<(), String>
 
 /// Stops wf-recorder the way Ctrl+C does, so it finishes the file. It can hang after the file is written while it
 /// waits for one more frame, so it is killed once libx264 has printed its last summary.
+pub fn recording() -> bool {
+    REC.lock().unwrap().is_some()
+}
+
 pub fn stop() -> Result<Captured, String> {
     let Some(mut r) = REC.lock().unwrap().take() else {
         return Err("No recording is running.".into());
@@ -455,7 +530,10 @@ pub fn stop() -> Result<Captured, String> {
     }
     if !FINISHED.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&r.path);
-        return Err("The recording is empty. Check that the selected target is visible and try again.".into());
+        return Err(
+            "The recording is empty. Check that the selected target is visible and try again."
+                .into(),
+        );
     }
     captured(&r.path, "video")
 }

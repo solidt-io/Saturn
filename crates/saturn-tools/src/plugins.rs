@@ -193,7 +193,7 @@ pub fn state(config: &Path, cfg: &PluginsConfig) -> PluginState {
 
 const PLUGIN_JS: &str = r#"// Saturn runs this module when the plugin is turned on, and again on "Reload plugins".
 // Everything registered through `saturn` is undone when the plugin is turned off or reloaded.
-// The API is described in Saturn's README under "Plugins".
+// The API is described in docs/plugins.md.
 
 export default function activate(saturn) {
   saturn.command({
