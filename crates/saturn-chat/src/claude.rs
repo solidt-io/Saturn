@@ -228,12 +228,26 @@ impl ClaudeReader {
         {
             return;
         }
+        if m.str("type") == "system" && m.str("subtype") == "compact_boundary" {
+            items.upsert(ChatItem::Notice {
+                id: self.fallback_id(m),
+                text: "Context compacted".into(),
+                tone: Tone::Info,
+            });
+            return;
+        }
         if m.str("type") == "attachment" {
             return self.queued(items, m);
         }
         let msg = m.obj("message");
         let content = msg.val("content");
         if m.str("type") == "user" {
+            // The CLI replays the generated summary as a synthetic user message.
+            if m.val("isCompactSummary") == &Value::Bool(true)
+                || (m.val("isSynthetic") == &Value::Bool(true) && content.is_string())
+            {
+                return;
+            }
             let stop = match content {
                 Value::String(t) => interrupted(t),
                 Value::Array(a) => {
@@ -509,6 +523,11 @@ pub fn claude_access_args(access: Access) -> Vec<String> {
     match access {
         Access::Full => vec!["--dangerously-skip-permissions".into()],
         Access::Auto => vec!["--permission-mode".into(), "auto".into()],
+        Access::Readonly => vec![
+            "--tools".into(),
+            "Read,Glob,Grep".into(),
+            "--strict-mcp-config".into(),
+        ],
         Access::Ask => Vec::new(),
     }
 }
@@ -600,6 +619,9 @@ impl ClaudeDriver {
             args.extend(["--prompt-suggestions".into(), "true".into()]);
         }
         args.extend(claude_access_args(o.access));
+        if o.plan {
+            args.extend(["--permission-mode".into(), "plan".into()]);
+        }
         args.extend(crate::driver::effort_args(
             Some(ChatDriver::Claude),
             o.effort,
@@ -677,11 +699,27 @@ impl Shared {
                     && !truthy(m.val("parent_tool_use_id"))
                     && !self.stopping.load(Ordering::SeqCst)
                 {
+                    let u = m.obj("event").obj("message").obj("usage");
+                    let used = [
+                        "input_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    ]
+                    .iter()
+                    .filter_map(|k| u.val(k).as_u64())
+                    .sum::<u64>();
+                    if used > 0 {
+                        log.context(Some(used), None, false);
+                    }
                     log.set_busy(true);
                 }
                 st.reader.stream(&mut *log, m)
             }
             "user" | "assistant" => st.reader.message(&mut *log, m),
+            "system" if m.str("subtype") == "compact_boundary" => {
+                log.context(None, None, true);
+                st.reader.message(&mut *log, m);
+            }
             "system" if m.str("subtype") == "background_tasks_changed" => {
                 log.set_background(m.arr("tasks").len())
             }
@@ -709,6 +747,18 @@ impl Shared {
                     if !why.is_empty() && !INTERRUPT.is_match(&why) {
                         log.notice(&why, Tone::Error);
                     }
+                }
+                let limits = m.obj("modelUsage");
+                if limits.len() == 1 {
+                    log.context(
+                        None,
+                        limits
+                            .values()
+                            .next()
+                            .and_then(|v| v.get("contextWindow"))
+                            .and_then(Value::as_u64),
+                        false,
+                    );
                 }
                 let used = claude_usage(m.obj("model_usage_since_last_result"));
                 if !used.is_empty() {
@@ -823,6 +873,18 @@ impl Driver for ClaudeDriver {
         Ok(())
     }
 
+    fn compact(&self) -> anyhow::Result<()> {
+        let s = &self.shared;
+        if let Ok(mut log) = s.hooks.log.lock() {
+            log.set_busy(true);
+        }
+        write(
+            &s.proc,
+            &json!({ "type": "user", "message": { "role": "user", "content": "/compact" } }),
+        );
+        Ok(())
+    }
+
     fn interrupt(&self) {
         self.shared.interrupted.store(true, Ordering::SeqCst);
         let n = self.shared.seq.fetch_add(1, Ordering::SeqCst);
@@ -898,6 +960,10 @@ impl Driver for ClaudeDriver {
         self.shared.stopping.store(true, Ordering::SeqCst);
         self.shared.proc.end();
         self.shared.proc.kill();
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.shared.proc.pid()
     }
 
     fn alive(&self) -> bool {

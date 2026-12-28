@@ -33,7 +33,7 @@ if (!args.includes("--input-format")) {
   let n = 0;
   const reply = (text) => {
     const mid = `msg${process.pid}-${n++}`;
-    out({ type: "stream_event", event: { type: "message_start", message: { id: mid } } });
+    out({ type: "stream_event", event: { type: "message_start", message: { id: mid, usage:{input_tokens:900} } } });
     out({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(0, 3) } } });
     out({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: text.slice(3) } } });
@@ -41,7 +41,7 @@ if (!args.includes("--input-format")) {
     out(a);
     log(a);
     const used = { inputTokens: 40, outputTokens: text.length, cacheReadInputTokens: 1200, cacheCreationInputTokens: 0, costUSD: 0.01 };
-    out({ type: "result", subtype: "success", is_error: false, result: text, model_usage_since_last_result: { [flag("--model") || "fake-model"]: used } });
+    out({ type: "result", subtype: "success", is_error: false, result: text, modelUsage:{fake:{contextWindow:1000}}, model_usage_since_last_result: { [flag("--model") || "fake-model"]: used } });
     if (args.includes("--prompt-suggestions")) out({ type: "prompt_suggestion", suggestion: "Run the tests" });
   };
   // Three tool calls, the second failing, with a message after them; the last call takes a while.
@@ -65,8 +65,34 @@ if (!args.includes("--input-format")) {
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
-      else if (text.includes("steps")) void steps();
-      else if (text.startsWith("picture")) {
+      else if (text === "do the steps") void steps();
+      else if (text.startsWith("Plan only.") && text.endsWith("Draft a release checklist")) {
+        if (flag("--permission-mode") !== "plan" || flag("--tools") !== "Read,Glob,Grep") reply("Missing plan policy");
+        else reply("# Release checklist\n\n1. Read notes\n2. Test the build");
+      } else if (text.startsWith("PLEASE IMPLEMENT THIS PLAN:\n# Release checklist")) {
+        if (flag("--permission-mode")==="plan") reply("Still in plan mode");
+        else {
+          writeFileSync("turn-example.txt","existing draft\nrelease ready\n");
+          reply("Checklist implemented.");
+        }
+      }
+      else if (text === "Scroll history fixture") {
+        for(let i=0;i<240;i++) {
+          const event={type:"assistant",uuid:"history-"+i,message:{id:"history-"+i,role:"assistant",content:[{type:"text",text:"History row #"+i+"."}]}};
+          out(event);
+          log(event);
+        }
+        reply("Reached the end of history.");
+      }
+      else if (text === "Review the release notes") {
+        const events = [
+          { type:"assistant", uuid:"progress", message:{ id:"progress", role:"assistant", content:[{type:"text",text:"Checking the changelog."}] } },
+          { type:"assistant", uuid:"inspect", message:{ id:"inspect", role:"assistant", content:[{type:"tool_use",id:"notes",name:"Read",input:{file_path:"CHANGELOG.md"}}] } },
+          { type:"user", uuid:"notes-result", message:{ role:"user",content:[{type:"tool_result",tool_use_id:"notes",content:"Release notes"}] } }
+        ];
+        for (const event of events) { out(event); log(event); }
+        reply("The release notes are up to date.");
+      } else if (text.startsWith("picture")) {
         // Reads an image, links to a file, and leaves a command running.
         const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
         const call = { type: "assistant", uuid: `p${process.pid}-${n}`, message: { id: `pm${process.pid}-${n}`, role: "assistant", content: [{ type: "tool_use", id: `tu-pic${n}`, name: "Read", input: { file_path: "shot.png" } }] } };
@@ -77,6 +103,8 @@ if (!args.includes("--input-format")) {
         }
         out({ type: "system", subtype: "background_tasks_changed", tasks: [{ id: "b1" }] });
         reply("Here it is: ![the shot](shot.png)");
+      } else if (text === "simulate quota") {
+        out({ type:"result", subtype:"error_during_execution", is_error:true, result:"You have hit your usage limit" });
       } else if (text === "keep working") {
         out({ type: "stream_event", event: { type: "message_start", message: { id: `busy${process.pid}` } } });
       } else if (text === "wake up") {

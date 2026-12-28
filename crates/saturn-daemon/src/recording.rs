@@ -194,11 +194,13 @@ async fn prepare(
                     "-frames:v",
                     "1",
                     "-vf",
-                    "scale=w='min(iw,1440)':h='min(ih,1080)':force_original_aspect_ratio=decrease",
+                    "scale=w='min(iw,2000)':h='min(ih,1440)':force_original_aspect_ratio=decrease",
                     "-f",
                     "image2pipe",
                     "-vcodec",
                     "mjpeg",
+                    "-q:v",
+                    "2",
                     "-",
                 ]),
             20,
@@ -262,6 +264,7 @@ pub async fn send(
     core.send_chat(
         sid,
         saturn_chat::driver::Prompt {
+            plan: false,
             text,
             images: core.upload(&images)?,
         },

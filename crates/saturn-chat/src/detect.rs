@@ -89,6 +89,46 @@ pub fn parse_stat(pid: i32, stat: &str) -> Option<Proc> {
     })
 }
 
+/// Follow only session descendants. Unrelated processes on a busy host must not
+/// slow terminal detection or resource sampling. Each thread may have children.
+pub fn session_procs(roots: impl IntoIterator<Item = i32>) -> HashMap<i32, Proc> {
+    let mut pending: VecDeque<_> = roots.into_iter().collect();
+    let mut all = HashMap::new();
+    let mut budget = 8192usize;
+    while let Some(pid) = pending.pop_front() {
+        if all.contains_key(&pid) || pid <= 0 {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        let Some(process) = parse_stat(pid, &stat) else {
+            continue;
+        };
+        all.insert(pid, process);
+        if budget == 0 {
+            continue;
+        }
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for task in tasks.flatten().take(budget) {
+            budget -= 1;
+            let Ok(children) = std::fs::read_to_string(task.path().join("children")) else {
+                continue;
+            };
+            let room = 8192usize.saturating_sub(all.len() + pending.len());
+            pending.extend(
+                children
+                    .split_whitespace()
+                    .take(room)
+                    .filter_map(|s| s.parse::<i32>().ok()),
+            );
+        }
+    }
+    all
+}
+
 pub fn procs() -> HashMap<i32, Proc> {
     let mut all = HashMap::new();
     let Ok(dir) = std::fs::read_dir("/proc") else {
@@ -122,7 +162,11 @@ pub fn descendants(all: &HashMap<i32, Proc>, root: i32) -> Vec<Proc> {
     }
     let mut out: Vec<Proc> = Vec::new();
     let mut queue: VecDeque<&Proc> = all.get(&root).into_iter().collect();
+    let mut seen = std::collections::HashSet::new();
     while let Some(p) = queue.pop_front() {
+        if !seen.insert(p.pid) {
+            continue;
+        }
         out.push(p.clone());
         queue.extend(kids.get(&p.pid).into_iter().flatten());
     }

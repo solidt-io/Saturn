@@ -215,6 +215,79 @@ fn conversation(items: &[ChatItem], agent: &str) -> String {
 }
 
 impl Core {
+    /// Branch from a specific displayed message, never from a mutable turn number.
+    pub async fn branch_chat(&self, source: &str, message: &str, before: bool) -> R<Session> {
+        let _guard = self.chat_lifecycle.lock().await;
+        let mut s = self.session(source)?;
+        anyhow::ensure!(
+            s.view == SessionView::Chat
+                && s.driver.is_some()
+                && !s.archived
+                && s.access != Access::Readonly
+                && s.parent_id.is_none(),
+            "Choose an active main chat"
+        );
+        let history = self
+            .chat
+            .cached(source)
+            .context("Open the conversation first")?;
+        anyhow::ensure!(
+            history.ready && !history.busy && history.approvals.is_empty(),
+            "Wait for the current turn to finish"
+        );
+        let i = history
+            .items
+            .iter()
+            .position(|it| it.id() == message)
+            .context("The selected message is no longer available")?;
+        anyhow::ensure!(
+            matches!(
+                (&history.items[i], before),
+                (ChatItem::User { .. }, true) | (ChatItem::Assistant { .. }, false)
+            ),
+            "Choose a prompt to rewind or a reply to branch from"
+        );
+        let items: Vec<_> = history
+            .items
+            .into_iter()
+            .take(i + usize::from(!before))
+            .filter(|it| matches!(it, ChatItem::User { .. } | ChatItem::Assistant { .. }))
+            .enumerate()
+            .map(|(n, mut it)| {
+                if let ChatItem::User { id, .. } | ChatItem::Assistant { id, .. } = &mut it {
+                    *id = format!("history-{n}");
+                }
+                it
+            })
+            .collect();
+        let talk = conversation(&items, s.agent.as_deref().unwrap_or("Assistant"));
+        s.id = id();
+        s.ref_ = None;
+        s.refs.clear();
+        s.command.clear();
+        s.prompt = None;
+        s.title = format!("{} · {}", if before { "Rewind" } else { "Fork" }, s.title);
+        s.title_locked = true;
+        s.created_at = now();
+        s.last_activity = s.created_at;
+        s.status = SessionStatus::Idle;
+        s.exit_code = None;
+        s.summary_path = None;
+        s.settled_at = None;
+        if !items.is_empty() {
+            let dir = self.paths.data.join("branches");
+            std::fs::create_dir_all(&dir)?;
+            let path = dir.join(format!("{}.md", s.id));
+            std::fs::write(&path, &talk)?;
+            self.chat.save(&s.id, &items)?;
+            self.store.set(&carry_key(&s.id), &path.to_string_lossy());
+        }
+        self.store.save_session(&s);
+        self.store.index(&s, Some(&talk));
+        self.emit("session.changed", &s);
+        Ok(s)
+    }
+
     /// Sessions keep an id made from the T3 thread's, so running this again only brings what is new.
     pub fn import_t3(&self, file: Option<&str>, dry_run: bool) -> R<ImportResult> {
         let file = file.map_or_else(|| home().join(".t3/userdata/statev2.sqlite"), PathBuf::from);

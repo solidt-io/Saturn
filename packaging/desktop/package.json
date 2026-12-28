@@ -1,0 +1,20 @@
+{
+  "name": "saturn-desktop",
+  "description": "A desktop workspace for coding agents",
+  "author": "Saturn contributors",
+  "license": "MIT",
+  "private": true,
+  "version": "0.1.0",
+  "main": "main.cjs",
+  "scripts": {
+    "pack": "electron-builder --config builder.cjs --publish never"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.11",
+    "semver": "7.7.4"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}

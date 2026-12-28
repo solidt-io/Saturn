@@ -103,6 +103,27 @@ describe("saturnd", () => {
     bad.close();
   });
 
+  it("previews tracked and untracked workspace changes without staging them", async () => {
+    const {id} = await client.call("sessions.create",{projectId:project.id,kind:"shell"});
+    const path = "src/a.js";
+    const original = readFileSync(join(repo,path));
+    const extra = "src/new [1].js";
+    try {
+      writeFileSync(join(repo,path),"export const x = 2;\n");
+      writeFileSync(join(repo,extra),"new\n");
+      const changes = await client.call("sessions.changes",{id});
+      expect(changes).toMatchObject({total:2,files:[{path,added:1,removed:1},{path:extra,newFile:true}]});
+      expect(await client.call("sessions.changes",{id,path})).toContain("-export const x = 1;\n+export const x = 2;");
+      expect(await client.call("sessions.changes",{id,path:extra})).toBe("+new\n");
+      expect(await client.call("sessions.changes",{id,path:"src/*"}).catch(()=>null)).toBeNull();
+      sh(repo,"diff","--cached","--exit-code");
+    } finally {
+      writeFileSync(join(repo,path),original);
+      rmSync(join(repo,extra),{force:true});
+      await client.call("sessions.archive",{id,archived:true});
+    }
+  });
+
   it("keeps agent edits when the editor has a stale revision", async () => {
     const session = await client.call("sessions.create", { projectId: project.id, kind: "shell" });
     const target = {sessionId: session.id, path: "editor.txt"};
@@ -111,6 +132,8 @@ describe("saturnd", () => {
       writeFileSync(path, "old");
       const {revision} = await client.call("editor.read", target);
       writeFileSync(path, "agent");
+      expect(await client.call("editor.search",{sessionId:session.id,query:"AGENT"})).toContainEqual({path:"editor.txt",line:1,text:"agent"});
+      expect(await client.call("editor.search",{sessionId:session.id,query:"export const"})).toContainEqual({path:"src/a.js",line:1,text:"export const x = 1;"});
       await expect(client.call("editor.save", {...target, revision, text:"mine"})).rejects.toThrow("changed on disk");
       expect(readFileSync(path, "utf8")).toBe("agent");
       await expect(client.call("editor.read", {...target,path:join(config,"config.toml")})).rejects.toThrow("working directory");
@@ -123,6 +146,15 @@ describe("saturnd", () => {
   it("answers hello", async () => {
     const h = await client.call("hello", {});
     expect(h.machine).toBe("it");
+  });
+
+  it("reports pressure without disclosing command lines or process identifiers",async()=>{
+    const {machine}=await client.call("usage.get",{refresh:false});
+    expect(machine.pressure).toBeDefined();
+    const pressure=machine.pressure!;
+    for(const flag of [pressure.memory,pressure.cpu,pressure.io,pressure.disk])expect(typeof flag).toBe("boolean");
+    expect(pressure.threads.length).toBeLessThanOrEqual(3);
+    for(const row of pressure.threads)expect(Object.keys(row).sort()).toEqual(["cpu","rss","sessionId"]);
   });
 
   it("looks up what an update channel points at, without installing it", async () => {
@@ -180,6 +212,26 @@ describe("saturnd", () => {
     expect(scrollback).toContain(`agent: fix "it"; now`);
   });
 
+  it("streams files larger than one websocket message and rejects incomplete uploads", async () => {
+    const data = process.env.SATURN_TEST_FILE ? readFileSync(process.env.SATURN_TEST_FILE) : Buffer.alloc(17 * 1024 ** 2 + 19, 53);
+    const files = [{ name: "recording.mp4", size: data.length }];
+    const request = { projectId: project.id, agent: "echo", model: "", prompt: "" };
+    const partial = await client.call("upload.begin", { files });
+    await expect(client.call("compose.start", { ...request, upload: partial })).rejects.toThrow("incomplete");
+    const upload = await client.call("upload.begin", { files });
+    const size = 2 * 1024 ** 2;
+    for (let offset = 0; offset < data.length; offset += size) {
+      await client.call("upload.chunk", { upload, index: 0, offset, data: data.subarray(offset, offset + size).toString("base64") });
+    }
+    const s = await client.call("compose.start", { ...request, upload });
+    expect(s.title).toBe("recording.mp4");
+    await Bun.sleep(400);
+    const { scrollback } = await client.call("pty.attach", { id: s.id, cols: 400, rows: 24 });
+    const path = scrollback.match(/- file: (\S+)/)?.[1] ?? "";
+    expect(readFileSync(path).equals(data)).toBe(true);
+    await client.call("sessions.kill", { id: s.id });
+  }, 60000);
+
   it("puts attached files in the session's tmp folder and gives the agent their paths", async () => {
     const data = Buffer.from("hello file").toString("base64");
     const s = await client.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "", files: [{ name: "notes.txt", data }] });
@@ -196,6 +248,84 @@ describe("saturnd", () => {
     await upload.connect();
     await expect(upload.call("compose.start", { projectId: project.id, agent: "echo", model: "", prompt: "x", files: [{ name: "big.bin", data: big }] })).rejects.toThrow(/limit is 10 MB/);
     upload.close();
+  }, 30000);
+
+  it("resumes a limited night chat twice and consumes a single retry once", async () => {
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(join(home, "state", "saturn.db"), {readwrite:true, create:false});
+    const ids: string[] = [];
+    async function untilReady(id: string) {
+      for (let i=0; i<400; i++) {
+        const c = await client.call("chat.get", {id});
+        if (c.ready && !c.busy && c.items.at(-1)?.kind === "assistant") return c;
+        await Bun.sleep(100);
+      }
+      throw Error("Session did not resume");
+    }
+    async function limit(id: string) {
+      await client.call("chat.send", {id, text:"simulate quota"});
+      for (let i=0; i<100 && !(await client.call("chat.limited", {})).includes(id); i++) await Bun.sleep(50);
+      // Advance the stored deadline in the isolated daemon, leaving the real scheduler in charge.
+      const change = db.query("update kv set value=json_set(value,'$.reset',0) where key=?").run("limited:"+id);
+      expect(change.changes).toBe(1);
+    }
+    try {
+      for (const mode of ["night", "once"] as const) {
+        const {id} = await client.call("compose.start", {projectId:project.id, agent:"fake", model:"", view:"chat", prompt:"start"});
+        ids.push(id);
+        await untilReady(id);
+        await client.call("chat.resume", {id,mode});
+        await limit(id);
+      }
+      for (const id of ids) {
+        const c = await untilReady(id);
+        expect(c.items.at(-1)).toMatchObject({text:expect.stringContaining("Continue the interrupted task")});
+      }
+      expect((await client.call("chat.resume",{id:ids[1]})).mode).toBe("off");
+      await limit(ids[0]);
+      const c = await untilReady(ids[0]);
+      expect(c.items.filter(it=>it.kind==="user" && it.text.startsWith("Continue the interrupted task"))).toHaveLength(2);
+      expect((await client.call("chat.resume",{id:ids[0]})).mode).toBe("night");
+    } finally {
+      db.close();
+      for (const id of ids) await client.call("sessions.kill",{id});
+    }
+  }, 90000);
+
+  it("uploads into an existing read-only chat and stores resume preferences", async () => {
+    let id = "";
+    const idle = () => new Promise<void>(resolve => client.on("chat.status", e => {
+      if (e.sessionId === id && !e.busy) resolve();
+    }));
+    const first = idle();
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "hello", view: "chat", access: "readonly" });
+    id = s.id;
+    await first;
+    expect(s.access).toBe("readonly");
+    expect(await client.call("chat.resume", {id})).toEqual({mode:"off", retryAt:null});
+    await client.call("chat.resume", {id, mode:"night"});
+    expect((await client.call("chat.resume", {id})).mode).toBe("night");
+    await client.call("chat.resume", {id, mode:"off"});
+    const stopped = idle();
+    await client.call("chat.send", {id, text:"simulate quota"});
+    await stopped;
+    expect(await client.call("chat.limited", {})).toContain(id);
+    expect((await client.call("chat.resume", {id})).retryAt).toBeGreaterThan(Date.now());
+    const bytes = Buffer.alloc(17 * 1024 ** 2 + 5, 65);
+    const upload = await client.call("upload.begin", {files:[{name:"notes.zip",size:bytes.length}]});
+    const size = 2 * 1024 ** 2;
+    for (let offset = 0; offset < bytes.length; offset += size) {
+      await client.call("upload.chunk", {upload,index:0,offset,data:bytes.subarray(offset, offset+size).toString("base64")});
+    }
+    const second = idle();
+    await client.call("chat.send", {id, text:"", upload});
+    await second;
+    const item = (await client.call("chat.get", {id})).items.at(-1);
+    const path = item?.kind === "assistant" ? item.text.split("Attached file: ").at(-1)! : "";
+    expect(await client.call("chat.limited", {})).not.toContain(id);
+    expect(path).toContain("/"+id+"/files/");
+    expect(readFileSync(path).equals(bytes)).toBe(true);
+    await client.call("sessions.kill", {id});
   }, 30000);
 
   it("chats with an agent, asks before tools, and switches to its CLI and back", async () => {
@@ -442,7 +572,17 @@ describe("saturnd", () => {
   it("sends images to chat agents and keeps them in the history", async () => {
     const png = { mediaType: "image/png", data: PNG };
     const bytes = Buffer.from(PNG, "base64").length;
-    const done = (sid: string) => new Promise<void>((resolve) => client.on("chat.status", (e) => e.sessionId === sid && !e.busy && resolve()));
+    // A fast driver can finish before compose.start returns and before we subscribe.
+    const done = async (id: string, turns = 1) => {
+      for (let attempt = 0; attempt < 160; attempt++) {
+        const chat = await client.call("chat.get", { id });
+        const last = chat.items.at(-1);
+        if (chat.ready && !chat.busy && (last?.kind === "notice" ||
+            (last?.kind === "assistant" && chat.items.filter(item => item.kind === "user").length >= turns))) return;
+        await Bun.sleep(50);
+      }
+      throw Error("Image turn did not finish in " + id);
+    };
     const users = async (sid: string) => (await client.call("chat.get", { id: sid })).items.filter((i) => i.kind === "user");
 
     await expect(client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "x", images: [png], view: "terminal" })).rejects.toThrow(/chat view/);
@@ -458,9 +598,8 @@ describe("saturnd", () => {
     expect(await client.call("images.get", { id })).toEqual(png);
     await expect(client.call("images.get", { id: "../saturn.db" })).rejects.toThrow(/gone/);
 
-    const next = done(sid);
     await client.call("chat.send", { id: sid, text: "", images: [png, png] });
-    await next;
+    await done(sid, 2);
     expect((await client.call("chat.get", { id: sid })).items.at(-1)).toMatchObject({ text: `echo:  [image/png ${bytes}b, image/png ${bytes}b]` });
     await expect(client.call("chat.send", { id: sid, text: "", images: [] })).rejects.toThrow(/write a message/);
 
@@ -479,10 +618,9 @@ describe("saturnd", () => {
       await client.call("snapshots.write", {session:sid, name:"invalid.mp4", data:Buffer.from("broken").toString("base64")});
       await expect(client.call("snapshots.send",{session:sid,name:"invalid.mp4",microphone:false,cleanup:true})).rejects.toThrow();
       expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="invalid.mp4")).toBe(true);
-      const sent = done(sid);
       expect(await client.call("snapshots.send", {session:sid, name:"sample.mp4", microphone:false, cleanup:true})).toBe(true);
       expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="sample.mp4")).toBe(false);
-      await sent;
+      await done(sid, 3);
       const recording = (await users(sid)).at(-1)!;
       expect(recording.text).toContain("1.00s, 3.00s");
       expect(recording.images).toHaveLength(2);
@@ -503,7 +641,7 @@ describe("saturnd", () => {
     const plain = await client.call("compose.start", { projectId: project.id, agent: "acpfake", model: "m1", prompt: "see", images: [png], view: "chat" });
     await done(plain.id);
     expect((await client.call("chat.get", { id: plain.id })).items.at(-1)).toMatchObject({ kind: "notice", text: expect.stringContaining("does not take images") });
-  });
+  }, 30000);
 
   it("lets a chat hand tasks to other agents over MCP", async () => {
     const parent = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "lead", view: "chat" });
@@ -691,6 +829,39 @@ describe("saturnd", () => {
     expect(cfg).toContain("[agents.echo]");
   });
 
+  it("creates a named project with an isolated board and working folder", async () => {
+    await expect(client.call("projects.create", {name: "  "})).rejects.toThrow("project name");
+    const fresh = await client.call("projects.create", {name: "  Release notes  "});
+    try {
+      expect(fresh.name).toBe("Release notes");
+      expect(fresh.repos[0].path).toBe(join(home,"data","workspaces","release-notes"));
+      expect(existsSync(fresh.repos[0].path)).toBe(true);
+      await expect(client.call("projects.create",{name:"Release-Notes"})).rejects.toThrow("already used");
+      const item = await client.call("board.create", {project:fresh.id,title:"First draft"});
+      expect(item.ref).toBe("release-notes/first-draft");
+      expect((await client.call("board.list",{project:project.id})).some(t=>t.ref===item.ref)).toBe(false);
+      await client.call("board.remove", {ref:item.ref});
+    } finally { await client.call("projects.remove",{id:fresh.id}); }
+    const linked = await client.call("projects.create",{name:"Linked folder",paths:[repo]});
+    expect(linked.repos[0].path).toBe(repo);
+    await client.call("projects.remove",{id:linked.id});
+  });
+
+  it("round trips work item properties and records changes without rewriting notes", async () => {
+    const {ref,path}=await client.call("board.create",{project:"demo",title:"Metadata",module:"App",labels:["UX","API","ux"],priority:"high",workType:"feature",due:"2028-02-29",body:"My notes"});
+    try {
+      expect(readFileSync(path,"utf8")).toContain("labels: [UX, API]");
+      expect(await client.call("board.get",{ref})).toMatchObject({module:"App",due:"2028-02-29",priority:"high",workType:"feature",labels:["UX","API"]});
+      await expect(client.call("board.update",{ref,due:"2027-02-29"})).rejects.toThrow("due date");
+      await expect(client.call("board.update",{ref,module:"bad\nstatus: done"})).rejects.toThrow("name");
+      expect(await client.call("board.update",{ref,priority:"",status:"doing",module:"",labels:[],due:""})).toMatchObject({body:"My notes",module:null,priority:null,labels:[],due:null});
+      const history=await client.call("board.history",{ref});
+      expect(history).toHaveLength(2);
+      expect(history[0].changes.join(" ")).toContain("high → None");
+      expect(history[1].changes).toEqual(["Created task"]);
+    } finally {await client.call("board.remove",{ref});}
+  });
+
   it("keeps a board of markdown tasks that agents read and update over MCP", async () => {
     const tasksDir = join(root, "wiki", "projects", "demo", "tasks");
     const main = await client.call("board.create", {
@@ -802,9 +973,20 @@ describe("saturnd", () => {
           { number: 3, title: "Docs typo", html_url: `${base}/o/demo/issues/3`, user: { login: "bo" }, updated_at: "2026-11-23T00:00:00Z", labels: [], repository: { full_name: "o/demo" } },
         ],
         "/api/v1/repos/o/demo/commits/main/status": { state: "success", total_count: 1 },
-        "/api/v1/repos/o/demo/pulls/7": { head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
+        "/api/v1/repos/o/demo/issues/7/comments?limit=50&page=1": [{body:"Why cache?",user:{login:"bo"}}],
+        "/api/v1/repos/o/demo/pulls/7/reviews?limit=50&page=1": [{state:"APPROVED",user:{login:"amy"},comments_count:0}],
+        "/api/v1/repos/o/demo/pulls/7/commits?limit=50&page=1": [{sha:"abc",commit:{message:"Cache data",author:{name:"ann"}}}],
+        "/api/v1/repos/o/demo/collaborators?limit=50&page=1": [{login:"ann"},{login:"bo",full_name:"Bo"}],
+        "/api/v1/repos/o/demo/teams?limit=50&page=1": [{name:"infra"}],
+        "/api/v1/repos/o/demo/pulls/7": { requested_reviewers:[{login:"bo"}], requested_reviewers_teams:[{name:"infra"}],body:"Cache **data**", head: { ref: "feat/cache", sha: "abc", repo: { full_name: "o/demo" } }, base: { ref: "main" }, additions: 1, deletions: 0 },
         "/api/v1/repos/o/demo/commits/abc/status": { state: "pending", total_count: 1 },
       };
+      if (req.url?.endsWith("/requested_reviewers")) {
+        let body="";
+        req.on("data",d=>body+=d);
+        req.on("end",()=>{reviews.push(req.method+" "+body);res.writeHead(204).end()});
+        return;
+      }
       if (req.method === "POST") {
         let body = "";
         req.on("data", (d) => (body += d));
@@ -812,6 +994,10 @@ describe("saturnd", () => {
           reviews.push(`${req.url} ${req.headers.authorization} ${body}`);
           res.writeHead(200, { "content-type": "application/json" }).end("{}");
         });
+        return;
+      }
+      if (req.url === "/api/v1/repos/o/demo/pulls/7.diff") {
+        res.end("diff --git a/src/a.js b/src/a.js\n");
         return;
       }
       const r = routes[req.url ?? ""];
@@ -849,6 +1035,37 @@ describe("saturnd", () => {
     expect(readFileSync(linked.path, "utf8")).toContain("pr: 7\n");
     expect(await client.call("board.update", { ref: task.ref, pr: "" })).toMatchObject({ column: "doing", pr: null });
     await client.call("board.remove", { ref: task.ref });
+
+    const ref={forge:"home",repo:"o/demo",number:7};
+    const detail=await client.call("forge.detail",ref);
+    expect(detail.body).toBe("Cache **data**");
+    expect(detail.reviewers.map(r=>r.login)).toEqual(["bo","infra"]);
+    const choices=await client.call("forge.reviewerCandidates",ref);
+    expect(choices.candidates.map(c=>c.login)).toEqual(["bo","infra"]);
+    const change={...ref,requested:true,reviewers:choices.candidates};
+    await expect(client.call("forge.setReviewers",{...change,number:8})).rejects.toThrow("no longer");
+    await expect(client.call("forge.setReviewers",{...change,number:3})).rejects.toThrow("pull request");
+    await expect(client.call("forge.setReviewers",{...change,reviewers:[{login:"Ann",team:false}]})).rejects.toThrow("author");
+    await client.call("forge.setReviewers",change);
+    await client.call("forge.setReviewers",{...change,requested:false});
+    expect(reviews.splice(0)).toEqual(['POST {"reviewers":["bo"],"team_reviewers":["infra"]}', 'DELETE {"reviewers":["bo"],"team_reviewers":["infra"]}']);
+    expect(detail.warnings).toEqual([]);
+    expect(detail.commits[0].message).toBe("Cache data");
+    expect(detail.comments.map(c=>c.author)).toEqual(["bo","amy"]);
+    expect(await client.call("forge.patch",ref)).toContain("diff --git");
+    await expect(client.call("forge.workspace",{...ref,number:8})).rejects.toThrow("no longer");
+    const workspace=await client.call("forge.workspace",ref);
+    expect(workspace.diff).toContain("+export const cache");
+    expect(workspace.dirty).toBe(false);
+    expect(workspace.session.cwd).not.toBe(repo);
+    const file=join(workspace.session.cwd,"src/a.js");
+    expect(readFileSync(file,"utf8")).toContain("export const cache");
+    appendFileSync(file,"// local edit");
+    const again=await client.call("forge.workspace",ref);
+    expect(again.dirty).toBe(true);
+    expect(again.session.id).toBe(workspace.session.id);
+    expect(readFileSync(file,"utf8")).toContain("// local edit");
+    expect(readFileSync(join(repo,"src/a.js"),"utf8")).not.toContain("export const cache");
 
     const opened = await client.call("forge.open", { forge: "home", repo: "o/demo", number: 7, mode: "review" });
     expect(opened).toMatchObject({ projectId: project.id, branch: "feat/cache" });

@@ -26,6 +26,12 @@ const native = {
     automatic++;
   },
   installed: () => 2,
+  signer: () => "b".repeat(64),
+  downloadGithub: async (repo, version, size, offset) => {
+    expect(repo).toBe(process.env.EXPO_PUBLIC_SATURN_REPOSITORY || "solidt-io/Saturn");
+    expect([version, size, offset]).toEqual([3, release.size, 0]);
+    calls.push("github");
+  },
   begin: async () => partial,
   clear: async () => { partial = 0; },
   append: async (offset, data) => (partial = offset + data.length),
@@ -107,4 +113,28 @@ await Bun.sleep(5);
 expect(automatic).toBe(1);
 await chooseUpdates();
 expect(saved).toBeUndefined();
+const asset = { name: "Saturn-arm64-v8a-bbbbbbbbbbbbbbbb.apk", digest: "sha256:" + release.sha256, size: release.size, state: "uploaded" };
+const stable = { tag_name: "android-3", assets: [asset], prerelease: false, draft: false };
+globalThis.fetch = async (url) => {
+  expect(url.startsWith("https://api.github.com/repos/")).toBe(true);
+  return Response.json([{ ...stable, tag_name: "android-4", prerelease: true }, { ...stable, tag_name: "nightly" }, stable]);
+};
+hub.conn = "closed";
+appState.currentState = "active";
+partial = 0;
+await chooseUpdates(undefined, true);
+expect(updateState().ready?.versionCode).toBe(3);
+expect(calls.at(-1)).toBe("github");
+expect(JSON.parse(saved).github).toBe(true);
+const {githubRelease} = await import("./src/githubUpdates.ts");
+expect((await githubRelease(native.signer(), true)).versionCode).toBe(4);
+await chooseUpdates();
+asset.name = "Saturn-arm64-v8a-cccccccccccccccc.apk";
+await chooseUpdates(undefined, true);
+expect(updateState().message).toContain("another signing key");
+expect(updateState().ready).toBeUndefined();
+asset.digest = "missing";
+await checkUpdates(true);
+expect(updateState().message).toContain("checksum");
+expect(calls.filter(x=>x==="github")).toHaveLength(1);
 process.exit(0);

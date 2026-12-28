@@ -1,8 +1,13 @@
 import { For, onCleanup, onMount } from "solid-js";
-import { leaveWindowMode } from "../windowMode.ts";
+import { pendingSplit, leaveWindowMode } from "../windowMode.ts";
 
 const HINTS: [string, string][] = [
-  ["← ↓ ↑ →", "focus"],
+  ["H J K L", "focus"],
+  ["V / −", "split right / below"],
+  ["C", "new terminal"],
+  [",", "rename"],
+  ["Ctrl+A S", "side chat"],
+  ["Ctrl+A P", "capture"],
   ["⇧ + arrow", "move"],
   ["1–9", "go to"],
   ["+ −", "resize"],
@@ -23,7 +28,7 @@ export function WindowBar() {
   });
   return (
     <div class="window-bar" role="status" aria-label="Window control">
-      <strong>Windows</strong>
+      <strong>{pendingSplit() ? "Split " + (pendingSplit() === "rows" ? "below" : "right") + " · T terminal / E editor / S side chat" : "Windows"}</strong>
       <For each={HINTS}>
         {([key, label]) => (
           <span>

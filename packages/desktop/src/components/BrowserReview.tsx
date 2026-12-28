@@ -9,7 +9,7 @@ type Stroke = { mask: boolean; points: Point[] };
 
 export function BrowserReview(p: { selection: Selection; attach: (file: File, text: string) => Promise<boolean> }) {
   const item = p.selection;
-  const [metadata, setMetadata] = createSignal(true);
+  const [metadata, setMetadata] = createSignal(!item.desktop);
   const [mask, setMask] = createSignal(false);
   const [ready, setReady] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
@@ -99,14 +99,14 @@ export function BrowserReview(p: { selection: Selection; attach: (file: File, te
     setSaving(true);
     try {
       const text = [
-        metadata() ? "Page feedback on " + page : "Page feedback",
+        item.desktop ? "" : metadata() ? "Page feedback on " + page : "Page feedback",
         general.value.trim(),
         ...item.picks.map((pick, i) => "#" + (i + 1) + " " + (notes[i] || "").trim() + (metadata() ? "\n" + describe(pick).chat : "")),
-      ].join("\n\n");
+      ].join("\n\n").trim();
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
       if (!blob) throw Error("Could not prepare the screenshot");
       if (review() !== item || !currentTarget(item.target)) return;
-      if (await p.attach(new File([blob], "page-feedback.png", { type: blob.type }), text)) setReview(undefined);
+      if (await p.attach(new File([blob], item.desktop ? "screenshot.png" : "page-feedback.png", { type: blob.type }), text)) setReview(undefined);
       else throw Error("Could not attach the screenshot. Check the image limit and try again.");
     } catch (e) {
       setError(String(e));
@@ -120,7 +120,7 @@ export function BrowserReview(p: { selection: Selection; attach: (file: File, te
       <dialog
         ref={dialog}
         class="browser-review"
-        aria-label="Review page feedback"
+        aria-label={item.desktop ? "Review screenshot" : "Review page feedback"}
         aria-modal="true"
         data-escape="self"
         onCancel={(e) => {
@@ -136,7 +136,7 @@ export function BrowserReview(p: { selection: Selection; attach: (file: File, te
         }}
       >
         <div class="feedback-header">
-          <strong>Page feedback</strong>
+          <strong>{item.desktop ? "Screenshot" : "Page feedback"}</strong>
           <span class="muted">{st.sessions[item.target.sid]?.title}</span>
           <span class="grow" />
           <button class="btn small" aria-pressed={!mask()} onClick={() => setMask(false)}>
@@ -184,10 +184,11 @@ export function BrowserReview(p: { selection: Selection; attach: (file: File, te
             />
           </div>
           <div class="feedback-notes">
+            <Show when={!item.desktop}>
             <label>
               <input type="checkbox" checked={metadata()} disabled={saving()} onChange={(e) => setMetadata(e.currentTarget.checked)} /> Include page
               details
-            </label>
+            </label></Show>
             <small style={{ display: "block", "margin-top": "6px" }}>
               {metadata()
                 ? "Check the URL, HTML and CSS for private details. Black out only changes the image."

@@ -26,6 +26,7 @@ pub struct McpServer {
 /// How to start the agent for a session, as the daemon knows it; the hub adds the ref and the image store.
 #[derive(Clone, Debug, Default)]
 pub struct AgentOpts {
+    pub plan: bool,
     pub suggestions: bool,
     pub bin: String,
     /// Arguments after bin, for drivers whose command is configured whole.
@@ -44,6 +45,7 @@ pub struct AgentOpts {
 impl AgentOpts {
     pub fn into_driver(self, ref_: Option<String>, images: ImageStore) -> DriverOpts {
         DriverOpts {
+            plan: self.plan,
             suggestions: self.suggestions,
             bin: self.bin,
             args: self.args,
@@ -62,6 +64,7 @@ impl AgentOpts {
 
 #[derive(Clone, Debug)]
 pub struct DriverOpts {
+    pub plan: bool,
     pub suggestions: bool,
     pub bin: String,
     /// Arguments after bin, for drivers whose command is configured whole.
@@ -99,6 +102,7 @@ pub fn effort_args(driver: Option<ChatDriver>, effort: Option<Effort>) -> Vec<St
 
 #[derive(Clone, Debug, Default)]
 pub struct Prompt {
+    pub plan: bool,
     pub text: String,
     pub images: Vec<StoredImage>,
 }
@@ -106,6 +110,7 @@ pub struct Prompt {
 impl From<&str> for Prompt {
     fn from(text: &str) -> Self {
         Prompt {
+            plan: false,
             text: text.into(),
             images: Vec::new(),
         }
@@ -115,6 +120,7 @@ impl From<&str> for Prompt {
 impl From<String> for Prompt {
     fn from(text: String) -> Self {
         Prompt {
+            plan: false,
             text,
             images: Vec::new(),
         }
@@ -225,6 +231,9 @@ pub trait Driver: Send + Sync {
     fn ready(&self) -> Ready;
     fn done(&self) -> Done;
     fn send(&self, p: Prompt) -> anyhow::Result<()>;
+    fn compact(&self) -> anyhow::Result<()> {
+        anyhow::bail!("This driver does not support manual compaction")
+    }
     fn interrupt(&self);
     fn approve(&self, id: &str, decision: ApprovalDecision);
     /// Answers the questions of an approval; a driver that never asks any just declines.
@@ -233,6 +242,9 @@ pub trait Driver: Send + Sync {
     }
     fn stop(&self);
     fn alive(&self) -> bool;
+    fn pid(&self) -> Option<u32> {
+        None
+    }
 }
 
 pub type Json = Map<String, Value>;

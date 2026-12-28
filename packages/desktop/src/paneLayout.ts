@@ -3,6 +3,7 @@ export type Mode = (typeof modes)[number];
 export interface Layout {
   panes: string[];
   hidden?: string[];
+  splits?: Split[];
   active: string;
   mode: Mode;
   ratio: number;
@@ -21,8 +22,16 @@ export function restore(raw: unknown): Layout {
   const hidden = Array.isArray(x?.hidden)
     ? x.hidden.filter((k): k is string => typeof k === "string" && /^[\w-]+$/.test(k) && k !== "editor" && !panes.includes(k))
     : [];
+  const splits: Split[] = [];
+  const free = new Set(panes);
+  for (const g of Array.isArray(x?.splits) ? x.splits : []) {
+    if (!Array.isArray(g?.panes) || !["columns","rows","grid"].includes(g.mode)) continue;
+    const members = g.panes.filter(k => free.delete(k));
+    if (members.length > 1) splits.push({panes:members, mode:g.mode, ratio:Number.isFinite(g.ratio) ? Math.min(80,Math.max(20,g.ratio)) : 50});
+  }
   return {
     panes,
+    ...(splits.length ? {splits} : {}),
     ...(hidden.length ? { hidden: [...new Set(hidden)] } : {}),
     active: x?.active && panes.includes(x.active) ? x.active : "main",
     mode: x?.mode && modes.includes(x.mode) ? x.mode : "columns",
@@ -33,7 +42,9 @@ export function restore(raw: unknown): Layout {
 export function removePane(layout: Layout, id: string): Layout {
   if (id === "main") return layout;
   const panes = layout.panes.filter((p) => p !== id);
-  return { ...layout, panes, active: layout.active === id ? "main" : layout.active, zoom: false };
+  const sibling = windowLayout(layout).panes.find(k => k !== id);
+  const splits = layout.splits?.map(g=>({...g,panes:g.panes.filter(k=>k!==id)})).filter(g=>g.panes.length>1);
+  return { ...layout, panes, splits, active: layout.active === id ? (sibling ?? "main") : layout.active, zoom: false };
 }
 export function swap(layout: Layout, a: string, b: string): Layout {
   if (!layout.panes.includes(a) || !layout.panes.includes(b)) return layout;
@@ -52,4 +63,36 @@ export function neighbor(l: Layout, dir: string) {
     return l.panes[Math.min(i + n, l.panes.length - 1)];
   }
   return l.panes[i + delta] ?? l.active;
+}
+
+// In tab mode a window can contain several panes. Unassigned panes are standalone windows.
+export type Split = { panes: string[]; mode: "columns" | "rows" | "grid"; ratio: number };
+export function windows(l: Layout): Split[] {
+  const available = new Set(l.panes);
+  const groups: Split[] = [];
+  for (const pane of l.panes) {
+    if (!available.has(pane)) continue;
+    const split = l.splits?.find(s => s.panes.includes(pane));
+    const panes = l.panes.filter(k => (k === pane || split?.panes.includes(k)) && available.delete(k));
+    groups.push({panes, mode: split?.mode ?? "columns", ratio: split?.ratio ?? 50});
+  }
+  return groups;
+}
+
+export function windowLayout(l: Layout): Layout {
+  if (l.mode !== "tabs") return l;
+  const group = windows(l).find(g => g.panes.includes(l.active));
+  return group && group.panes.length > 1 ? {...l, ...group} : {...l,panes:[l.active]};
+}
+
+export function placePane(l: Layout, key: string, mode?: "columns" | "rows"): Layout {
+  if (l.active === key && mode) return l;
+  const panes = [...new Set([...l.panes,key])];
+  const groups = l.mode === "tabs" ? windows(l) : [{panes:l.panes,mode:l.mode,ratio:l.ratio}];
+  const splits = groups.map(g => {
+    const members = g.panes.filter(k => k !== key);
+    if (mode && members.includes(l.active)) return {...g,mode,panes:[...members,key]};
+    return {...g, panes:members};
+  }).filter(g => g.panes.length > 1);
+  return {...l,panes,active:key,mode:"tabs",splits,zoom:false,hidden:l.hidden?.filter(k=>k!==key)};
 }

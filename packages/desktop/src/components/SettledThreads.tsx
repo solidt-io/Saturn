@@ -4,7 +4,7 @@ import { callOn, continueFrom, machineName, machineOf, openInEditor, reopen, set
 import { ago } from "../format.ts";
 import { Icon } from "../ui/Icon.tsx";
 import { type MenuItem, showMenu } from "../ui/Menu.tsx";
-import { kindLabel, MachineIcon } from "./Sidebar.tsx";
+import { kindLabel } from "./Sidebar.tsx";
 
 const OPEN_KEY = "saturn.sidebar.settled";
 const PAGE = 50;
@@ -27,12 +27,9 @@ function SettledRow(p: { s: Session; named?: boolean }) {
     <div class="srow" onContextMenu={(e) => showMenu(e, menu(p.s), p.s.title)}>
       <button
         class="session"
-        title={[p.s.title, project(), kindLabel(p.s), p.s.branch].filter(Boolean).join(" · ")}
+        title={[p.s.title, machineName(p.s.id), project(), kindLabel(p.s), p.s.branch].filter(Boolean).join(" · ")}
         onClick={() => void reopen(p.s)}
       >
-        <span class="srow-ic" title={machineName(p.s.id)}>
-          <MachineIcon name={machineName(p.s.id)} />
-        </span>
         <span class="session-body">
           <span class="session-line">
             <span class="session-title">{p.s.title}</span>
@@ -148,9 +145,9 @@ export function ProjectSettled(p: { name: string; projects: Project[]; open: boo
 }
 
 /** The settled threads of every connected machine, folded out at the bottom of the sidebar and fetched as you scroll. */
-export function SettledThreads() {
+export function SettledThreads(p:{host?:string|null}) {
   const [open, setOpen] = createSignal(localStorage.getItem(OPEN_KEY) === "true");
-  const settled = createSettled(() => onlineMachines().map((machine) => ({ machine })), open);
+  const settled = createSettled(() => onlineMachines().filter(m=>p.host===undefined || m===p.host).map((machine) => ({ machine })), open);
   const toggle = () => {
     const next = !open();
     if (next) settled.reset();

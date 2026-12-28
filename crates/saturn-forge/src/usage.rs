@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 type Windows = Pin<Box<dyn Future<Output = Result<Vec<UsageWindow>>> + Send>>;
 
 struct Probe {
+    account: Option<std::sync::Arc<std::sync::OnceLock<String>>>,
     source: String,
     windows: Windows,
 }
@@ -451,7 +452,66 @@ fn bearer(token: &str) -> String {
 
 /// Ask each CLI for account metadata only. The CLI owns its authentication.
 /// Never log raw replies, which can include account identifiers.
-async fn cli_limits(cli: &'static str, home: Option<String>) -> Result<Vec<UsageWindow>> {
+fn account_key(provider: &str, workspace: &str, subscriber: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    if workspace.trim().is_empty() || subscriber.trim().is_empty() {
+        return None;
+    }
+    let identity = (
+        provider,
+        workspace.trim(),
+        subscriber.trim().to_ascii_lowercase(),
+    );
+    Some(format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&identity).ok()?)
+    ))
+}
+
+// Never forward raw account details or use quota readings as identifiers.
+fn local_identity(profile: Option<&str>, cli: &str, email: Option<&str>) -> Option<String> {
+    match cli {
+        "codex" => {
+            let path = join(
+                &profile
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| home("CODEX_HOME", ".codex")),
+                "auth.json",
+            );
+            let auth = parse(&read_text(&path)?).ok()?;
+            account_key(cli, auth.pointer("/tokens/account_id")?.as_str()?, email?)
+        }
+        "claude"
+            if env("ANTHROPIC_API_KEY").is_none() && env("CLAUDE_CODE_OAUTH_TOKEN").is_none() =>
+        {
+            let path = join(&home("CLAUDE_CONFIG_DIR", ""), ".claude.json");
+            let config = parse(&read_text(&path)?).ok()?;
+            let profile = &config["oauthAccount"];
+            account_key(
+                cli,
+                profile["organizationUuid"].as_str()?,
+                profile["accountUuid"].as_str()?,
+            )
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn identifies_subscribers_without_exposing_email() {
+    let a = account_key("codex", "org", "A@example.com");
+    assert_eq!(a, account_key("codex", "org", "a@example.com"));
+    assert_ne!(a, account_key("codex", "org", "b@example.com"));
+    assert_ne!(a, account_key("codex", "other", "a@example.com"));
+    assert_eq!(account_key("codex", "", "a@example.com"), None);
+    assert!(!a.unwrap().contains("@"));
+}
+
+async fn cli_limits(
+    home: Option<String>,
+    cli: &'static str,
+    account: std::sync::Arc<std::sync::OnceLock<String>>,
+) -> Result<Vec<UsageWindow>> {
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     let temp = tempfile::tempdir()?;
@@ -492,18 +552,55 @@ async fn cli_limits(cli: &'static str, home: Option<String>) -> Result<Vec<Usage
     } else {
         input.write_all(b"{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"saturn\",\"version\":\"0.1.0\"}}}\n").await?;
     }
-    while let Some(line) = lines.next_line().await? {
+    // Codex can answer the two independent requests in either order.
+    let mut pending = None;
+    let mut identity_received = false;
+    loop {
+        let line = if let Some((deadline, _)) = &pending {
+            match tokio::time::timeout_at(*deadline, lines.next_line()).await {
+                Ok(line) => line?,
+                Err(_) => None,
+            }
+        } else {
+            lines.next_line().await?
+        };
+        let Some(line) = line else { break };
         let Ok(m) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
         if cli == "codex" && m["id"] == 1 && m["result"].is_object() {
-            input.write_all(b"{\"method\":\"initialized\"}\n{\"method\":\"account/rateLimits/read\",\"id\":2}\n").await?;
+            input.write_all(b"{\"method\":\"initialized\"}\n{\"method\":\"account/read\",\"id\":3,\"params\":{\"refreshToken\":false}}\n{\"method\":\"account/rateLimits/read\",\"id\":2}\n").await?;
+            continue;
+        }
+        if cli == "codex" && m["id"] == 3 {
+            if let Some(key) = local_identity(
+                home.as_deref(),
+                cli,
+                m.pointer("/result/account/email").and_then(Value::as_str),
+            ) {
+                let _ = account.set(key);
+            }
+            identity_received = true;
+            if pending.is_some() {
+                break;
+            }
             continue;
         }
         let windows = if cli == "claude" && m["response"]["request_id"] == "limits" {
+            if let Some(key) = local_identity(None, cli, None) {
+                let _ = account.set(key);
+            }
             claude_windows(&m["response"]["response"]["rate_limits"])
         } else if cli == "codex" && m["id"] == 2 {
-            codex_app_windows(&m["result"])
+            let windows = codex_app_windows(&m["result"]);
+            if !identity_received && !windows.is_empty() {
+                pending = Some((
+                    tokio::time::Instant::now() + Duration::from_secs(2),
+                    windows,
+                ));
+                continue;
+            }
+            windows
         } else {
             continue;
         };
@@ -518,6 +615,9 @@ async fn cli_limits(cli: &'static str, home: Option<String>) -> Result<Vec<Usage
             return Ok(windows);
         }
         break;
+    }
+    if let Some((_, windows)) = pending {
+        return Ok(windows);
     }
     Err(anyhow!(
         "{cli} did not report plan limits. Check your login in the CLI."
@@ -576,14 +676,16 @@ async fn cli_probe(cli: &'static str, home: Option<String>) -> Result<Option<Pro
     if !saturn_base::agents::on_path(cli, None) {
         return Ok(None);
     }
+    let account = std::sync::Arc::new(std::sync::OnceLock::new());
     Ok(Some(Probe {
+        account: Some(account.clone()),
         source: if cli == "claude" {
             "Claude Code"
         } else {
             "Codex app-server"
         }
         .into(),
-        windows: Box::pin(cli_limits(cli, home)),
+        windows: Box::pin(cli_limits(home, cli, account)),
     }))
 }
 
@@ -616,6 +718,7 @@ async fn antigravity() -> Result<Option<Probe>> {
         agy_usage(&line)
     });
     Ok(Some(Probe {
+        account: None,
         source: "agy /usage".into(),
         windows,
     }))
@@ -657,7 +760,11 @@ async fn grok() -> Result<Option<Probe>> {
     } else {
         tilde(&file)
     };
-    Ok(Some(Probe { source, windows }))
+    Ok(Some(Probe {
+        account: None,
+        source,
+        windows,
+    }))
 }
 
 const CURSOR_API: &str = "https://api2.cursor.sh";
@@ -719,6 +826,7 @@ async fn cursor() -> Result<Option<Probe>> {
         Ok(cursor_windows(&json_of(&res, &expired("cursor-agent"))?))
     });
     Ok(Some(Probe {
+        account: None,
         source: source.into(),
         windows,
     }))
@@ -766,7 +874,11 @@ async fn opencode() -> Result<Option<Probe>> {
     } else {
         "OPENCODE_API_KEY".into()
     };
-    Ok(Some(Probe { source, windows }))
+    Ok(Some(Probe {
+        account: None,
+        source,
+        windows,
+    }))
 }
 
 async fn vibe_key() -> Option<(String, String)> {
@@ -807,7 +919,11 @@ async fn vibe() -> Result<Option<Probe>> {
             "Mistral rejected the API key: run vibe --setup",
         )?))
     });
-    Ok(Some(Probe { source, windows }))
+    Ok(Some(Probe {
+        account: None,
+        source,
+        windows,
+    }))
 }
 
 const PROVIDERS: [Provider; 7] = [
@@ -850,6 +966,7 @@ const PROVIDERS: [Provider; 7] = [
 
 async fn plan(id: &str, label: &str, probe: Probing) -> Option<PlanUsage> {
     let base = |source: String, windows: Vec<UsageWindow>, error: Option<String>| PlanUsage {
+        account_key: None,
         provider: id.into(),
         label: label.into(),
         source,
@@ -870,7 +987,10 @@ async fn plan(id: &str, label: &str, probe: Probing) -> Option<PlanUsage> {
     };
     Some(
         match tokio::time::timeout(Duration::from_secs(10), probe.windows).await {
-            Ok(Ok(windows)) => base(probe.source, windows, None),
+            Ok(Ok(windows)) => PlanUsage {
+                account_key: probe.account.and_then(|key| key.get().cloned()),
+                ..base(probe.source, windows, None)
+            },
             Ok(Err(e)) => base(probe.source, Vec::new(), Some(e.to_string())),
             Err(_) => base(
                 probe.source,
@@ -1025,6 +1145,7 @@ pub fn machine(name: &str, agents: u32, sessions: u32) -> MachineStats {
     };
     let total = totalmem();
     MachineStats {
+        pressure: Default::default(),
         name: name.into(),
         platform: platform().into(),
         cpu: (cpu * 1000.0).round() / 10.0,
@@ -1242,10 +1363,13 @@ mod sensor_tests {
 #[ignore = "queries the locally signed-in CLIs without sending a prompt"]
 async fn installed_cli_limits() {
     for id in ["codex", "claude"] {
-        let windows = tokio::time::timeout(Duration::from_secs(10), cli_limits(id, None))
-            .await
-            .unwrap()
-            .unwrap();
+        let windows = tokio::time::timeout(
+            Duration::from_secs(10),
+            cli_limits(None, id, Default::default()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
         assert!(!windows.is_empty());
         println!(
             "{id}: {:?}",

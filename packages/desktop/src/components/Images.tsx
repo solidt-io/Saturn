@@ -1,3 +1,5 @@
+import {lazy} from "solid-js";
+const AnnotateImage=lazy(()=>import("./AnnotateImage.tsx"));
 import { For, Show, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { ImageUpload } from "@saturn/protocol";
 import { call, callOn, toast } from "../state.ts";
@@ -57,6 +59,13 @@ export function usePending() {
   onCleanup(() => drop(list()));
   return {
     list,
+    restore(items: Pick<Pending,"name"|"upload">[]) {
+      const restored = items.map(({name,upload}) => {
+        const bytes = Uint8Array.from(atob(upload.data), c => c.charCodeAt(0));
+        return {name, upload, url:URL.createObjectURL(new Blob([bytes],{type:upload.mediaType}))};
+      });
+      setList(current => [...restored,...current]);
+    },
     uploads: () => list().map((p) => p.upload),
     async add(files: File[], valid = () => true): Promise<boolean> {
       let added = 0;
@@ -82,6 +91,14 @@ export function usePending() {
       }
       return added === files.length;
     },
+    async replace(original:Pending,blob:Blob) {
+      if(blob.size>MAX_BYTES)throw Error("The annotated PNG exceeds 5 MB. Your original is unchanged.");
+      const upload={mediaType:blob.type,data:await base64(blob)};
+      if(!list().includes(original))throw Error("The attachment is no longer available.");
+      const updated={upload,url:URL.createObjectURL(blob),name:original.name.replace(/\.[^.]+$/,"")+".png"};
+      setList(items=>items.map(item=>item===original?updated:item));
+      drop([original]);
+    },
     remove(i: number): void {
       const cur = list();
       drop([cur[i]]);
@@ -97,13 +114,19 @@ export function usePending() {
 export type PendingImages = ReturnType<typeof usePending>;
 
 export function PendingStrip(p: { images: PendingImages }) {
+  const [editing,edit]=createSignal<Pending>();
+
   return (
     <Show when={p.images.list().length}>
+      <Show when={editing()} keyed>{img=><AnnotateImage name={img.name} url={img.url} save={blob=>p.images.replace(img,blob)} close={()=>edit(undefined)}/>}</Show>
       <div class="img-strip">
         <For each={p.images.list()}>
           {(img, i) => (
             <div class="img-thumb">
-              <img src={img.url} alt={img.name} />
+              <button type="button" class="img-preview" aria-label={"Preview "+img.name} onClick={()=>zoom(img.url)}><img src={img.url} alt={img.name} /></button>
+              <Show when={img.upload.mediaType!=="image/gif"}>
+                <button class="img-annotate" type="button" aria-label={"Annotate "+img.name} title="Annotate image" onClick={()=>edit(img)}>✎</button>
+              </Show>
               <button class="img-remove" onClick={() => p.images.remove(i())} aria-label={`Remove ${img.name}`} title="Remove">
                 ×
               </button>

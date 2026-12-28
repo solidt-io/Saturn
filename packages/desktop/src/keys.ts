@@ -1,5 +1,7 @@
+import {jumpThread,jumpAllowed} from "./threadJumps.ts";
+import { beginRecent, recentKey } from "./components/RecentThreads.tsx";
 import { focusPane,visibleLayout,openTerminalHere,toggleEditor,splitShell,navigate,zoom,arrange,closePane } from "./editors.ts";
-import { copyKeyInUse, leaveWindowMode, toggleWindowMode, windowMode, windowModeKey } from "./windowMode.ts";
+import { startPrefix, copyKeyInUse, leaveWindowMode, toggleWindowMode, windowMode, windowModeKey } from "./windowMode.ts";
 import type { CustomBinding } from "@saturn/protocol";
 import {
   activeSession,
@@ -54,13 +56,18 @@ export const VIEWS: { id: View; label: string }[] = [
   { id: "forge", label: "Forge" },
   { id: "services", label: "Docker Compose" },
   { id: "usage", label: "Usage" },
-  { id: "wiki", label: "Wiki" },
+  { id: "skills", label: "Skills" },
+  { id: "wiki", label: "LLM Wiki" },
   { id: "settings", label: "Settings" },
 ];
 
 const QUICK = "windows.quick";
 
 export const ACTIONS: Action[] = [
+  ...Array.from({length:9},(_,i)=>({
+    id:"thread.jump."+(i+1),group:"Threads",label:"Jump to sidebar row "+(i+1),
+    keys:"Ctrl+"+(i+1),run:()=>jumpThread(i),
+  })),
   {
     id: "palette",
     group: "General",
@@ -93,7 +100,7 @@ export const ACTIONS: Action[] = [
   { id: "view.forge", group: "Views", label: "Code review and assigned issues", keys: "Ctrl+Shift+G", run: view("forge") },
   { id: "view.services", group: "Views", label: "Docker Compose for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
   { id: "view.usage", group: "Views", label: "Usage", keys: "Ctrl+Alt+U", run: view("usage") },
-  { id: "view.wiki", group: "Views", label: "Wiki", keys: "", run: view("wiki") },
+  { id: "view.wiki", group: "Views", label: "LLM Wiki", keys: "", run: view("wiki") },
   {
     id: "settle",
     group: "Session",
@@ -112,6 +119,7 @@ export const ACTIONS: Action[] = [
       if (st.active && st.view === "terminal") void switchView(focusedId()!);
     },
   },
+  { id: "prefix", group: "Session", label: "Session command prefix", keys: "Ctrl+A", run: startPrefix },
   { id: "windows", group: "Session", label: "Control windows with plain keys", keys: "Ctrl+Shift+Space", run: toggleWindowMode },
   { id: QUICK, group: "Session", label: "Control windows (outside terminals, with nothing selected)", keys: "Ctrl+C", run: toggleWindowMode },
   {id:"pane.shell",group:"Session",label:"Split terminal",keys:"Ctrl+Alt+T",run:()=>void splitShell()},
@@ -125,6 +133,7 @@ export const ACTIONS: Action[] = [
   { id: "inspector", group: "Session", label: "Show or hide the inspector", keys: "Ctrl+Alt+I", run: toggleInspector },
   { id: "browser", group: "Session", label: "Browser: open or close", keys: "Ctrl+Shift+O", run: toggleBrowser },
   { id: "device", group: "Session", label: "Emulator: open or close", keys: "Ctrl+Alt+D", run: toggleDevice },
+  { id: "design", group: "Session", label: "Design canvas", keys: "", run: view("design") },
   { id: "snapshots", group: "Session", label: "Snapshots: capture a window or screen", keys: "Ctrl+Alt+S", run: () => void toggleSnapshots(focusedId()) },
   {
     id: "dictation",
@@ -305,11 +314,13 @@ function tabIndex(c: string): number | null {
 export function isAppShortcut(e: KeyboardEvent): boolean {
   if (st.capturing) return true;
   const c = combo(e);
-  return tabIndex(c) !== null || bindings().some((b) => b.id !== QUICK && pressed(e, b.keys));
+  return tabIndex(c) !== null || bindings().some((b) => b.id !== QUICK && pressed(e, b.keys) && (!b.id?.startsWith("thread.jump.") || jumpAllowed()));
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
-  if (document.querySelector("dialog.chat-handoff[open],dialog.running-terminals[open]")) return false;
+  if (recentKey(e)) return true;
+  if (e.target instanceof Element && e.target.closest(".formatted-draft") && (e.ctrlKey || e.metaKey) && !e.altKey && /^(a|b|i|u|z|y|enter)$/i.test(e.key)) return false;
+  if (document.querySelector("dialog[open]")) return false;
   if (st.capturing) return false;
   if (windowMode()) {
     if ([keyOf("windows"), keyOf(QUICK)].some((k) => pressed(e, k))) {
@@ -325,6 +336,7 @@ export function handleKey(e: KeyboardEvent): boolean {
     setSt({ palette: false, composer: false, suggest: null, settle: null, seed: null, keysHelp: false, adding: false, machinesOpen: false, updatesOpen: false });
     return true;
   }
+  if (c === "Escape" && e.target instanceof Element && e.target.closest(".document-editor .cm-editor")) return false;
   if (c === "Escape" && st.view !== "terminal") {
     setSt("view", "terminal");
     return true;
@@ -336,7 +348,11 @@ export function handleKey(e: KeyboardEvent): boolean {
     return true;
   }
   const b = bindings().find((x) => pressed(e, x.keys) && x.id !== "terminal.copy" && x.id !== "terminal.paste");
+  if (b?.id?.startsWith("thread.jump.") && !jumpAllowed())return false;
   if (!b || (b.id === QUICK && (st.view !== "terminal" || copyKeyInUse()))) return false;
+  if (b.id === "prefix" && (st.view !== "terminal" || !st.active || st.composer || st.palette || !!document.querySelector("dialog[open]") || !document.activeElement?.closest(".workspace"))) return false;
+  if (e.ctrlKey && (b.id === "tab.next" || b.id === "tab.prev") && !st.composer && !st.palette && !document.querySelector("dialog[open]") &&
+      (st.view !== "terminal" || visibleLayout().panes.length < 2) && beginRecent(b.id === "tab.prev")) return true;
   b.run();
   return true;
 }

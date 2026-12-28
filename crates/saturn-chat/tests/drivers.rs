@@ -11,7 +11,7 @@ use saturn_base::protocol::{
     Access, ApprovalDecision, ChatAnswers, ChatDriver, ChatItem, ChatState, Effort, Session,
     SessionKind, SessionStatus, SessionView, Tone,
 };
-use saturn_chat::detect::{detect_agent, procs};
+use saturn_chat::detect::{detect_agent, session_procs};
 use saturn_chat::{AgentOpts, ChatEvent, ChatHub, HubHost, McpServer, Prompt, resume_argv};
 
 const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -438,6 +438,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &s,
             Prompt {
+                plan: false,
                 text: "look".into(),
                 images: vec![img.clone()],
             },
@@ -456,6 +457,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &s,
             Prompt {
+                plan: false,
                 text: String::new(),
                 images: vec![img.clone(), img.clone()],
             },
@@ -485,6 +487,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &acp,
             Prompt {
+                plan: false,
                 text: "see".into(),
                 images: vec![img.clone()],
             },
@@ -509,6 +512,7 @@ async fn sends_images_to_chat_agents_and_keeps_them_in_the_history() {
         .send(
             &plain,
             Prompt {
+                plan: false,
                 text: "see".into(),
                 images: vec![img.clone()],
             },
@@ -615,6 +619,7 @@ async fn applies_codex_effort_to_turns_even_if_the_server_keeps_the_old_setting_
     for (i, (effort, label)) in [
         (Effort::High, "effort: high"),
         (Effort::Xhigh, "effort: xhigh"),
+        (Effort::Persistent, "effort: persistent"),
         (Effort::Default, "effort: medium"),
     ]
     .into_iter()
@@ -740,7 +745,7 @@ async fn finds_claude_started_in_a_shell_and_reads_its_conversation() {
     let mut found = None;
     // The CLI registers itself before it writes its transcript.
     for _ in 0..100 {
-        found = detect_agent(pid, &procs());
+        found = detect_agent(pid, &session_procs([pid]));
         s.ref_ = found.as_ref().map(|f| f.ref_.clone());
         if found.is_some() && !h.hub.text(&s).is_empty() {
             break;
@@ -831,10 +836,13 @@ async fn chats_with_pi_asks_through_its_dialogs_and_resumes_the_session() {
     assert_eq!(texts(&st).last().unwrap(), "chose Approve");
 
     let r = h.current(&s).ref_.unwrap();
+    let argv = resume_argv(&h.current(&s), "pi", None).unwrap();
     assert_eq!(
-        resume_argv(&h.current(&s), "pi", None).unwrap(),
-        ["pi", "--session", r.as_str(), "--model", "local/qwen"]
+        &argv[..6],
+        ["pi", "--session", r.as_str(), "--model", "local/qwen", "-e"]
     );
+    assert!(argv[6].ends_with("pi-saturn.ts"));
+    assert_eq!(&argv[7..], ["--saturn-access", "ask"]);
     let before = texts(&st);
     h.hub.stop("p1").await;
     h.hub.forget("p1");
@@ -862,5 +870,24 @@ async fn prediction_is_scoped_to_the_current_codex_turn_and_never_sent() {
         .await;
     assert_eq!(st.suggestion.as_deref(), Some("Run the tests"));
     assert_eq!(users(&st), [("hello".to_string(), None)]);
+    h.hub.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_uses_plan_collaboration_with_the_selected_model_and_effort() {
+    let h = Harness::new();
+    let mut opts = codex_opts(&env().codex);
+    opts.effort = Some(Effort::High);
+    opts.plan = true;
+    opts.access = Access::Readonly;
+    opts.mcp = None;
+    let s = h.add("plan", ChatDriver::Codex, Some("gpt"), opts);
+    h.hub.send(&s, "describe collaboration").unwrap();
+    let state = h.idle(&s, 2).await;
+    let mode: serde_json::Value = serde_json::from_str(texts(&state).last().unwrap()).unwrap();
+    assert_eq!(
+        mode,
+        serde_json::json!({"mode":"plan","settings":{"model":"gpt","reasoning_effort":"high"}})
+    );
     h.hub.shutdown();
 }

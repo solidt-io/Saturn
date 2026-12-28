@@ -59,6 +59,11 @@ test("Hub members edit shared issues without getting daemon access", async () =>
     const repo = join(root, "repo");
     mkdirSync(repo);
     const project = await worker.call("projects.add", { paths: [repo], name: "Demo" });
+    const mobileTask = await via("board.create", { project: project.id, title: "Phone", module: "UI" }) as {ref:string};
+    expect(await via("board.update", {ref:mobileTask.ref, status:"doing"})).toMatchObject({module:"UI",status:"doing"});
+    expect(await via("board.list")).toMatchObject([{ref:mobileTask.ref}]);
+    await expect(via("forge.workspace")).rejects.toThrow("unavailable");
+    await expect(via("board.remove", {ref:mobileTask.ref})).rejects.toThrow("unavailable");
     const mobile = Bun.spawn([process.execPath, join(import.meta.dirname, "../packages/mobile/testHub.mjs"), "ws://" + url], {
       env: { ...process.env, SATURN_HOME: join(root, "host") },
       stdout: "inherit",

@@ -13,12 +13,17 @@ class SaturnPushModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("SaturnPush")
-    Events("change")
+    Events("change", "testReceived", "hubStatus")
 
     OnCreate {
+      HubNotifications.listener = { sendEvent("hubStatus", Bundle()) }
+      Endpoints.testReceived = { instance -> sendEvent("testReceived", Bundle().apply { putString("instance", instance) }) }
       Endpoints.listener = { instance -> sendEvent("change", Bundle().apply { putString("instance", instance) }) }
     }
     OnDestroy {
+      Endpoints.foreground = false
+      HubNotifications.listener = null
+      Endpoints.testReceived = null
       Endpoints.listener = null
     }
 
@@ -52,6 +57,16 @@ class SaturnPushModule : Module() {
     Function("endpoints") {
       Endpoints.all(context)
     }
+
+    Function("hubStatus") { HubNotifications.status }
+    Function("stopHub") { HubNotifications.stop(context) }
+    Function("testHub") { HubNotifications.test() }
+    Function("startHub") { name: String, url: String, token: String, approvals: Boolean, done: Boolean, previews: Boolean ->
+      HubNotifications.start(context, name, url, token, approvals, done, previews)
+    }
+
+    Function("blocked") { Notes.blocked(context) }
+    Function("localTest") { Notes.localTest(context) }
 
     Function("setPreviews") { on: Boolean ->
       Notes.setPreviews(context, on)

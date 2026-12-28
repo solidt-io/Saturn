@@ -8,8 +8,8 @@ use saturn_base::config::{
     app_settings, patch_app, read_raw, resolve_machines, sub_table, update_config, write_raw,
 };
 use saturn_base::git::{branches, current_branch, default_branch};
-use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::images::read_picture;
+use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{basename, dirname, expand_home, home, join};
 use saturn_base::protocol::*;
 use saturn_base::token::read_token;
@@ -58,6 +58,8 @@ struct BoardGet {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BoardCreate {
+    #[serde(flatten)]
+    properties: crate::board::Properties,
     project: Option<String>,
     session: Option<String>,
     title: String,
@@ -71,6 +73,8 @@ struct BoardCreate {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BoardUpdate {
+    #[serde(flatten)]
+    properties: crate::board::Properties,
     #[serde(rename = "ref")]
     ref_: Option<String>,
     session: Option<String>,
@@ -125,6 +129,7 @@ struct BoardRef {
 #[serde(rename_all = "camelCase")]
 struct ProjectsAdd {
     name: Option<String>,
+    #[serde(default)]
     paths: Vec<String>,
 }
 
@@ -233,6 +238,7 @@ struct Input {
 
 #[derive(Deserialize)]
 struct ChatSend {
+    upload: Option<String>,
     id: String,
     text: String,
     #[serde(default)]
@@ -338,6 +344,7 @@ struct ComposeStart {
     images: Vec<ImageUpload>,
     #[serde(default)]
     files: Vec<FileUpload>,
+    upload: Option<String>,
     view: Option<SessionView>,
     access: Option<Access>,
     effort: Option<Effort>,
@@ -345,6 +352,12 @@ struct ComposeStart {
     #[serde(default)]
     worktree: bool,
     base: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatAccess {
+    id: String,
+    access: Access,
 }
 
 #[derive(Deserialize)]
@@ -592,6 +605,16 @@ struct UpdateAgent {
 
 impl Core {
     pub async fn handle(self: Arc<Self>, method: &str, params: Value) -> R<Value> {
+        self.handle_client(method, params, &Default::default())
+            .await
+    }
+
+    pub(crate) async fn handle_client(
+        self: Arc<Self>,
+        method: &str,
+        params: Value,
+        uploads: &crate::uploads::Uploads,
+    ) -> R<Value> {
         let c = &*self;
         match method {
             "hello" => {
@@ -607,8 +630,45 @@ impl Core {
             }
 
             "projects.list" => ok(c.store.projects()),
-            "projects.add" => {
-                let a: ProjectsAdd = p(params)?;
+            "projects.add" | "projects.create" => {
+                use saturn_tools::settle::slug;
+                let mut a: ProjectsAdd = p(params)?;
+                // Board references and the wiki use the project slug as their namespace.
+                static CREATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let guard = CREATE.lock().unwrap_or_else(|e| e.into_inner());
+                if method == "projects.create" {
+                    let name = a.name.as_deref().unwrap_or_default().trim();
+                    if !name.chars().any(char::is_alphanumeric)
+                        || name.chars().count() > 80
+                        || name.chars().any(char::is_control)
+                    {
+                        anyhow::bail!(
+                            "Enter a project name of up to 80 characters with a letter or number"
+                        );
+                    }
+                    let key = slug(name);
+                    if let Some(other) = c.store.projects().iter().find(|p| slug(&p.name) == key) {
+                        anyhow::bail!(
+                            "This board name is already used by {}. Choose another name.",
+                            other.name
+                        );
+                    }
+                    if a.paths.is_empty() {
+                        let root = c.paths.data.join("workspaces");
+                        std::fs::create_dir_all(&root)?;
+                        let path = root.join(key);
+                        if let Err(e) = std::fs::create_dir(&path) {
+                            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                                anyhow::bail!(
+                                    "{} already exists. Choose the folder to reopen it.",
+                                    path.display()
+                                );
+                            }
+                            return Err(e.into());
+                        }
+                        a.paths.push(path.to_string_lossy().into_owned());
+                    }
+                }
                 if a.paths.is_empty() {
                     anyhow::bail!("a project needs at least one folder");
                 }
@@ -617,6 +677,9 @@ impl Core {
                     let path = expand_home(raw);
                     if !exists(&path) {
                         anyhow::bail!("{path} does not exist");
+                    }
+                    if method == "projects.create" && !std::path::Path::new(&path).is_dir() {
+                        anyhow::bail!("{path} is not a folder");
                     }
                     repos.push(Repo::at(&path));
                 }
@@ -634,6 +697,7 @@ impl Core {
                     hidden: vec![],
                 };
                 c.store.save_project(&pr);
+                drop(guard);
                 c.emit("project.changed", &pr);
                 if c.m().forge.fetched_at.is_some() {
                     c.relink_forge();
@@ -746,6 +810,12 @@ impl Core {
                     },
                 )?)
             }
+            "sessions.changes" => {
+                let a: Id = p(params.clone())?;
+                let cwd = c.session(&a.id)?.cwd;
+                let path = params["path"].as_str().map(str::to_owned);
+                tokio::task::spawn_blocking(move || crate::changes::review(&cwd, path)).await?
+            }
             "sessions.rename" => {
                 let a: Rename = p(params)?;
                 let t = a.title.trim().to_string();
@@ -808,12 +878,8 @@ impl Core {
             "sessions.search" => {
                 let a: Search = p(params)?;
                 let limit = a.limit.unwrap_or(100.0).clamp(1.0, 500.0) as i64;
-                ok(c.store.search(
-                    &a.query,
-                    a.project_id.as_deref(),
-                    limit,
-                    a.settled_only,
-                ))
+                ok(c.store
+                    .search(&a.query, a.project_id.as_deref(), limit, a.settled_only))
             }
             "sessions.settle" => {
                 let a: Settle = p(params)?;
@@ -951,23 +1017,95 @@ impl Core {
                     .build();
                 ok(json!({ "url": url, "link": link, "svg": svg, "localOnly": local_only(&url) }))
             }
+            "chat.branch" => {
+                #[derive(Deserialize)]
+                struct Branch {
+                    id: String,
+                    message: String,
+                    before: bool,
+                }
+                let a: Branch = p(params)?;
+                ok(c.branch_chat(&a.id, &a.message, a.before).await?)
+            }
+            "chat.access" => {
+                let a: ChatAccess = p(params)?;
+                ok(c.set_chat_access(&a.id, a.access).await?)
+            }
             "chat.effort" => {
                 let a: ChatEffort = p(params)?;
                 ok(c.set_chat_effort(&a.id, a.effort).await?)
             }
-            "chat.send" => {
+            "chat.limited" => ok(c
+                .store
+                .entries("limited:")
+                .into_iter()
+                .map(|(key, _)| key[8..].to_string())
+                .collect::<Vec<_>>()),
+            "chat.resume" => crate::resume::settings(c, p(params)?).await,
+            "chat.context" => {
+                let a: Id = p(params)?;
+                c.session(&a.id)?;
+                Ok(c.store
+                    .get(&format!("context:{}", a.id))
+                    .and_then(|v| serde_json::from_str(&v).ok())
+                    .unwrap_or(Value::Null))
+            }
+            "chat.compact" => {
+                let a: Id = p(params)?;
+                let _guard = c.chat_lifecycle.lock().await;
+                let s = c.session(&a.id)?;
+                anyhow::ensure!(
+                    !s.archived && s.view == SessionView::Chat && !c.chat.busy(&s.id),
+                    "Choose an idle chat"
+                );
+                c.chat_command(&s)?;
+                c.chat.compact(&s).await?;
+                ok(true)
+            }
+            "chat.rewindFiles" => {
+                let request = p(params)?;
+                let _guard = c.chat_lifecycle.lock().await;
+                crate::turns::rewind(c, request)
+            }
+            "chat.restoreFile" => {
+                let request = p(params)?;
+                let _guard = c.chat_lifecycle.lock().await;
+                crate::turns::restore(c, request)
+            }
+            "chat.savePlan" => {
+                #[derive(Deserialize)]
+                struct SavePlan {
+                    id: String,
+                    filename: String,
+                    text: String,
+                }
+                let a: SavePlan = p(params)?;
+                crate::turns::save_plan(&c.session(&a.id)?, &a.filename, &a.text)
+            }
+            "chat.turns" => {
+                let a: Id = p(params)?;
+                c.session(&a.id)?;
+                ok(crate::turns::history(c, &a.id))
+            }
+            "chat.send" | "chat.plan" => {
                 let a: ChatSend = p(params)?;
-                if a.text.trim().is_empty() && a.images.is_empty() {
+                if a.text.trim().is_empty() && a.images.is_empty() && a.upload.is_none() {
                     anyhow::bail!("write a message first");
                 }
                 let s = c.session(&a.id)?;
                 if s.view != SessionView::Chat {
                     anyhow::bail!("this session is shown as a terminal");
                 }
-                let prompt = saturn_chat::driver::Prompt {
+                let mut prompt = saturn_chat::driver::Prompt {
+                    plan: method == "chat.plan",
                     text: a.text.trim().to_string(),
                     images: c.upload(&a.images)?,
                 };
+                if let Some(token) = &a.upload {
+                    for path in uploads.attach_to_chat(&c.paths.state, &s.id, token)? {
+                        prompt.text.push_str(&format!("\nAttached file: {path}"));
+                    }
+                }
                 if s.archived {
                     c.restore_session_worktree(&s)?;
                     c.patch(&a.id, |x| x.archived = false);
@@ -1072,6 +1210,7 @@ impl Core {
                         ..Default::default()
                     },
                     saturn_chat::driver::Prompt {
+                        plan: false,
                         text: prompt,
                         images: vec![],
                     },
@@ -1118,6 +1257,7 @@ impl Core {
                 c.send_chat(
                     &s.id,
                     saturn_chat::driver::Prompt {
+                        plan: false,
                         text: a.text,
                         images: vec![],
                     },
@@ -1139,6 +1279,11 @@ impl Core {
                 let a: BoardList = p(params)?;
                 let home = c.board_home(a.session.as_deref())?.map(|h| h.id);
                 ok(c.board_list(a.project.as_deref().or(home.as_deref()))?)
+            }
+            "board.history" => {
+                let a: BoardGet = p(params)?;
+                let task = c.board_get(&a.ref_.unwrap_or_default(), None)?;
+                ok(c.board_history(&task.ref_))
             }
             "board.get" => {
                 let a: BoardGet = p(params)?;
@@ -1168,6 +1313,7 @@ impl Core {
                     &project,
                     &a.title,
                     crate::board::Patch {
+                        properties: a.properties,
                         status: a.status,
                         body: a.body,
                         blocked_by: a.blocked_by,
@@ -1196,6 +1342,7 @@ impl Core {
                     &r,
                     home.as_ref(),
                     crate::board::Patch {
+                        properties: a.properties,
                         title: a.title,
                         status: a.status,
                         body: a.body,
@@ -1316,31 +1463,101 @@ impl Core {
                 let shown = display(&argv);
                 ok(json!({ "argv": argv, "display": shown }))
             }
-            "bots.list" | "bots.save" | "bots.run" | "bots.delete" => bots::handle(c, method, params),
+            "bots.list" | "bots.save" | "bots.run" | "bots.delete" => {
+                bots::handle(c, method, params)
+            }
             m if m.starts_with("orchestrator.") => {
                 crate::orchestrator::handle(self.clone(), m, params).await
             }
-            "workspace.transfer" => tokio::task::spawn_blocking(move || crate::transfer::handle(&self, params)).await?,
-            "compose.start" => {
+            "workspace.transfer" => {
+                tokio::task::spawn_blocking(move || crate::transfer::handle(&self, params)).await?
+            }
+            "upload.begin" => {
+                #[derive(Deserialize)]
+                struct Begin {
+                    files: Vec<crate::uploads::FileSpec>,
+                }
+                ok(uploads.begin(c.paths.state.clone(), p::<Begin>(params)?.files)?)
+            }
+            "upload.chunk" => {
+                #[derive(Deserialize)]
+                struct Chunk {
+                    upload: String,
+                    index: usize,
+                    offset: u64,
+                    data: String,
+                }
+                let a: Chunk = p(params)?;
+                ok(uploads.append(&a.upload, a.index, a.offset, &a.data)?)
+            }
+            "upload.cancel" => {
+                #[derive(Deserialize)]
+                struct Cancel {
+                    upload: String,
+                }
+                ok(uploads.cancel(&p::<Cancel>(params)?.upload))
+            }
+            "compose.start" | "compose.plan" => {
                 let a: ComposeStart = p(params)?;
-                if a.prompt.trim().is_empty() && a.images.is_empty() && a.files.is_empty() {
+                if a.prompt.trim().is_empty()
+                    && a.images.is_empty()
+                    && a.files.is_empty()
+                    && a.upload.is_none()
+                {
                     anyhow::bail!("write a prompt first");
                 }
-                let sid = id();
-                let attachments = match c.attach_files(&sid, &a.attachments, &a.files) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = saturn_tools::snapshots::clear(&c.paths.state, &sid);
-                        return Err(e);
-                    }
+                let (sid, attachments) = if let Some(token) = &a.upload {
+                    anyhow::ensure!(a.files.is_empty(), "choose either inline or staged files");
+                    let mut attachments = a.attachments.clone();
+                    attachments.extend(uploads.finish(token)?);
+                    (token.clone(), attachments)
+                } else {
+                    let sid = id();
+                    let attachments =
+                        c.attach_files(&sid, &a.attachments, &a.files)
+                            .inspect_err(|_| {
+                                let _ = saturn_tools::snapshots::clear(&c.paths.state, &sid);
+                            })?;
+                    (sid, attachments)
                 };
-                let r = compose_start(c, &a, &sid, &attachments);
+                let r = compose_start(c, &a, &sid, &attachments, method == "compose.plan");
                 if r.is_err() {
                     let _ = saturn_tools::snapshots::clear(&c.paths.state, &sid);
                 }
                 r
             }
 
+            "composer.paths" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Paths {
+                    session_id: Option<String>,
+                    project_id: Option<String>,
+                    path: String,
+                }
+                let a: Paths = p(params)?;
+                let cwd = match (a.session_id, a.project_id) {
+                    (Some(id), None) => c.session(&id)?.cwd,
+                    (None, Some(id)) => c.repo_path(&c.project(&id)?, None)?.path,
+                    _ => anyhow::bail!("Choose a project or a session"),
+                };
+                tokio::task::spawn_blocking(move || crate::editor::suggestions(&cwd, &a.path))
+                    .await?
+            }
+            "editor.search" => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Search {
+                    session_id: String,
+                    query: String,
+                }
+                let a: Search = p(params)?;
+                crate::editor::search(&c.session(&a.session_id)?.cwd, &a.query).await
+            }
+            "editor.list" => {
+                let a: crate::editor::FileRequest = p(params)?;
+                crate::editor::list(&c.session(&a.session_id)?.cwd, &a.path)
+            }
             "editor.read" | "editor.save" => {
                 let a: crate::editor::FileRequest = p(params)?;
                 crate::editor::access(&c.session(&a.session_id)?.cwd, a, method == "editor.save")
@@ -2070,9 +2287,41 @@ impl Core {
                 let a: Refresh = p(params)?;
                 ok(c.forge_get(a.refresh.unwrap_or(false)))
             }
+            "forge.detail" | "forge.patch" | "forge.workspace" => {
+                let a: ForgeRef = p(params)?;
+                if method == "forge.workspace" {
+                    c.review_workspace(&a.forge, &a.repo, a.number).await
+                } else {
+                    c.review_data(&a.forge, &a.repo, a.number, method == "forge.patch")
+                        .await
+                }
+            }
             "forge.open" => {
                 let a: ForgeOpen = p(params)?;
                 ok(c.forge_open(&a.forge, &a.repo, a.number, &a.mode).await?)
+            }
+            "forge.reviewerCandidates" => {
+                let a: ForgeRef = p(params)?;
+                c.reviewer_candidates(&a.forge, &a.repo, a.number).await
+            }
+            "forge.setReviewers" => {
+                #[derive(Deserialize)]
+                struct Reviewers {
+                    #[serde(flatten)]
+                    item: ForgeRef,
+                    reviewers: Vec<crate::review::Reviewer>,
+                    requested: bool,
+                }
+                let a: Reviewers = p(params)?;
+                c.set_reviewers(
+                    &a.item.forge,
+                    &a.item.repo,
+                    a.item.number,
+                    a.requested,
+                    a.reviewers,
+                )
+                .await?;
+                ok(())
             }
             "forge.approve" => {
                 let a: ForgeRef = p(params)?;
@@ -2089,7 +2338,13 @@ impl Core {
     }
 }
 
-fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachment]) -> R<Value> {
+fn compose_start(
+    c: &Core,
+    a: &ComposeStart,
+    sid: &str,
+    attachments: &[Attachment],
+    plan: bool,
+) -> R<Value> {
     let def = c
         .config()
         .agents
@@ -2097,7 +2352,27 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
         .find(|x| x.name == a.agent)
         .ok_or_else(|| anyhow::anyhow!("unknown agent {}", a.agent))?;
     let project = c.project(&a.project_id)?;
+    if plan {
+        anyhow::ensure!(
+            a.view != Some(SessionView::Terminal)
+                && matches!(
+                    def.chat,
+                    Some(ChatDriver::Claude | ChatDriver::Pi | ChatDriver::Codex)
+                ),
+            "Plan mode needs Claude, Pi or Codex chat"
+        );
+    }
     let access = a.access.unwrap_or(DEFAULT_ACCESS);
+    if access == Access::Readonly {
+        anyhow::ensure!(
+            a.view == Some(SessionView::Chat)
+                && matches!(
+                    def.chat,
+                    Some(ChatDriver::Codex | ChatDriver::Claude | ChatDriver::Pi)
+                ),
+            "Read-only chat requires Codex, Claude or Pi"
+        );
+    }
     if let Some(effort) = a.effort {
         effort.validate(def.chat)?;
     }
@@ -2115,7 +2390,10 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
         title: match (a.prompt.trim().is_empty(), a.files.first()) {
             (false, _) => title_from(&a.prompt, 60),
             (true, Some(f)) => title_from(&f.name, 60),
-            (true, None) => "image".into(),
+            (true, None) => attachments
+                .get(a.attachments.len())
+                .map(|f| title_from(&f.label, 60))
+                .unwrap_or_else(|| "image".into()),
         },
         agent: Some(a.agent.clone()),
         model: Some(a.model.clone()),
@@ -2139,6 +2417,7 @@ fn compose_start(c: &Core, a: &ComposeStart, sid: &str, attachments: &[Attachmen
             &project,
             base,
             saturn_chat::driver::Prompt {
+                plan,
                 text,
                 images: stored,
             },

@@ -24,27 +24,24 @@ use crate::log::{ItemBuffer, Items};
 /// The Saturn MCP server, as JSON, for the extension that registers it in Pi.
 const MCP_ENV: &str = "SATURN_PI_MCP";
 
-/// Pi has no flag for an MCP server of one run, so a small extension registers it from the environment.
-/// Direct exposure declares the tools to the model, so delegate is called by name and not from codemode.
-const MCP_EXTENSION: &str = r#"export default function (pi) {
-  const raw = process.env.SATURN_PI_MCP;
-  if (!raw) return;
-  const s = JSON.parse(raw);
-  pi.registerMcpServer(s.name, { command: s.command, args: s.args, env: s.env, exposure: "direct", timeout: 3600 });
-}
-"#;
+const EXTENSION: &str = include_str!("pi-extension.ts");
 
-fn mcp_extension() -> Option<PathBuf> {
+/// Use the same policy for RPC, fresh terminals and resumed sessions.
+pub fn pi_access_args(access: saturn_base::protocol::Access) -> anyhow::Result<Vec<String>> {
     let dir = saturn_base::paths::paths().state;
-    let file = dir.join("pi-saturn-mcp.js");
-    if std::fs::read_to_string(&file).is_ok_and(|c| c == MCP_EXTENSION) {
-        return Some(file);
+    let file = dir.join("pi-saturn.ts");
+    if !std::fs::read_to_string(&file).is_ok_and(|c| c == EXTENSION) {
+        std::fs::create_dir_all(&dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
+        std::io::Write::write_all(&mut tmp, EXTENSION.as_bytes())?;
+        tmp.persist(&file)?;
     }
-    std::fs::create_dir_all(&dir).ok()?;
-    let tmp = dir.join(format!("pi-saturn-mcp.{}.tmp", std::process::id()));
-    std::fs::write(&tmp, MCP_EXTENSION).ok()?;
-    std::fs::rename(&tmp, &file).ok()?;
-    Some(file)
+    Ok(vec![
+        "-e".into(),
+        file.to_string_lossy().into_owned(),
+        "--saturn-access".into(),
+        access.as_str().into(),
+    ])
 }
 
 fn mcp_json(m: &McpServer) -> String {
@@ -54,7 +51,7 @@ fn mcp_json(m: &McpServer) -> String {
 /// Pi's thinking levels; it has no ultra.
 pub fn pi_thinking(effort: Option<Effort>) -> Option<&'static str> {
     match effort? {
-        Effort::Default | Effort::Ultra => None,
+        Effort::Default | Effort::Ultra | Effort::Persistent => None,
         e => Some(e.as_str()),
     }
 }
@@ -229,8 +226,11 @@ fn user_text(content: &Value, images: Option<&ImageStore>) -> (String, Vec<Strin
 }
 
 /// Pi's messages as chat items; tool calls are matched with their results by id.
+// Live events and replay share an assistant ordinal. Streaming starts can
+// omit timestamps and consecutive messages can have the same timestamp.
 pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> Vec<ChatItem> {
     let mut out = ItemBuffer::new();
+    let mut ordinal = 0;
     for (i, m) in messages.iter().enumerate() {
         let m = obj(m);
         match m.str("role") {
@@ -243,8 +243,10 @@ pub fn pi_items(messages: &[Value], cwd: &str, images: Option<&ImageStore>) -> V
                 });
             }
             "assistant" => {
+                ordinal += 1;
+                let key = format!("pi-{ordinal}");
                 for (j, b) in m.arr("content").iter().map(obj).enumerate() {
-                    let id = format!("m{i}-{j}");
+                    let id = format!("{key}-{j}");
                     match b.str("type") {
                         "text" if !b.str("text").trim().is_empty() => {
                             out.upsert(ChatItem::Assistant {
@@ -434,7 +436,7 @@ pub struct PiDriver {
 
 impl PiDriver {
     /// Starts Pi at once and loads the conversation in the background; needs a tokio runtime.
-    pub fn new(o: DriverOpts, hooks: DriverHooks) -> Self {
+    pub fn new(o: DriverOpts, hooks: DriverHooks) -> anyhow::Result<Self> {
         let mut args: Vec<String> = vec!["--mode".into(), "rpc".into()];
         if let Some(m) = o.model.as_deref().filter(|m| !m.is_empty()) {
             args.extend(["--model".into(), m.into()]);
@@ -446,10 +448,8 @@ impl PiDriver {
             args.extend(["--session-id".into(), r.clone()]);
         }
         let mut env = o.env.clone();
-        if let Some(m) = &o.mcp
-            && let Some(ext) = mcp_extension()
-        {
-            args.extend(["-e".into(), ext.to_string_lossy().into_owned()]);
+        args.extend(pi_access_args(o.access)?);
+        if let Some(m) = &o.mcp {
             env.insert(MCP_ENV.into(), mcp_json(m));
         }
         args.extend(o.args.iter().cloned());
@@ -474,11 +474,11 @@ impl PiDriver {
             let r = s.clone().open(o.ref_).await;
             ready_set.set(r);
         });
-        Self {
+        Ok(Self {
             shared,
             ready,
             done,
-        }
+        })
     }
 }
 
@@ -550,6 +550,7 @@ impl Shared {
             (self.hooks.ref_)(sid.to_string());
         }
         let model = state.obj("model");
+        self.log_do(|log| log.context(None, model.val("contextWindow").as_u64(), false));
         let name = match model.str("name") {
             "" => model.str("id"),
             n => n,
@@ -557,11 +558,12 @@ impl Shared {
         self.report_model(name, state.str("thinkingLevel"));
         let history = if ref_.is_some() {
             let res = self.call(json!({ "type": "get_messages" })).await?;
-            Some(pi_items(
-                obj(&res).arr("messages"),
-                &self.cwd,
-                Some(&self.images),
-            ))
+            let messages = obj(&res).arr("messages");
+            self.state().msg = messages
+                .iter()
+                .filter(|m| obj(m).str("role") == "assistant")
+                .count() as u64;
+            Some(pi_items(messages, &self.cwd, Some(&self.images)))
         } else {
             None
         };
@@ -643,7 +645,7 @@ impl Shared {
     }
 
     fn on_event(&self, m: &Json) {
-        let msg = self.state().msg;
+        let msg = format!("pi-{}", self.state().msg);
         let Ok(mut log) = self.hooks.log.lock() else {
             return;
         };
@@ -651,11 +653,12 @@ impl Shared {
             "agent_start" => log.set_busy(true),
             "agent_settled" => log.set_busy(false),
             "message_start" if m.obj("message").str("role") == "assistant" => {
-                self.state().msg += 1;
+                let mut state = self.state();
+                state.msg += 1;
             }
             "message_update" => {
                 let e = m.obj("assistantMessageEvent");
-                let id = format!("pi-{msg}-{}", e.val("contentIndex"));
+                let id = format!("{msg}-{}", e.val("contentIndex"));
                 let (delta, end, thinking) = match e.str("type") {
                     "text_delta" => (true, false, false),
                     "text_end" => (false, true, false),
@@ -698,7 +701,7 @@ impl Shared {
                     return;
                 }
                 for (j, b) in msg_.arr("content").iter().map(obj).enumerate() {
-                    let id = format!("pi-{msg}-{j}");
+                    let id = format!("{msg}-{j}");
                     match b.str("type") {
                         "text" if !b.str("text").trim().is_empty() => {
                             log.upsert(ChatItem::Assistant {
@@ -720,6 +723,13 @@ impl Shared {
                 }
                 drop(log);
                 if let Some(u) = usage_of(msg_) {
+                    self.log_do(|log| {
+                        log.context(
+                            Some(u.input + u.output + u.cache_read + u.cache_write),
+                            None,
+                            false,
+                        )
+                    });
                     (self.hooks.usage)(vec![u]);
                 }
                 self.report_model(msg_.str("model"), msg_.str("thinkingLevel"));
@@ -770,6 +780,7 @@ impl Shared {
             }
             "compaction_end" => {
                 if truthy(m.val("result")) {
+                    log.context(None, None, true);
                     log.notice("Context compacted", Tone::Info);
                 } else if !m.str("errorMessage").is_empty() {
                     log.notice(m.str("errorMessage"), Tone::Error);
@@ -932,6 +943,21 @@ impl Driver for PiDriver {
         Ok(())
     }
 
+    fn compact(&self) -> anyhow::Result<()> {
+        let s = self.shared.clone();
+        s.log_do(|log| log.set_busy(true));
+        tokio::spawn(async move {
+            let result = s.call(json!({"type":"compact"})).await;
+            s.log_do(|log| {
+                if let Err(e) = result {
+                    log.notice(&e, Tone::Error);
+                }
+                log.set_busy(false);
+            });
+        });
+        Ok(())
+    }
+
     /// Queued steering would run after an abort, so it goes first.
     fn interrupt(&self) {
         let s = &self.shared;
@@ -976,6 +1002,10 @@ impl Driver for PiDriver {
         s.stopping.store(true, Ordering::SeqCst);
         s.proc.end();
         s.proc.kill();
+    }
+
+    fn pid(&self) -> Option<u32> {
+        self.shared.proc.pid()
     }
 
     fn alive(&self) -> bool {

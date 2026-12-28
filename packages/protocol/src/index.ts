@@ -9,9 +9,9 @@ export type SessionStatus = "running" | "idle" | "exited";
 export type SessionView = "terminal" | "chat";
 /** Agents Saturn can drive as a chat. */
 export type ChatDriver = "claude" | "codex" | "pi" | "acp";
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 /** "ask" asks before commands and edits outside the workspace sandbox; "auto" lets the agent's own reviewer decide what is safe; "full" never asks. */
-export type Access = "ask" | "auto" | "full";
+export type Access = "readonly" | "ask" | "auto" | "full";
 export const DEFAULT_ACCESS: Access = "auto";
 
 export interface Project {
@@ -282,6 +282,7 @@ export interface TestDef {
 }
 
 export interface AgentDef {
+  efforts?: Record<string, Effort[]>;
   name: string;
   run: string;
   models: string[];
@@ -339,6 +340,7 @@ export interface UsageWindow {
 }
 
 export interface PlanUsage {
+  accountKey?: string;
   provider: string;
   label: string;
   source: string;
@@ -348,6 +350,13 @@ export interface PlanUsage {
 }
 
 export interface MachineStats {
+  pressure?: {
+    memory:boolean;
+    cpu:boolean;
+    io:boolean;
+    disk:boolean;
+    threads:{sessionId:string;rss:number;cpu:number}[];
+  };
   name: string;
   platform: string;
   cpu: number;
@@ -425,6 +434,7 @@ export interface Worktrees {
 }
 
 export interface WikiStatus {
+  commits?:number | null;
   path: string | null;
   exists: boolean;
   isGit: boolean;
@@ -630,6 +640,17 @@ export interface ForgeState {
   loading: boolean;
 }
 
+export type ForgeRef = Pick<ForgeItem,"forge"|"repo"|"number">;
+export interface ForgeReviewer { login: string; team: boolean; name: string | null }
+export interface ForgeDetail {
+  reviewers: ForgeReviewer[];
+  head: string | null;
+  body: string | null;
+  comments: {author:string|null; body:string|null; state:string|null; path:string|null; line:number|null; at:string|null}[];
+  commits: {sha:string; message:string; author:string|null; at:string|null}[];
+  warnings:string[];
+}
+
 export interface ForgeOpened {
   session: Session;
   projectId: string;
@@ -800,7 +821,19 @@ export interface Subtask {
 }
 
 /** A task on the board: one markdown file in the project's wiki folder, tasks/<id>.md. */
+export interface TaskProperties {
+  module?: string;
+  labels?: string[];
+  priority?: string;
+  due?: string;
+  workType?: string;
+}
 export interface BoardTask {
+  module?: string | null;
+  labels?: string[];
+  priority?: string | null;
+  due?: string | null;
+  workType?: string | null;
   /** "<project>/<id>", which blocked_by lines use too. */
   ref: string;
   id: string;
@@ -938,6 +971,7 @@ export interface BotProfile {
   model: string;
   instructions: string;
   memory: string;
+  wikiPage?: string | null;
   task: string;
   intervalHours: number;
   /** Its threads see and steer sessions on every machine this one connects to as a Hub. */
@@ -987,7 +1021,22 @@ export interface TransferOps {
   drop: [{token:string}, boolean];
 }
 
+export type ChangeSet = {
+  files: {path:string; added:number|null; removed:number|null; newFile?:boolean; patch?:string; created?:boolean; deleted?:boolean}[];
+  total:number;
+  skipped?:number;
+};
+export type TurnRecord = { id:string; plan:boolean; ms:number; changes:ChangeSet|null };
+
 export interface Methods {
+  "chat.savePlan": {params:{id:string;filename:string;text:string};result:string};
+  "chat.restoreFile": {params:{id:string;message:string;path:string;redo:boolean};result:boolean};
+  "chat.context": {params:{id:string};result:{used?:number|null;limit?:number|null}|null};
+  "chat.compact": {params:{id:string};result:boolean};
+  "chat.rewindFiles": {params:{id:string;messages:string[];redo?:boolean};result:number};
+  "chat.turns": {params:{id:string};result:TurnRecord[]};
+  "chat.plan": Methods["chat.send"];
+  "compose.plan": Methods["compose.start"];
   "workspace.transfer": { params: {op:keyof TransferOps} & TransferOps[keyof TransferOps][0]; result: TransferOps[keyof TransferOps][1] };
   "bots.list": { params: {}; result: Bot[] };
   "bots.save": { params: BotProfile; result: Bot };
@@ -1033,6 +1082,7 @@ export interface Methods {
   "hub.issues": { params: { action: "list" } | {action:"poll"; revision:string} | { action: "save"; issue: HubIssue } | { action:"thread"; issue:number } | { action:"comment"; issue:number; body:string }; result: HubBoard };
   hello: { params: Record<string, never>; result: Hello };
   "projects.list": { params: Record<string, never>; result: Project[] };
+  "projects.create": { params: { name: string; paths?: string[] }; result: Project };
   "projects.add": { params: { name?: string; paths: string[] }; result: Project };
   "projects.clone": { params: { url: string; dir?: string }; result: Project };
   "projects.update": { params: { id: string; name?: string; wiki?: string | null; paths?: string[]; hidden?: string[] }; result: Project };
@@ -1055,12 +1105,15 @@ export interface Methods {
     };
     result: Session;
   };
+  "sessions.changes": { params: { id: string; path?: string }; result: string | { total: number; files: { path: string; added: number | null; removed: number | null; newFile?: boolean }[] } };
   "sessions.rename": { params: { id: string; title: string }; result: Session };
   "sessions.archive": { params: { id: string; archived: boolean }; result: Session };
   "sessions.kill": { params: { id: string }; result: null };
   "sessions.restart": { params: { id: string }; result: Session };
   "sessions.view": { params: { id: string; view: SessionView }; result: Session };
   "chat.suggestions": { params: { id: string; enabled: boolean }; result: boolean };
+  "chat.limited": {params: Record<string, never>; result: string[]};
+  "chat.resume": {params: {id:string; mode?: "off" | "once" | "night"}; result: {mode:"off" | "once" | "night"; retryAt:number|null}};
   "chat.get": { params: { id: string }; result: ChatState };
   /** The chats that are working or waiting on an approval; the rest are idle. */
   "chat.statuses": { params: Record<string, never>; result: Events["chat.status"][] };
@@ -1073,8 +1126,10 @@ export interface Methods {
   "push.test": { params: { endpoint: string }; result: null };
   /** What the phone app scans to connect to this machine. */
   "pair.link": { params: Record<string, never>; result: PairLink };
-  "chat.send": { params: { id: string; text: string; images?: ImageUpload[] }; result: null };
+  "chat.send": { params: { upload?: string; id: string; text: string; images?: ImageUpload[] }; result: null };
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
+  "chat.branch": { params: { id: string; message: string; before: boolean }; result: Session };
+  "chat.access": { params: { id: string; access: Access }; result: Session };
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
   /** An image file on the session's machine, as an agent links to it; a relative path starts in the session's folder. */
@@ -1105,6 +1160,9 @@ export interface Methods {
     params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access; effort?: Effort };
     result: { argv: string[]; display: string };
   };
+  "upload.begin": { params: { files: { name: string; size: number }[] }; result: string };
+  "upload.chunk": { params: { upload: string; index: number; offset: number; data: string }; result: null };
+  "upload.cancel": { params: { upload: string }; result: null };
   "compose.start": {
     params: {
       projectId: string;
@@ -1118,6 +1176,7 @@ export interface Methods {
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
       images?: ImageUpload[];
       files?: FileUpload[];
+      upload?: string;
       view?: SessionView;
       access?: Access;
       /** A worktree of its own on a new branch named from the prompt, from `base` or the default branch. */
@@ -1126,6 +1185,9 @@ export interface Methods {
     };
     result: Session;
   };
+  "composer.paths": {params:({sessionId:string}|{projectId:string}) & {path:string};result:{name:string;directory:boolean}[]};
+  "editor.search": { params: { sessionId: string; query: string }; result: {path:string;line:number;text:string}[] };
+  "editor.list": { params: { sessionId: string; path: string }; result: {name: string; directory: boolean}[] };
   "editor.read": { params: { sessionId: string; path: string }; result: { text: string; revision: string } };
   "editor.save": { params: { sessionId: string; path: string; revision: string; text: string }; result: { revision: string } };
   "editor.open": { params: { sessionId: string; file: string; line?: number | null }; result: Session };
@@ -1209,19 +1271,25 @@ export interface Methods {
   "keys.get": { params: Record<string, never>; result: KeyConfig };
   "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[] }; result: KeyConfig };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
+  "forge.reviewerCandidates": { params: ForgeRef; result: {candidates: ForgeReviewer[]; warnings: string[]} };
+  "forge.setReviewers": { params: ForgeRef & {reviewers: Pick<ForgeReviewer,"login"|"team">[]; requested: boolean}; result: null };
+  "forge.detail": { params: ForgeRef; result: ForgeDetail };
+  "forge.patch": { params: ForgeRef; result: string };
+  "forge.workspace": { params: ForgeRef; result: {session:Session; head:string; diff:string; dirty:boolean} };
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
   "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };
   /** `project` is an id, a name or the slug in refs; left out, every project. */
   "board.list": { params: { project?: string; session?: string }; result: BoardTask[] };
   "board.get": { params: { ref?: string; session?: string }; result: BoardTask };
+  "board.history": {params:{ref:string}; result:{at:number;changes:string[]}[]};
   "board.create": {
-    params: { project?: string; session?: string; title: string; body?: string; status?: BoardStatus; blockedBy?: string[]; subtasks?: string[] };
+    params: TaskProperties & { project?: string; session?: string; title: string; body?: string; status?: BoardStatus; blockedBy?: string[]; subtasks?: string[] };
     result: BoardTask;
   };
   /** With `session` (an agent's MCP call) the task can reach review, not done. */
   "board.update": {
-    params: { ref?: string; session?: string; title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[]; pr?: string };
+    params: TaskProperties & { ref?: string; session?: string; title?: string; status?: BoardStatus; body?: string; blockedBy?: string[]; addSubtasks?: string[]; pr?: string };
     result: BoardTask;
   };
   "board.subtask": { params: { ref: string; index: number; text?: string; done?: boolean; remove?: boolean }; result: BoardTask };
@@ -1250,6 +1318,7 @@ export interface Events {
   "pty.data": { id: string; data: string };
   "pty.exit": { id: string; code: number | null };
   "chat.suggestion": { sessionId: string; enabled: boolean; text: string | null };
+  "chat.limited": {sessionId:string; limited:boolean};
   "chat.reset": ChatState;
   "chat.item": { sessionId: string; item: ChatItem };
   /** Appends streamed text to an item: the text of a message or reasoning, or the output of a tool. */

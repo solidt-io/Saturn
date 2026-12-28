@@ -1,12 +1,12 @@
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import type { JSXElement } from "solid-js";
-import type { MachineStats, Sample, Spend, UsageWindow } from "@saturn/protocol";
+import type { MachineStats, PlanUsage, Sample, Spend, UsageWindow } from "@saturn/protocol";
 import { machineIcon } from "../machines.ts";
-import { callOn, refreshUsage, machineOf, st } from "../state.ts";
+import { callOn, setSt, refreshUsage, machineOf, st } from "../state.ts";
 import { cacheSavings, periodStart, type UsagePeriod, modelKey, priced, processed, referenceRates, rateLabels, tokenKinds, totals as sumUsage, type Rates } from "@saturn/protocol/usage";
 import { gb, until } from "../format.ts";
-import { Icon } from "../ui/Icon.tsx";
-import { AreaChart, Columns } from "../ui/Chart.tsx";
+import { Icon, PageTitle } from "../ui/Icon.tsx";
+import { AreaChart } from "../ui/Chart.tsx";
 import type { Bar, Point } from "../ui/Chart.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 
@@ -80,9 +80,9 @@ function MachineCard(p: { m: MachineStats; name: string }) {
       <Fact k="Memory">
         {gb(p.m.memUsed)} <span class="muted">of {gb(p.m.memTotal)}</span>
       </Fact>
-      <Fact k="Load">{p.m.load.map((x) => x.toFixed(2)).join("  ")}</Fact>
-      <Fact k="Agents">
-        {p.m.agents} <span class="muted">· {p.m.sessions} sessions running</span>
+      <Fact k="Load average · 1 / 5 / 15 min">{p.m.load.map((x) => x.toFixed(2)).join(" / ")}</Fact>
+      <Fact k="Open sessions">
+        {p.m.sessions} <span class="muted">· {p.m.agents} agents</span>
       </Fact>
       <For each={p.m.gpus ?? []}>
         {(g) => (
@@ -170,9 +170,9 @@ function Tile(p: { label: string; value: string; sub?: string }) {
   );
 }
 
-export function Plans(props: { machine?: string; provider?: string }) {
+export function Plans(props: { reports?: PlanUsage[]; machine?: string; provider?: string }) {
   const usage = () => (props.machine ? st.machines[props.machine]?.usage : st.usage);
-  const plans = () => usage()?.plans.filter((p) => !props.provider || p.provider === props.provider) ?? [];
+  const plans = () => props.reports ?? usage()?.plans.filter((p) => !props.provider || p.provider === props.provider) ?? [];
   return (
     <>
       <h2 class="label">Plan limits</h2>
@@ -266,6 +266,26 @@ function Agents() {
   }
   const machines = () => (scope() ? [scope() === "local" ? null : scope().slice("remote:".length)] : liveMachines());
   const usageFor = (m: string | null) => (m ? st.machines[m]?.usage : st.usage);
+  // Keep unverified and failed reports separate, even at identical quota levels.
+  const reports = createMemo(() => {
+    const groups = new Map<string, {plan:PlanUsage; hosts:string[]}>();
+    for (const machine of machines()) {
+      const host = machine ?? st.hello?.machine ?? "Local";
+      for (const plan of usageFor(machine)?.plans ?? []) {
+        if (provider() && provider() !== plan.provider) continue;
+        const key = JSON.stringify(plan.accountKey && !plan.error
+          ? ["account", plan.accountKey]
+          : ["host", machine, plan.provider]);
+        const group = groups.get(key) ?? {plan,hosts:[]};
+        if (!group.hosts.includes(host)) group.hosts.push(host);
+        if (plan.fetchedAt > group.plan.fetchedAt) group.plan = plan;
+        groups.set(key,group);
+      }
+    }
+    return [...groups.values()].map(({plan,hosts}) => ({
+      ...plan, source: machines().length === 1 ? plan.source : hosts.join(", ") + " · " + plan.source,
+    }));
+  });
   const tick = useTicker(60_000);
   const since = createMemo(() => periodStart(days(), tick()));
   const [spend] = createResource(
@@ -366,18 +386,7 @@ function Agents() {
           <option value="">All providers</option>
           <For each={providers()}>{(p) => <option value={p}>{p}</option>}</For>
         </select>
-      </div>
-      <div ref={limits} class="usage-limits">
-      <For each={machines()}>
-        {(m) => (
-          <section>
-            <Show when={machines().length > 1}>
-              <h2>{m ?? st.hello?.machine}</h2>
-            </Show>
-            <Plans machine={m ?? undefined} provider={provider()} />
-          </section>
-        )}
-      </For>
+        <button class="btn" onClick={() => limits.scrollIntoView({block:"start"})}>Plan limits ↓</button>
       </div>
       <Show when={spend()?.some((x) => !x.data) || (!scope() && Object.values(st.machines).some((m) => m.conn !== "open"))}>
         <p class="hint">Some environments are unavailable. Totals include responding machines only.</p>
@@ -410,21 +419,6 @@ function Agents() {
         />
       </div>
       <div classList={{ "spend-body": true, stale: spend.loading }}>
-        <div class="tiles">
-          <Tile
-            label="API estimate"
-            value={t().turns - t().unpriced > 0 ? dollars(t().cost) : "—"}
-            sub={t().unpriced ? `${t().unpriced} ${t().unpriced === 1 ? "record" : "records"} without a price` : undefined}
-          />
-          <Tile label="Processed tokens" value={compact(t().processed)} sub={compact(t().cacheRead) + " read from cache"} />
-          <Tile label="Cache hit" value={t().hit === null ? "—" : (t().hit! * 100).toFixed(1) + "%"} sub="Share of input tokens" />
-          <Tile label="Cache savings" value={savings().amount === null ? "—" : dollars(savings().amount!)}
-            sub={savings().missing ? compact(savings().missing) + " cached tokens without rates" : "Compared with full input price"} />
-          <Tile label="Usage records" value={compact(t().turns)} />
-        </div>
-        <div class="tiles">
-          <For each={tokenKinds}>{(k) => <Tile label={rateLabels[k]} value={compact(t()[k])} />}</For>
-        </div>
         <div ref={chart} class="group chart-card">
           <div class="group-row group-title">
             <b>
@@ -442,9 +436,25 @@ function Agents() {
           </div>
           <div class="group-row">
             <Show when={metric() === "tokens" || t().turns > t().unpriced} fallback={<span class="hint">No priced usage in this period.</span>}>
-              <Columns bars={bars()} fmt={metric() === "tokens" ? compact : dollars} label={metric() === "tokens" ? "Processed tokens" : "Estimated cost"} />
+              <AreaChart points={bars().map((b,x) => ({x, y:b.y}))} from={0} to={Math.max(1,bars().length-1)}
+                ticks={x => bars()[Math.round(x)]?.label ?? ""} time={x => bars()[x]?.sub ?? ""} fmt={metric() === "tokens" ? compact : dollars} label={metric() === "tokens" ? "Processed tokens" : "Estimated cost"} />
             </Show>
           </div>
+        </div>
+        <div class="tiles">
+          <Tile
+            label="API estimate"
+            value={t().turns - t().unpriced > 0 ? dollars(t().cost) : "—"}
+            sub={t().unpriced ? `${t().unpriced} ${t().unpriced === 1 ? "record" : "records"} without a price` : undefined}
+          />
+          <Tile label="Processed tokens" value={compact(t().processed)} sub={compact(t().cacheRead) + " read from cache"} />
+          <Tile label="Cache hit" value={t().hit === null ? "—" : (t().hit! * 100).toFixed(1) + "%"} sub="Share of input tokens" />
+          <Tile label="Cache savings" value={savings().amount === null ? "—" : dollars(savings().amount!)}
+            sub={savings().missing ? compact(savings().missing) + " cached tokens without rates" : "Compared with full input price"} />
+          <Tile label="Usage records" value={compact(t().turns)} />
+        </div>
+        <div class="tiles">
+          <For each={tokenKinds}>{(k) => <Tile label={rateLabels[k]} value={compact(t()[k])} />}</For>
         </div>
         <Show
           when={models().length}
@@ -522,6 +532,9 @@ function Agents() {
             </details>
           </div>
         </Show>
+      </div>
+      <div ref={limits} class="usage-limits">
+        <Plans reports={reports()} />
       </div>
     </>
   );
@@ -642,7 +655,8 @@ export function UsageView() {
   return (
     <div class="page">
       <div class="page-head">
-        <h1>Usage</h1>
+        <PageTitle icon="usage">Usage</PageTitle>
+        <button class="icon-btn" aria-label="Close usage" onClick={() => setSt("view","terminal")}><Icon name="x" /></button>
         <Segmented
           label="Usage"
           value={tab()}
