@@ -150,7 +150,7 @@ pub async fn tick(c: &Core) {
         if let Err(e) = c.send_chat_now(
             &s,
             "Continue the interrupted task from where you stopped at the usage limit.".into(),
-        ) {
+        ).await {
             eprintln!("auto-resume {id}: {e}");
             c.store.del(&mode);
         } else if policy == "once" {

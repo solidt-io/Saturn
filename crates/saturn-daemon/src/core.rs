@@ -705,7 +705,7 @@ impl Core {
                 self.store.del(&key);
             }
         }
-        self.send_chat_now(&s, prompt)
+        self.send_chat_now(&s, prompt).await
     }
 
     /// Setup starts before a chat has a live log. Include its reservation until
@@ -746,15 +746,16 @@ impl Core {
         let live = self.worker_load();
         anyhow::ensure!(!live.contains(id), "Worker is busy or waiting for approval");
         anyhow::ensure!(accepts(live.len()), "Worker at capacity");
-        self.send_chat_now(&s, text.trim().into())
+        self.send_chat_now(&s, text.trim().into()).await
     }
 
     /// The hub cannot report a bad agent command itself, so it is checked here first.
-    pub(crate) fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+    pub(crate) async fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
         if s.view != SessionView::Chat {
             anyhow::bail!("this session is shown as a terminal");
         }
         self.chat_command(s)?;
+        self.chat.prepare_send(s).await?;
         let mut prompt = prompt;
         let planning = self.store.get(&format!("planning:{}", s.id)).is_some();
         if planning {
@@ -878,9 +879,7 @@ impl Core {
         Ok(s)
     }
 
-    /// Moves a chat session to another agent. Each agent keeps its own thread in `refs`; the first
-    /// switch to an agent without one gets the conversation so far as its first message, so the
-    /// work continues with the context intact.
+    /// Keep each native thread and attach missing context to the next real user turn.
     pub async fn switch_chat(&self, sid: &str, agent: &str, model: Option<String>) -> R<Session> {
         let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
@@ -920,11 +919,17 @@ impl Core {
             .clone()
             .or_else(|| s.driver.map(|d| d.as_str().to_string()))
             .unwrap_or_else(|| "the previous agent".into());
-        let transcript = if same {
-            String::new()
-        } else {
-            self.chat.text(&s)
-        };
+        if !same {
+            let state = self.chat.loaded(&s).await?;
+            let history = saturn_chat::log::Handoff::new(
+                state.items,
+                self.store.handoff(sid),
+                &old,
+                agent,
+                s.refs.contains_key(agent),
+            );
+            self.store.save_handoff(sid, &history)?;
+        }
         self.chat.stop(sid).await;
         self.chat.forget(sid);
         self.store.del(&format!("context:{sid}"));
@@ -950,15 +955,6 @@ impl Core {
         .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
         if !same {
             self.store.del(&crate::import::carry_key(sid));
-        }
-        if !same && self.session(sid)?.ref_.is_none() && !transcript.is_empty() {
-            let cur = self.session(sid)?;
-            let prompt = format!(
-                "Continue the conversation below. It began with {old}, another agent, and its transcript follows for context. Do not repeat or redo anything; answer with a one-line acknowledgement that you are up to date, and wait for the next message.\n\n--- transcript with {old} ---\n\n{transcript}\n\n--- end of transcript ---"
-            );
-            if let Err(e) = self.send_chat_now(&cur, prompt.into()) {
-                self.chat.notice(&cur, &e.to_string(), Tone::Error);
-            }
         }
         self.session(sid)
     }

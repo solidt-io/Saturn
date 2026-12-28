@@ -2915,7 +2915,8 @@ describe("Saturn desktop", () => {
     await page.getByRole("button", {name:"Start thread"}).click();
     await page.locator(".chat-assistant:visible", {hasText:"echo: Discuss only"}).waitFor();
     const side = (await sessions()).find(s => s.title.startsWith("Discuss only"))!;
-    await page.keyboard.press("Control+a");
+    // The workspace prefix requires focus inside the newly opened side chat.
+    await draft.press("Control+a");
     await page.keyboard.press("p");
     const toolbar = page.getByRole("toolbar", {name:"Snapshots"});
     await toolbar.getByLabel("Window or screen to capture").selectOption("0xfeed");
