@@ -7,6 +7,17 @@ import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Markdown } from "./Markdown.tsx";
 import { openSettings } from "./SettingsView.tsx";
+import { ModelPicker } from "./ModelPicker.tsx";
+
+// Unlike interactive chat commands, these must exit after a single prompt.
+const wikiCommands = new Map([
+  ["claude", "claude -p --permission-mode acceptEdits --model {model} {prompt}"],
+  ["codex", "codex exec --sandbox workspace-write -m {model} {prompt}"],
+  ["pi", "pi -p --model {model} {prompt}"],
+  ["gemini", "gemini --approval-mode auto_edit -m {model} -p {prompt}"],
+  ["opencode", "opencode run --model {model} {prompt}"],
+  ["cursor", "cursor-agent -p --model {model} {prompt}"],
+]);
 
 const DocumentEditor=lazy(()=>import("./DocumentEditor.tsx"));
 
@@ -22,9 +33,23 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
     : st.agents.some(a => a.chat === "claude" && a.installed !== false) ? "claude -p --permission-mode acceptEdits {prompt}" : "";
   const [run, setRun] = createSignal(w()?.maintainer.run ?? (w()?.path ? "" : defaultRun()));
   const [at, setAt] = createSignal(w()?.maintainer.at ?? (run() && !w()?.path ? "03:00" : ""));
+  const [enabled, setEnabled] = createSignal(!!run());
+  const [prAuto, setPrAuto] = createSignal(w()?.maintainer.prAuto ?? false);
+  const [model, setModel] = createSignal(w()?.maintainer.model ?? "");
+  const agents = createMemo(() => st.agents.filter((a) => wikiCommands.has(a.name))
+    .sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false)));
+  const agent = () => {
+    if (run() === "codex exec --sandbox workspace-write {prompt}") return "codex";
+    if (run() === "claude -p --permission-mode acceptEdits {prompt}") return "claude";
+    return agents().find((a) => wikiCommands.get(a.name) === run())?.name ?? "";
+  };
+  const pick = (name: string, id: string) => {
+    setRun(wikiCommands.get(name)!);
+    setModel(id);
+  };
   const [busy, setBusy] = createSignal(false);
 
-  const valid = () => (!syncAt() || TIME.test(syncAt())) && (!at() || TIME.test(at())) && (!run() || run().includes("{prompt}"));
+  const valid = () => (!syncAt() || TIME.test(syncAt())) && (!enabled() || ((!at() || TIME.test(at())) && run().includes("{prompt}")));
 
   const save = async () => {
     setBusy(true);
@@ -33,8 +58,10 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
         path: path(),
         remote: remote().trim() || null,
         syncAt: syncAt().trim() || null,
-        maintainerRun: run().trim() || null,
-        maintainerAt: at().trim() || null,
+        prAuto: enabled() && prAuto(),
+        maintainerModel: enabled() && run().includes("{model}") ? model() || null : null,
+        maintainerRun: enabled() ? run().trim() : null,
+        maintainerAt: enabled() ? at().trim() || null : null,
       }),
     );
     setBusy(false);
@@ -70,25 +97,76 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
       <div class="group">
         <label class="form-row">
           <span class="form-label">
-            Wiki bot command
-            <small>
-              Optional. Any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, and Saturn commits and syncs afterwards.
-            </small>
+            LLM Wiki
+            <small>Set up a wiki bot on this machine. Requires the CLI below and a signed-in account.</small>
           </span>
-          <input
-            value={run()}
-            onInput={(e) => setRun(e.currentTarget.value)}
-            placeholder="claude -p --permission-mode acceptEdits {prompt}"
-            spellcheck={false}
-          />
+          <input type="checkbox" checked={enabled()} onChange={(e) => {
+            setEnabled(e.currentTarget.checked);
+            if (enabled() && !run()) {
+              pick(agents()[0]?.name ?? "claude", "");
+              if (!at()) setAt("03:00");
+            }
+          }} />
         </label>
-        <label class="form-row">
-          <span class="form-label">Run maintainer at</span>
-          <input value={at()} onInput={(e) => setAt(e.currentTarget.value)} placeholder="03:00" class="short" />
-        </label>
+        <Show when={enabled()}>
+          <label class="form-row">
+            <span class="form-label">
+              PR Auto
+              <small>Include PR status from all Forge accounts in the bot prompt and synced wiki.</small>
+            </span>
+            <input type="checkbox" checked={prAuto()} onChange={(e) => setPrAuto(e.currentTarget.checked)} />
+          </label>
+          <Show when={agents().length}>
+            <div class="form-row">
+              <span class="form-label">
+                Wiki model
+                <small>{agent() || "Custom command. Picking a model replaces the command."}</small>
+              </span>
+              <ModelPicker
+                agents={agents()}
+                agent={agent() || "Custom"}
+                model={agent() ? model() : ""}
+                label="Wiki agent and model"
+                title="Wiki agent and model"
+                reasoning={false}
+                effort={null}
+                pickModel={pick}
+                pickEffort={() => {}}
+              />
+            </div>
+          </Show>
+          <label class="form-row">
+            <span class="form-label">
+              Maintainer command
+              <small>
+                Any CLI that takes a prompt and exits. It runs in the wiki folder as a normal session, and Saturn commits and syncs afterwards.
+              </small>
+            </span>
+            <input
+              value={run()}
+              onInput={(e) => {
+                setRun(e.currentTarget.value);
+                if (!run().includes("{model}")) setModel("");
+              }}
+              placeholder="claude -p --permission-mode acceptEdits {prompt}"
+              spellcheck={false}
+            />
+          </label>
+          <Show when={!agent() && run().includes("{model}")}>
+            <label class="form-row">
+              <span class="form-label">Custom model ID</span>
+              <input value={model()} onInput={(e) => setModel(e.currentTarget.value.trim())} />
+            </label>
+          </Show>
+          <label class="form-row">
+            <span class="form-label">Run maintainer at (blank for manual only)</span>
+            <input value={at()} onInput={(e) => setAt(e.currentTarget.value)} placeholder="03:00" class="short" />
+          </label>
+        </Show>
       </div>
       <Show when={!run() && defaultRun()}>
         <button type="button" class="btn" onClick={() => {
+          setEnabled(true);
           setRun(defaultRun());
           if (!at()) setAt("03:00");
         }}>Use {defaultRun().split(" ")[0]} daily at {at() || "03:00"}</button>

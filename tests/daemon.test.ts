@@ -831,7 +831,7 @@ describe("saturnd", () => {
   it("sets up a wiki as a git repo and commits on sync", async () => {
     const dir = join(root, "wiki");
     const w = await client.call("wiki.setup", { path: dir, syncAt: "03:30", maintainerRun: "echo {prompt}", maintainerAt: "03:00" });
-    expect(w).toMatchObject({ path: dir, exists: true, sync: { at: "03:30" }, maintainer: { run: "echo {prompt}", at: "03:00" } });
+    expect(w).toMatchObject({ path: dir, exists: true, sync: { at: "03:30" }, maintainer: { prAuto: false, run: "echo {prompt}", at: "03:00" } });
     expect(existsSync(join(dir, ".git"))).toBe(true);
     const synced = await client.call("wiki.sync", {});
     expect(synced.sync.lastResult).toBe("committed");
@@ -1041,6 +1041,18 @@ describe("saturnd", () => {
     expect(st.accounts).toEqual([{ id: "home", kind: "forgejo", host: new URL(url).host, user: "me", error: null }]);
     expect(st.repos[0]).toMatchObject({ name: "o/demo", projectId: project.id, attention: 4, ci: "success" });
     expect(st.items.map((i) => `${i.kind}#${i.number}`)).toEqual(["review#7", "issue#3"]);
+
+    const path = join(root, "wiki");
+    const wiki = await client.call("wiki.setup", { path, prAuto: true, maintainerAt: null, maintainerRun: "echo --model {model} {prompt}", maintainerModel: "wiki-test" });
+    expect(wiki.maintainer.prAuto).toBe(true);
+    const bot = await client.call("wiki.maintain", {});
+    expect(wiki.maintainer.model).toBe("wiki-test");
+    expect(bot.model).toBe("wiki-test");
+    expect(bot.command.join(" ")).toContain("--model wiki-test");
+    expect(bot.command.join(" ")).toContain('"o/demo",7,"review"');
+    expect(bot.command.join(" ")).not.toContain('"o/demo",3');
+    await client.call("wiki.setup", { path, prAuto: false, maintainerRun: null });
+    await expect(client.call("wiki.maintain", {})).rejects.toThrow("no maintainer command");
 
     const task = await client.call("board.create", { project: project.id, title: "Speed up cache", status: "doing" });
     const linked = await client.call("board.update", { ref: task.ref, pr: "#7" });
