@@ -1,5 +1,7 @@
 //! Versioned project designs. Rendering, sketching and editing run in the
 //! Rune UI process. The project machine owns the published document.
+mod artifacts;
+mod compare;
 mod conflict;
 mod sample;
 mod view;
@@ -126,6 +128,8 @@ pub struct Design {
     history: Vec<u64>,
     proposals: Vec<Proposal>,
     review: Option<Review>,
+    comparing: bool,
+    reference: Option<String>,
     busy: bool,
     reading: bool,
     epoch: u64,
@@ -183,6 +187,56 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     view::render(s, cx)
 }
 
+pub(crate) fn offered(s: &State, action: &str) -> bool {
+    let d = &s.design;
+    if s.page != "design"
+        || !crate::settings::packages::native(s, "design")
+        || !artifacts::can_export(s)
+    {
+        return false;
+    }
+    let clean = !d.locked() && !d.dirty();
+    match action {
+        "design.proposals" | "design.import" => clean,
+        "design.history" => clean && d.draft().is_some_and(|x| x.base.version > 0),
+        "design.compare" | "design.latest" => d.review.is_some(),
+        "design.feedback" => d.comparing && compare::author(s).is_some(),
+        "design.publish" => !d.locked() && d.dirty(),
+        "design.html" | "design.css" | "design.purpose" | "design.export" => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn command(s: &mut State, action: &str, tx: &mut Tx) {
+    if !offered(s, action) {
+        s.notice = Some("This action requires an open design in the matching review state.".into());
+        return;
+    }
+    match action {
+        "design.proposals" => proposals(s),
+        "design.history" => history(s),
+        "design.compare" => s.design.comparing = !s.design.comparing,
+        "design.latest" => finish(s, false),
+        "design.feedback" => compare::reply(s, tx),
+        "design.export" => artifacts::export(s, tx),
+        "design.import" => artifacts::import(s, tx),
+        "design.publish" => tx.focus_and_reveal("design-save", true),
+        "design.html" | "design.css" | "design.purpose" => {
+            let (mode, key) = match action {
+                "design.html" => (Mode::Html, "design-html"),
+                "design.css" => (Mode::Css, "design-css"),
+                _ => (Mode::Purpose, "design-Purpose"),
+            };
+            s.design.selected = None;
+            s.design.comparing = false;
+            s.design.mode = mode;
+            tx.focus_when_shown_and_reveal(key, false);
+        }
+        _ => {}
+    }
+    tx.request_poll();
+}
+
 pub fn open(s: &mut State, tx: &mut Tx) {
     let desired = s
         .active()
@@ -203,6 +257,8 @@ fn load(s: &mut State, id: &str, tx: &mut Tx) {
     d.epoch = d.epoch.wrapping_add(1);
     d.project = id.into();
     d.review = None;
+    d.comparing = false;
+    d.reference = None;
     d.proposals.clear();
     d.history.clear();
     d.selected = None;
@@ -428,7 +484,7 @@ fn handoff(s: &mut State, id: &str, version: u64, tx: &mut Tx) {
     };
     s.open(id, tx);
     s.dispatch("chat", tx);
-    crate::chat::insert(s, &prompt, tx);
+    crate::chat::append_draft(s, &prompt, tx);
 }
 
 fn chats(s: &State) -> impl Iterator<Item = &saturn_base::protocol::Session> {
@@ -455,6 +511,7 @@ fn history(s: &mut State) {
 }
 
 fn inspect(s: &mut State, revision: u64) {
+    s.design.reference = None;
     rpc(
         s,
         "design.read",
@@ -496,6 +553,7 @@ fn proposals(s: &mut State) {
 }
 
 fn preview(s: &mut State, id: u64) {
+    s.design.reference = None;
     rpc(
         s,
         "design.preview",
@@ -565,6 +623,8 @@ fn merge_proposal(s: &mut State, id: u64, doc: Document, base: Document) {
 }
 
 fn finish(s: &mut State, accept: bool) {
+    s.design.comparing = false;
+    s.design.reference = None;
     let Some(review) = s.design.review.take() else {
         return;
     };

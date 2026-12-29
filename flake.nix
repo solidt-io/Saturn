@@ -141,6 +141,7 @@
           src = source pkgs [
             ./clients/design/Cargo.toml ./clients/design/src
             ./prototypes/rune/Cargo.toml ./prototypes/rune/Cargo.lock
+            ./prototypes/artifacts/index.html
             ./prototypes/rune/assets ./prototypes/rune/examples ./prototypes/rune/extensions
             ./prototypes/rune/src ./prototypes/rune/lab/src ./prototypes/rune/ui.rn
           ];

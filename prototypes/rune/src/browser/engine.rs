@@ -75,6 +75,10 @@ impl Size {
     fn css(self) -> [u32; 2] {
         [self.width, self.height].map(|n| (n * 100 / self.zoom).max(1))
     }
+    fn accepts_frame(self, (width, height): (u32, u32)) -> bool {
+        let [w, h] = self.css().map(|css| (css * self.zoom + 50) / 100);
+        width.abs_diff(w) <= 1 && height.abs_diff(h) <= 1
+    }
     pub fn at(self, x: f32, y: f32, w: f32, h: f32) -> [f32; 2] {
         let [width, height] = self.css();
         [x / w.max(1.) * width as f32, y / h.max(1.) * height as f32]
@@ -274,6 +278,7 @@ impl Page {
             }),
         )?;
         self.size = size;
+        self.pending_frame = None;
         Ok(())
     }
 
@@ -617,6 +622,12 @@ impl Page {
         {
             let image = crate::markup::decode(&data, image::ImageFormat::Jpeg)
                 .map_err(anyhow::Error::msg)?;
+            // Chromium can send one JPEG from the previous surface (even
+            // with the new dimensions in metadata). Never stretch it under
+            // the pointer. The frame was already acknowledged in event().
+            if !self.size.accepts_frame(image.dimensions()) {
+                return Ok(());
+            }
             self.out.update(|u| u.frame = Some(image));
             self.next_frame = Instant::now() + Duration::from_millis(28);
         }
@@ -632,6 +643,18 @@ mod tests {
         let size = Size::from_view(500., 800., 125);
         assert_eq!(size.css(), [400, 640]);
         assert_eq!(size.at(250., 200., 500., 800.), [200., 160.]);
+    }
+
+    #[test]
+    fn only_a_frame_for_the_current_surface_is_presented() {
+        let size = Size::from_view(640., 480., 100);
+        assert!(size.accepts_frame((640, 480)));
+        assert!(!size.accepts_frame((640, 405)));
+        let fractional = Size::from_view(639., 479., 125);
+        assert!(fractional.accepts_frame((638, 479)));
+        assert!(!fractional.accepts_frame((511, 383)));
+        let zoomed = Size::from_view(640., 480., 200);
+        assert!(zoomed.accepts_frame((640, 480)));
     }
 
     #[test]

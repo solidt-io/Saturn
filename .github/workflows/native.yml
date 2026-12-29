@@ -59,6 +59,14 @@ jobs:
             . -> target
             prototypes/rune -> target
             clients/spaces -> ../../prototypes/rune/target
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Exercise offline Artifacts reviews, mobile layouts and exported files
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runner" --ignore-scripts --no-save playwright@1.64.1
+          export NODE_PATH="$RUNNER_TEMP/runner/node_modules"
+          SATURN_E2E_EXECUTABLE="$(command -v google-chrome)" node --test prototypes/artifacts/test.mjs
       - name: Install native window test tools
         run: |
           sudo apt-get update
@@ -67,6 +75,9 @@ jobs:
       - name: Test the nested Rune workspace and the shared document renderer
         run: |
           cargo test --locked --manifest-path prototypes/rune/Cargo.toml --bin saturn-rune-demo
+          NODE_PATH="$RUNNER_TEMP/runner/node_modules" SATURN_E2E_EXECUTABLE="$(command -v google-chrome)" \
+            cargo test --locked --manifest-path prototypes/rune/Cargo.toml --bin saturn-rune-demo \
+              design::tests::browser_variant_roundtrip -- --ignored --exact
           cargo test --locked --manifest-path clients/design/Cargo.toml --target-dir prototypes/rune/target
           cargo test --locked --manifest-path clients/spaces/Cargo.toml --target-dir prototypes/rune/target --lib
       - name: Build the native archive and exercise independent windows and daemons

@@ -92,6 +92,15 @@ def exercise(args, ws, ui, project, thread, strokes):
     status("Revision 6")
     ui.press("design-proposals")
     ui.show("design-proposal")
+    ui.press("design-compare")
+    ui.show("design-compare-saved")
+    ui.show("design-compare-candidate")
+    ui.press("design-compare-target")
+    ui.show("design-compare-reply")
+    assert current()["version"] == 6 and not any(
+        "I compared proposal" in item.get("text", "") for item in call(ws, "chat.get", id=thread)["items"]
+    )
+    ui.press("design-compare")
     ui.press("design-HTML")
     wait_for(win, lambda e: "Five changes" in e.get("design-html", {}).get("text", ""), "proposal preview")
     ui.press("design-accept")

@@ -5,7 +5,7 @@ use crate::{
 };
 use rune_ui::{Drag, Phase, ScrollSpec, TextStyle, canvas, col, row, text_input};
 
-fn button(
+pub(super) fn button(
     t: &Appearance,
     id: &str,
     name: &str,
@@ -120,6 +120,22 @@ fn header(s: &State) -> El {
             false,
             |s, _| history(s),
         ))
+        .child(button(
+            t,
+            "artifacts",
+            "Export Artifacts",
+            artifacts::can_export(s),
+            false,
+            artifacts::export,
+        ))
+        .child(button(
+            t,
+            "variant",
+            "Import variant",
+            can_review,
+            false,
+            artifacts::import,
+        ))
         .child(
             label(&status, 13., 400., t.muted)
                 .key("design-status")
@@ -173,14 +189,28 @@ fn review_bar(s: &State, r: &Review) -> El {
             t.muted,
         ))
     };
-    bar = bar.child(spring()).child(button(
-        t,
-        "latest",
-        "Back to latest",
-        !d.busy,
-        false,
-        |s, _| finish(s, false),
-    ));
+    bar = bar
+        .child(spring())
+        .child(button(
+            t,
+            "compare",
+            if d.comparing {
+                "Show source"
+            } else {
+                "Compare"
+            },
+            !d.busy,
+            false,
+            |s, _| s.design.comparing = !s.design.comparing,
+        ))
+        .child(button(
+            t,
+            "latest",
+            "Back to latest",
+            !d.busy,
+            false,
+            |s, _| finish(s, false),
+        ));
     if r.proposal.is_some() {
         bar = bar.child(button(
             t,
@@ -678,7 +708,11 @@ pub(super) fn render(s: &State, _cx: &mut Cx<State>) -> El {
     if let Some(error) = &d.error {
         page = page.child(label(error, 13., 400., t.waiting).role("alert").wrap());
     }
-    if let Some(edit) = d.editor() {
+    if d.comparing
+        && let (Some(review), Some(saved)) = (&d.review, d.draft())
+    {
+        page = page.child(compare::render(s, review, saved, d.width < 760.));
+    } else if let Some(edit) = d.editor() {
         let stack = d.width < 760.;
         let left = work(s, edit);
         let body = if stack {

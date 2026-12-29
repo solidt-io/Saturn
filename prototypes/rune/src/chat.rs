@@ -238,6 +238,17 @@ pub(crate) fn insert_dictation(s: &mut State, text: &str, tx: &mut Tx) {
     }
 }
 
+/// Review prompts belong after the current draft. An old selection in the
+/// composer must never cause a user's text to be replaced.
+pub(crate) fn append_draft(s: &mut State, text: &str, tx: &mut Tx) {
+    if current(s).is_some() {
+        let draft = &mut current_mut(s).draft;
+        let end = draft.text.len();
+        draft.set_selection(end, end);
+        insert(s, text, tx);
+    }
+}
+
 pub fn insert(s: &mut State, text: &str, tx: &mut Tx) {
     if current(s).is_some() {
         let thread = current_mut(s);

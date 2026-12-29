@@ -333,3 +333,177 @@ fn a_failed_or_invalid_reload_does_not_destroy_the_original_draft() {
         assert!(!s.design.drafts.contains_key(&project));
     });
 }
+
+#[test]
+fn comparing_and_drafting_feedback_never_publishes_or_sends() {
+    fn messages(rt: &mut Runtime<State>) -> Value {
+        rt.state
+            .memory
+            .as_mut()
+            .unwrap()
+            .call("chat.get", &json!({"id":"0"}))
+            .0
+            .unwrap()["items"]
+            .take()
+    }
+    let mut rt = window();
+    let before = messages(&mut rt);
+    click(&mut rt, "design-proposals");
+    click(&mut rt, "design-compare");
+    assert!(rt.find("design-compare-saved").is_some());
+    assert!(rt.find("design-compare-candidate").is_some());
+    click(&mut rt, "design-compare-target");
+    let reference = rt.state.design.reference.clone().unwrap();
+    click(&mut rt, "design-compare-reply");
+    assert_ne!(rt.state.page, "design");
+    assert_eq!(rt.state.active.as_deref(), Some("0"));
+    assert_eq!(messages(&mut rt), before);
+    assert_eq!(rt.state.design.draft().unwrap().base.version, 2);
+    assert!(!rt.state.design.dirty());
+    // Sending here is an explicit test gesture using the in-memory sample.
+    click(&mut rt, "chat-send");
+    let after = messages(&mut rt);
+    let text = after.as_array().unwrap().last().unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(text.contains("proposal #1 based on revision 2"), "{text}");
+    assert!(text.contains(&format!("element #{reference}")));
+}
+
+#[test]
+fn review_never_redirects_feedback_when_the_proposal_thread_is_missing() {
+    let mut rt = window();
+    click(&mut rt, "design-proposals");
+    click(&mut rt, "design-compare");
+    rt.update(|s, tx| {
+        s.design.proposals[0].session = "unavailable".into();
+        compare::reply(s, tx);
+    });
+    settle(&mut rt);
+    assert!(rt.find("design-compare-reply").is_none());
+    assert!(rt.find("design-compare-copy").is_some());
+    assert_eq!(rt.state.page, "design");
+    assert!(!rt.state.design.dirty());
+    click(&mut rt, "design-latest");
+    click(&mut rt, "design-history");
+    click(&mut rt, "design-compare");
+    assert!(rt.find("design-compare-saved").is_some());
+    assert!(rt.find("design-compare-reply").is_none());
+}
+
+fn exported(rt: &mut Runtime<State>, path: &std::path::Path) -> serde_json::Value {
+    click(rt, "design-artifacts");
+    assert_eq!(rt.file_dialog().unwrap().0, rune_ui::FileDialogKind::Save);
+    rt.resolve_file_dialog(Some(path.to_owned())).unwrap();
+    settle(rt);
+    let html = std::fs::read_to_string(path).unwrap();
+    let data = html
+        .split_once(r#"<script id="workspace" type="application/json">"#)
+        .unwrap()
+        .1
+        .split_once("</script>")
+        .unwrap()
+        .0;
+    serde_json::from_str(data).unwrap()
+}
+
+#[test]
+fn export_cannot_close_the_data_block_or_overwrite_a_local_file() {
+    let mut rt = window();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("review.html");
+    let payload = r#"</script><script>window.injected=true</script>&<p>'""#;
+    let draft = rt.state.design.draft_mut().unwrap();
+    draft.edit.html.text = payload.into();
+    draft.dirty = true;
+    let review = exported(&mut rt, &path);
+    assert_eq!(review["variants"][1]["doc"]["html"], payload);
+    assert_eq!(review["format"], "saturn.artifacts.v1");
+    assert!(review.get("session").is_none());
+    let html = std::fs::read_to_string(&path).unwrap();
+    assert!(!html.contains(payload));
+    std::fs::write(&path, "keep").unwrap();
+    click(&mut rt, "design-artifacts");
+    rt.resolve_file_dialog(Some(path.clone())).unwrap();
+    settle(&mut rt);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "keep");
+    assert!(rt.state.error.is_some());
+    assert!(rt.state.design.dirty());
+}
+
+#[test]
+fn local_variant_roundtrip_checks_origin_and_never_publishes_or_accepts() {
+    let mut rt = window();
+    let dir = tempfile::tempdir().unwrap();
+    click(&mut rt, "design-proposals");
+    let review = exported(&mut rt, &dir.path().join("review.html"));
+    assert_eq!(review["variants"][1]["title"], "Proposal #1");
+    click(&mut rt, "design-latest");
+    let path = dir.path().join("variant.json");
+    let mut variant = json!({"format":"saturn.variant.v1", "origin":review["origin"],"doc":review["variants"][1]["doc"]});
+    let save = |item: &Value| std::fs::write(&path, serde_json::to_vec(item).unwrap()).unwrap();
+    let open = |rt: &mut Runtime<State>| {
+        click(rt, "design-variant");
+        assert_eq!(rt.file_dialog().unwrap().0, rune_ui::FileDialogKind::Open);
+        rt.state.design.epoch += 1; // conditional refresh while the picker is open
+        rt.resolve_file_dialog(Some(path.clone())).unwrap();
+        settle(rt);
+    };
+    variant["origin"] = json!("another-workspace");
+    save(&variant);
+    open(&mut rt);
+    assert!(rt.state.error.take().unwrap().contains("differs"));
+    assert!(!rt.state.design.dirty());
+    variant["origin"] = review["origin"].clone();
+    variant["doc"]["version"] = json!(4);
+    save(&variant);
+    open(&mut rt);
+    assert!(rt.state.error.take().unwrap().contains("differs"));
+    variant["doc"]["version"] = json!(2);
+    save(&variant);
+    open(&mut rt);
+    let draft = rt.state.design.draft().unwrap();
+    assert!(draft.dirty && draft.proposal.is_none());
+    assert_eq!(draft.base.version, 2);
+    assert!(draft.edit.html.text.contains("Open project"));
+    assert!(draft.base.html.contains("New project"));
+    assert_eq!(rt.state.design.proposals.len(), 1);
+}
+
+#[test]
+#[ignore = "requires Node, Playwright and a sandboxed Chromium executable"]
+fn browser_variant_roundtrip() {
+    let mut rt = window();
+    let dir = tempfile::tempdir().unwrap();
+    let html = dir.path().join("review.html");
+    let variant = dir.path().join("variant.json");
+    click(&mut rt, "design-proposals");
+    let original = exported(&mut rt, &html);
+    click(&mut rt, "design-latest");
+    let status = std::process::Command::new("node")
+        .args([
+            "--test",
+            "--test-name-pattern=Native",
+            "../artifacts/test.mjs",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env("SATURN_ARTIFACT_REVIEW", &html)
+        .env("SATURN_ARTIFACT_VARIANT", &variant)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    click(&mut rt, "design-variant");
+    rt.resolve_file_dialog(Some(variant)).unwrap();
+    settle(&mut rt);
+    assert!(rt.state.error.is_none(), "{:?}", rt.state.error);
+    let draft = rt.state.design.draft().unwrap();
+    assert!(draft.dirty && draft.proposal.is_none());
+    assert_eq!(draft.base.version, 2);
+    assert!(draft.base.html.contains("New project"));
+    assert!(draft.edit.html.text.contains("Select a project"));
+    let edited = serde_json::to_value(draft.edit.document()).unwrap();
+    for field in ["css", "strokes", "purposes"] {
+        assert_eq!(edited[field], original["variants"][1]["doc"][field]);
+    }
+    assert_eq!(rt.state.design.proposals.len(), 1);
+}

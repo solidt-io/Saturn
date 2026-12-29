@@ -2,6 +2,8 @@
 
 The bundled [Design canvas package](../packages/rune/design/plugin.toml) contributes the desktop view, design actions and MCP tools. The project's machine owns the published document, proposals and history. The [desktop](../prototypes/rune/src/design.rs) and [tablet](../clients/mobile/src/review.rs) use a shared [document model and renderer](../clients/design/src/). Each client keeps its own unpublished edits in memory. Save before quitting.
 
+For side-by-side comparison, feedback and browser-sized previews, see [Review with Artifacts](rune-artifacts.md). Use **Export Artifacts** to save an offline HTML copy. Open **Import variant** from a clean design to bring a chosen version back as a local draft.
+
 ## Working on a design
 
 1. Open **Design** and choose the project. Its published revision appears next to **Save design**. Desktop HTML and CSS edits update the preview immediately. Tablet users can inspect both sources.

@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src about: 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Saturn · Artifacts</title>
+<style>
+:root{color-scheme:dark;--base:#141619;--surface:#1b1e22;--line:#32353b;--muted:#a3a9b3;--ink:#f6f7fa;--mint:#b6edca;--green:#253b34;--focus:#b8d7fc;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--ink);font:14px/1.5 system-ui,-apple-system,sans-serif}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select,.file{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:36px;border-radius:8px;padding:7px 12px;border:1px solid var(--line);background:var(--surface);cursor:pointer;font-size:13px;font-weight:510;transition:background .12s}
+button:hover,select:hover,.file:hover{background:#2b3036}
+button:disabled{opacity:.55;cursor:default}
+.primary,.primary:hover{color:#102f23;background:var(--mint);border-color:transparent;font-weight:650}
+:is(button,input,textarea,select,.pin-target):focus-visible{outline:2px solid var(--focus);outline-offset:3px}
+button svg,.file svg{width:16px;height:16px}
+button[aria-pressed=true]{color:var(--mint);background:var(--green);border-color:#496459}
+.ghost{background:none;border-color:transparent;color:var(--muted)}
+[hidden]{display:none!important}
+small,.subtle{color:var(--muted);font-size:12px}
+h1,h2,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:17px;font-weight:600;letter-spacing:-.4px}
+h2{font-size:14px;font-weight:600}
+kbd{font:500 11px var(--mono);color:var(--muted);border:1px solid #444953;padding:2px 5px;border-radius:5px}
+.wrap{max-width:1700px;margin:auto;padding:0 clamp(12px,3%,40px) 25px}
+.bar{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.push{margin-left:auto}
+.top{min-height:73px;padding:14px 0;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;letter-spacing:-.3px;font-size:15px;margin-right:10px}
+.brand svg{height:30px;width:33px;color:var(--mint)}
+.brand i{font-style:normal;color:#696d76;margin:0 5px}
+.status{color:var(--muted);font-size:12px}
+.status::before{display:inline-block;content:"";background:var(--mint);border-radius:100%;width:6px;height:6px;margin-right:7px;vertical-align:2px}
+.toolbar{padding:18px 0;gap:10px}
+.group{display:inline-flex;gap:2px;flex-wrap:wrap;align-items:center;padding:3px;background:#0d0f11;border-radius:10px}
+.group button{border:0;min-height:32px;padding:6px 11px;color:var(--muted);background:transparent}
+.group button:hover{color:white;background:#23272b}
+.group button[aria-pressed=true]{color:white;background:#33363c;box-shadow:0 2px 3px #0005}
+#versions{max-width:100%;padding-bottom:2px;display:flex;flex-wrap:wrap;gap:5px}
+.version{gap:9px;border-color:transparent;background:none;max-width:245px;color:#bec2cb;min-height:42px}
+.version span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.badge{font:bold 12px var(--mono);background:#33383f;border-radius:5px;padding:5px 7px;color:var(--ink)}
+[aria-pressed=true] .badge,.tag{background:var(--mint);color:#183226}
+.tag{border-radius:4px;padding:2px 6px;font:bold 12px var(--mono)}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) 286px;border-radius:15px;border:1px solid var(--line);overflow:hidden}
+.stage{display:grid;grid-template-columns:minmax(0,1fr);align-content:center;gap:20px;min-height:490px;padding:18px 22px 24px;background-image:radial-gradient(#393d42 1px,transparent 1px);background-size:18px 18px;background-color:#101215}
+.stage.split{grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
+.art{min-width:0;align-self:start}
+#quickNote{display:none}
+#review .actions{display:grid;gap:8px}
+.scroll{overflow:auto;max-height:850px;overscroll-behavior:contain}
+.rescale{padding:3px 7px;font:11px var(--mono);min-height:26px;color:#cdd4d9}
+.caption span{min-width:0}
+#current{align-self:flex-start;margin-top:3px}
+#heading{min-width:0;flex:1}
+#review .note span{white-space:pre-wrap}
+.caption{display:flex;flex-wrap:wrap;align-items:center;gap:8px;color:#e0e5e9;font-size:13px;font-weight:550;margin:0 auto 13px;overflow-wrap:anywhere}
+.caption small{margin-left:auto;font:11px var(--mono);color:#b3b9c3}
+.paper{position:relative;overflow:hidden;border-radius:10px;box-shadow:0 3px 6px #0003,0 16px 38px #0003;background:white;margin:auto;isolation:isolate}
+.paper iframe{border:0;display:block;position:absolute;inset:0;transform-origin:top left;background:#fff;color-scheme:light}
+.paper svg,.pin-target{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.pin-target{cursor:crosshair;outline-offset:-3px!important;pointer-events:auto;background:#aeeec310}
+.pin{font:700 12px var(--mono);padding:0;min-height:0;width:27px;height:27px;position:absolute;border-radius:100% 100% 100% 2px;transform:translate(-3px,-100%);background:#266249;color:white;border:2px solid white;box-shadow:0 2px 4px #0004}
+.pin:hover{background:#0b4d32}
+.pin.pending{background:#266299;pointer-events:none}
+#review{background:var(--surface);padding:18px;min-width:0;border-left:1px solid var(--line)}
+#review .bar{margin-bottom:13px}
+#review button{width:100%}
+#review p{color:#bdc3cb;font-size:13px;margin:9px 0 16px}
+#review hr{margin:19px 0;border:0;border-top:1px solid var(--line)}
+.note{display:flex;flex-direction:column;align-items:stretch;text-align:left;overflow-wrap:anywhere;color:#f4f4f4;margin-top:8px;background:#22262a}
+.note small{font:11px/1.5 var(--mono);color:var(--mint)}
+.description{color:var(--muted);overflow-wrap:anywhere;font-size:12px}
+#notes{max-height:340px;overflow:auto;overscroll-behavior:contain}
+details{margin-top:12px}
+summary{cursor:pointer}
+footer{padding-top:15px}
+footer small{max-width:700px}
+dialog{background:var(--surface);color:var(--ink);padding:20px;border:1px solid #434951;box-shadow:0 24px 80px #0007;border-radius:16px;max-width:min(96%,590px);width:100%;max-height:95%;overflow:auto}
+dialog::backdrop{background:#0009;backdrop-filter:blur(4px)}
+dialog p{margin:12px 0}
+dialog form{display:grid;gap:13px}
+input[type=text],textarea{display:block;width:100%;border:1px solid #393d45;background:#111316;padding:10px 12px;border-radius:9px;resize:vertical;font-size:14px}
+label textarea,label input{margin-top:5px}
+#editor{max-width:min(96%,1250px)}
+#editor section{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px}
+#editor textarea{font:13px/1.55 var(--mono);tab-size:2;min-height:172px;white-space:pre;overflow:auto}
+#editor .preview{align-content:center}
+#editor label{display:block;font-size:12px;color:#c5c8cd}
+#editor input,#editor textarea{color:var(--ink)}
+#editor .error{color:#ffbfa2}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);border-radius:11px;background:#edf5ee;color:#192f26;padding:12px 18px;font-weight:550;box-shadow:0 6px 22px #0004;z-index:5;max-width:92%}
+#toast:empty{display:none}
+@media(max-width:1040px){
+  .workspace{grid-template-columns:minmax(0,1fr)}
+  #quickNote{display:inline-flex}
+  #review button#annotate{display:none}
+  #review{border-left:0;border-top:1px solid var(--line)}
+  #review .actions{display:flex;flex-wrap:wrap;gap:8px}
+  #review .actions button{width:auto;flex-grow:1}
+  #review hr{margin:13px 0}
+  .stage{min-height:290px}
+}
+@media(max-width:730px){
+  .stage.split,#editor section{grid-template-columns:minmax(0,1fr)}
+  .stage{padding:14px 12px 18px}
+  .top{padding:10px 0;gap:10px}
+  .top .push{width:100%;margin:0}
+  .version{padding:5px 6px;font-size:12px;gap:6px;max-width:170px}
+  .toolbar{padding:12px 0;gap:8px}
+  .toolbar .push,.toolbar .group{margin:0}
+  .toolbar .group button{font-size:12px;padding:6px 8px}
+  .toolbar{gap:6px}
+  #compare svg{display:none}
+  #quickNote{padding:7px 9px}
+  .status{font-size:11px}
+  .scroll{max-height:700px}
+  .rescale{min-height:34px}
+  button,select,.file{min-height:40px;padding:8px 10px}
+  #review{padding:14px}
+  .caption{margin-bottom:10px}
+  footer .push{margin-left:0}
+  #keys{display:none}
+  dialog{padding:15px}
+  #editor textarea{min-height:120px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="bar top">
+  <div class="brand">
+    <svg viewBox="0 0 34 28" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="17" cy="14" r="10.5"/><path d="M6.5 13C-17 33 46 7 28 7M7 17Q18 14 26 9"/></svg>
+    <strong>Saturn <i>/</i> Artifacts</strong>
+  </div>
+  <span class="status" id="status">Local review</span>
+  <div class="bar push">
+    <button id="open" class="ghost">Open review</button>
+    <input type="file" id="source" accept=".json,application/json" hidden>
+    <button id="save">Save review</button>
+    <button id="handoff" class="primary" aria-keyshortcuts="h">Draft feedback <span aria-hidden="true">↗</span></button>
+  </div>
+</header>
+<nav class="bar toolbar" aria-label="Versions and preview">
+  <div id="versions"></div>
+  <div class="group push" aria-label="Canvas width" id="devices">
+    <button data-width="1200" aria-keyshortcuts="1" title="Desktop · 1200 × 800">Desktop</button>
+    <button data-width="768" aria-keyshortcuts="2" title="Tablet · 768 × 960">Tablet</button>
+    <button data-width="390" aria-keyshortcuts="3" title="Phone · 390 × 844">Phone</button>
+  </div>
+  <button id="compare" aria-keyshortcuts="c" aria-pressed="false">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="1.5" y="3" width="17" height="14" rx="2"/><path d="M10 3V17"/></svg>
+    Compare
+  </button>
+  <button id="quickNote" aria-label="Pin a note" aria-pressed="false">+ Note</button>
+  <select id="baseline" aria-label="Compare with" hidden></select>
+</nav>
+<main class="workspace">
+  <section class="stage" id="stage" aria-label="Preview"></section>
+  <aside id="review">
+    <div class="bar"><span class="tag" id="current"></span><h2 id="heading"></h2></div>
+    <div id="examples" hidden>
+      <label class="bar" for="state">Test case
+        <select id="state" class="push" lang="da"><option value="missing">Svar mangler</option><option value="accepted">Bekræftet</option><option value="offline">Afbrudt</option></select>
+      </label>
+      <p>Example data only. Try selecting a matching amount or change the test case.</p>
+    </div>
+    <div class="actions">
+      <button id="edit" aria-keyshortcuts="e">Edit a new version</button>
+      <button id="export" hidden>Export variant</button>
+      <button id="portable" title="Copy the page, all sources, versions and feedback to one file">Download as HTML</button>
+    </div>
+    <details id="purposes" hidden><summary>Element notes</summary><div class="description"></div></details>
+    <hr>
+    <div class="bar"><h2>Feedback</h2><small id="count" class="push"></small></div>
+    <button id="annotate" aria-keyshortcuts="n" aria-pressed="false">
+      <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M5 14H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-6l-5 3Z"/><path d="M10 6v5M7.5 8.5h5"/></svg>
+      Pin a note
+    </button>
+    <p id="guide"></p>
+    <div id="notes"></div>
+  </aside>
+</main>
+<footer class="bar">
+  <small id="info">Local session. Save a review to keep its versions and notes. Preview scripts and external resources are disabled.</small>
+  <small id="keys" class="push"><kbd>[</kbd> <kbd>]</kbd> Version &nbsp; <kbd>1–3</kbd> Size &nbsp; <kbd>C</kbd> Compare &nbsp; <kbd>N</kbd> Note &nbsp; <kbd>E</kbd> Edit</small>
+</footer>
+</div>
+<dialog id="comment" aria-labelledby="anchor">
+  <form>
+    <h1 id="anchor"></h1>
+    <textarea id="text" aria-label="Feedback" rows="4" maxlength="2000" placeholder="What should change here?" required></textarea>
+    <div class="bar"><button type="button" class="ghost" id="remove">Delete note</button><button type="button" class="push" data-close>Cancel</button><button class="primary">Save note</button></div>
+  </form>
+</dialog>
+<dialog id="editor" aria-labelledby="editTitle">
+  <form>
+    <div class="bar"><h1 id="editTitle"></h1><small>Static HTML and CSS · no scripts, embeds or remote assets</small></div>
+    <section>
+      <div>
+        <label>Version name<input id="name" type="text" required maxlength="60"></label>
+        <label>HTML<textarea id="html" spellcheck="false" rows="10" maxlength="1000000"></textarea></label>
+        <label>CSS<textarea id="css" spellcheck="false" rows="10" maxlength="1000000"></textarea></label>
+      </div>
+      <div class="preview" id="preview"></div>
+    </section>
+    <div class="bar"><span class="error" role="alert"></span><button type="button" class="push" data-close>Cancel</button><button id="fork" class="primary">Save version</button></div>
+  </form>
+</dialog>
+<dialog id="draft" aria-labelledby="draftTitle">
+  <h1 id="draftTitle">Feedback draft</h1>
+  <p class="subtle">Edit before sharing. Only the text below is copied. Nothing is sent to an agent.</p>
+  <textarea id="message" aria-label="Draft feedback" rows="10"></textarea>
+  <div class="bar" style="margin-top:14px"><button data-close>Close</button><button id="copy" class="push primary">Copy draft</button></div>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script id="workspace" type="application/json">null</script>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const make = (name,cls,value) => {
+  const item=document.createElement(name);
+  if(cls) item.className=cls;
+  if(value!==undefined) item.textContent=value;
+  return item;
+};
+const dimensions = new Map([[1200,800],[768,960],[390,844]]);
+const labels = {missing:'Svar mangler',accepted:'Bekræftet',offline:'Afbrudt'};
+const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length;
+const sizes = [...dimensions.keys()];
+const maxBytes=12_000_000;
+const widthOf = () => window.innerWidth<590 ? 390 : 1200;
+let width=widthOf(), state='missing', comparing=false, baseline='', pinning=false, pending=null, editing='', changed=false;
+let toastTimer;
+function notify(msg) {
+  $('toast').textContent=msg;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>$('toast').textContent='',4700);
+}
+
+// The example is a local decision aid with simulated data. No payment API.
+function example(key,scenario) {
+  const match=key==='B';
+  const accepted=scenario==='accepted',offline=scenario==='offline';
+  const amount='<label class="choice"><input name="payment" type="radio"><span><strong>450,00 kr.</strong><small>14. juni kl. 12.46 · R-018</small></span><b>Samme beløb</b></label>';
+  const other='<label class="choice wrong"><input name="payment" type="radio" disabled><span><strong>250,00 kr.</strong><small>14. juni kl. 13.04 · R-019</small></span><b>Andet beløb</b></label>';
+  const none='<label class="choice none"><input name="payment" type="radio"><span><strong>Ingen af dem passer</strong><small>Vælg kun dette, hvis pengene ikke blev sendt.</small></span></label>';
+  const rows=offline ? '<section role="status">Forbindelsen er afbrudt. Tilslut betalingskontoen igen for at se refusionerne.</section>' :
+    (match ? amount+other : other+amount)+(accepted?'':none);
+  const title=match ? 'Find refusionen på 450 kr.' : 'Afstem en kortrefusion';
+  const subtitle=offline ? 'Vi kan ikke hente betalinger lige nu.' : accepted ?
+    'SumUp har bekræftet refusionen. Vælg den tilsvarende post.' :
+    'Vi mangler svar fra SumUp. Hvilken post hører til din refusion fra kl. 12.45?';
+  const html='<main lang="da"><header><span>◈ &nbsp; Betalinger</span><small>Testdata</small></header>'+
+    '<article><div class="icon">↶</div><h1 id="title">'+title+'</h1><p>'+subtitle+'</p>'+
+    '<div class="items" id="payments">'+rows+'</div>'+
+    (offline?'':'<input type="checkbox" id="confirm"><label id="action" for="confirm">Vis mit valg <span>→</span></label>'+
+      '<section class="summary"><strong>Dit valg er markeret.</strong> Kun en prøve. Der er ikke flyttet penge.</section>')+
+    '</article></main>';
+  const css=[
+    'body{background:#fcf8f9;color:#2a2228;font-family:system-ui,sans-serif}',
+    'header{display:flex;align-items:center;justify-content:space-between;font-size:17px;font-weight:650;color:#7a2e62;background:white;padding:18px 5%;border-bottom:1px solid #ecdee7}',
+    'article{width:min(95%,550px);margin:5% auto 16px;padding:35px;background:white;border-radius:22px;border:1px solid #ecdee7;box-shadow:0 12px 40px #52264410}',
+    '.icon{width:44px;height:44px;display:grid;place-items:center;font-size:28px;background:#f3e2ed;color:#7a2e62;border-radius:14px}',
+    'h1{font-size:28px;line-height:1.16;letter-spacing:-.8px;margin:17px 0 9px} p,small{color:#6f6069}',
+    'p{font-size:15px;line-height:1.5;margin:0 0 24px} small{display:block;font-weight:430;font-size:13px;margin-top:3px}',
+    '.choice{display:flex;align-items:center;gap:12px;padding:16px 13px;border:1px solid #e6d9e1;border-radius:13px;cursor:pointer;margin:9px 0;font-size:16px}',
+    '.choice input{margin:0;width:18px;height:18px;flex-shrink:0;accent-color:#7a2e62}',
+    '.wrong{color:#766c72;cursor:default;background:#faf9fa}.wrong b{background:#f3f0f3;color:#786573}',
+    '.choice:has(:checked){background:#fcf3fa;border-color:#7a2e62;box-shadow:inset 0 0 0 1px #7a2e62}',
+    'b{margin-left:auto;background:#e4f2e8;color:#32694b;font-size:12px;font-weight:600;white-space:nowrap;border-radius:7px;padding:5px 9px}',
+    '.none{border:0;font-size:14px}.none small{font-size:12px}',
+    '#action{display:flex;align-items:center;justify-content:space-between;gap:10px;font-weight:630;line-height:1.35;padding:15px 20px;border-radius:12px;color:white;background:#7a2e62;opacity:.46;pointer-events:none;margin-top:20px}',
+    'article:has(input[type=radio]:checked) #action{opacity:1;pointer-events:auto;cursor:pointer}',
+    '#confirm,.summary{display:none} #confirm:checked ~ .summary{display:block}section{font-size:14px;line-height:1.5;background:#f3e9ec;padding:16px;border-radius:12px;margin:12px 0 0}',
+    '@media(max-width:550px){article{padding:21px 17px;margin:14px auto} h1{font-size:24px} header{padding:14px 5%} .choice{padding:13px 10px;gap:9px;flex-wrap:wrap}b{margin-left:27px}.none{padding:10px 0}.none span{flex:1} small{font-size:12px}}',
+    match?'':'b,.icon{display:none}.choice{border:0;border-bottom:1px solid #e6d9e1;border-radius:0}article{border-radius:8px;box-shadow:none}'
+  ].join('\n');
+  return {version:0,html,css,strokes:[],purposes:{title:'State the amount up front.',payments:'Only a matching amount is eligible.'}};
+}
+function demo() {
+  const variants=['A','B'].map((key,i)=>({key,title:i?'Match by amount':'By date',example:true,doc:example(key,'missing')}));
+  return {format:'saturn.artifacts.v1',origin:'',variants,notes:[],selected:'B'};
+}
+function requireValue(test) {
+  if(!test) throw new Error('Choose a valid Saturn review, up to 12 MB.');
+}
+const str=(v,max)=>typeof v==='string' && v.length<=max;
+function parse(value) {
+  requireValue(value && value.format==='saturn.artifacts.v1' && bytes(value)<=maxBytes);
+  const {origin='',variants,notes,selected}=value;
+  requireValue(origin==='' || (str(origin,64) && /^[a-f0-9]{64}$/.test(origin)));
+  requireValue(Array.isArray(variants) && variants.length>0 && variants.length<=60);
+  const keys=new Set();
+  const result=variants.map(({key,title,doc,example=false})=>{
+    requireValue(str(key,4) && /^[AB]([2-9]|[1-9]\d)?$/.test(key) && !keys.has(key));
+    keys.add(key);
+    requireValue(str(title,100) && typeof example==='boolean' && (!example || (!origin && ['A','B'].includes(key))));
+    requireValue(Number.isSafeInteger(doc.version) && doc.version>=0 && str(doc.html,1e6) && str(doc.css,1e6) && bytes(doc)<=1e6);
+    requireValue(doc.purposes && typeof doc.purposes==='object' && !Array.isArray(doc.purposes));
+    const purposes=Object.entries(doc.purposes);
+    requireValue(purposes.length<=500 && purposes.every(([id,text])=>str(id,128)&&str(text,4096)));
+    let points=0;
+    requireValue(Array.isArray(doc.strokes) && doc.strokes.length<=500);
+    for(const stroke of doc.strokes) {
+      requireValue(Array.isArray(stroke) && (points+=stroke.length)<=30_000);
+      for(const point of stroke) requireValue(Array.isArray(point) && point.length===2 &&
+        point.every((x,i)=>Number.isInteger(x)&&x>=0&&x<=(i?800:1200)));
+    }
+    const {version,html,css,strokes}=doc;
+    return {key,title,example,doc:{version,html,css,strokes,purposes:Object.fromEntries(purposes)}};
+  });
+  requireValue(keys.has('A') && keys.has(selected) && Array.isArray(notes) && notes.length<=500);
+  const annotations=notes.map(({key,width:w,x,y,text,scenario})=>{
+    requireValue(keys.has(key) && dimensions.has(w) && Number.isInteger(x) && Number.isInteger(y));
+    requireValue(x>=0 && x<w && y>=0 && y<dimensions.get(w) && str(text,2000));
+    requireValue(scenario==='' || (str(scenario,10)&&Object.hasOwn(labels,scenario)));
+    return {key,width:w,x,y,text,scenario};
+  });
+  return {format:value.format,origin,variants:result,notes:annotations,selected};
+}
+
+// Parse into inert template contents. Rebuild the small set of static nodes,
+// without URL attributes, forms, foreign namespaces, embedded pages or events.
+// The opaque, scriptless frame also has its own deny-by-default resource policy.
+const allowed=new Set(('main header footer nav div span a article aside section p small b i strong em mark '+
+  'h1 h2 h3 h4 h5 h6 hr br pre code blockquote del ins sub sup kbd ul ol li dl dt dd figure figcaption '+
+  'table caption thead tbody tr th td tfoot details summary label input button select option progress meter time').split(' '));
+const attrs=new Set('id class style lang dir title role aria-label aria-hidden checked disabled selected open colspan rowspan value for name min max'.split(' '));
+function inert(doc) {
+  const template=document.createElement('template');
+  template.innerHTML=doc.html;
+  const content=document.createElement('div');
+  let budget=6000, stripped=false;
+  function collect(root,dest,depth) {
+    for(const node of root.childNodes) {
+      if(--budget<0 || depth>70){stripped=true;break;}
+      if(node.nodeType===3){dest.append(document.createTextNode(node.data));continue;}
+      if(node.nodeType!==1)continue;
+      const name=node.localName;
+      if(node.namespaceURI!=='http://www.w3.org/1999/xhtml' || !allowed.has(name)){
+        stripped=true;continue;
+      }
+      const tag=document.createElement(name);
+      for(const attr of node.attributes){
+        if(attrs.has(attr.name)) tag.setAttribute(attr.name,attr.value);
+        else if(attr.name!=='type') stripped=true;
+      }
+      if(name==='input') {
+        tag.type=['checkbox','radio','range'].includes(node.getAttribute('type'))?node.getAttribute('type'):'text';
+        if(tag.type==='text') tag.disabled=true;
+      }
+      collect(node,tag,depth+1);
+      dest.append(tag);
+    }
+  }
+  collect(template.content,content,0);
+  const csp="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'";
+  const safeCss=doc.css.replaceAll('<','\\3c ');
+  const page='<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'">'+
+    '<style>*{box-sizing:border-box}html,body{margin:0;height:100%}body{font:16px system-ui,sans-serif;background:white;color:#17181b}button,input,select{font:inherit}\n'+
+    safeCss+'</style><body>'+content.innerHTML+'</body>';
+  return {page,stripped};
+}
+// Keep a clean copy before mounting previews, dialogs or transient input.
+// Never serialize a live preview, clipboard text or feedback draft.
+const original=document.documentElement.cloneNode(true);
+original.querySelector('#workspace').textContent='null';
+let review=parse(JSON.parse($('workspace').textContent) || demo());
+const current=()=>review.variants.find(v=>v.key===review.selected);
+const source=v=>v.example?example(v.key,state):v.doc;
+const specific=v=>v.example?state:'';
+function selectedNotes(v){
+  return review.notes.filter(n=>n.key===v.key);
+}
+
+function anchor(n){
+  return n.key+' · '+n.width+' × '+dimensions.get(n.width)+' · '+n.x+', '+n.y+(n.scenario?' · '+labels[n.scenario]:'');
+}
+function place(el,n) {
+  // Keep markers reachable even at the edges of a phone canvas.
+  el.style.left='clamp(3px,'+(100*n.x/n.width)+'%,calc(100% - 24px))';
+  el.style.top='clamp(27px,'+(100*n.y/dimensions.get(n.width))+'%,100%)';
+}
+function penLayer(strokes) {
+  const ns='http://www.w3.org/2000/svg';
+  const layer=document.createElementNS(ns,'svg');
+  layer.setAttribute('viewBox','0 0 1200 800');
+  layer.setAttribute('aria-hidden','true');
+  for(const stroke of strokes) {
+    const line=document.createElementNS(ns,'polyline');
+    line.setAttribute('points',stroke.map(p=>p.join(',')).join(' '));
+    line.setAttribute('fill','none');
+    line.setAttribute('stroke','#6751e8');
+    line.setAttribute('stroke-linecap','round');
+    line.setAttribute('stroke-width',4);
+    layer.append(line);
+  }
+  return layer;
+}
+function pinLayer(paper,v,w) {
+  if(!pinning){
+    for(const n of selectedNotes(v)) {
+      if(n.width!==w || n.scenario!==specific(v))continue;
+      const marker=make('button','pin',review.notes.indexOf(n)+1);
+      marker.title=n.text;
+      marker.setAttribute('aria-label','Open note '+marker.textContent);
+      place(marker,n);
+      marker.onclick=()=>openNote(n);
+      paper.append(marker);
+    }
+    return;
+  }
+  const layer=make('div','pin-target');
+  layer.tabIndex=0;
+  layer.setAttribute('role','button');
+  layer.setAttribute('aria-label','Place a note on '+v.key+' with the arrows and Enter');
+  const p={key:v.key,width:w,x:Math.floor(w/2),y:Math.floor(dimensions.get(w)/2),scenario:specific(v),text:''};
+  const marker=make('span','pin pending','+');
+  place(marker,p);
+  layer.append(marker);
+  function point(event){
+    const box=layer.getBoundingClientRect();
+    p.x=Math.min(w-1,Math.max(0,Math.floor(w*(event.clientX-box.left)/box.width)));
+    p.y=Math.min(dimensions.get(w)-1,Math.max(0,Math.floor(dimensions.get(w)*(event.clientY-box.top)/box.height)));
+    place(marker,p);
+  }
+  layer.onpointermove=point;
+  layer.onclick=event=>{if(event.detail)point(event);openNote(p);};
+  layer.onkeydown=e=>{
+    if(e.key==='Enter'||e.key===' '){e.preventDefault();openNote(p);return;}
+    const direction={ArrowUp:[0,-1],ArrowDown:[0,1],ArrowRight:[1,0],ArrowLeft:[-1,0]}[e.key];
+    if(!direction)return;
+    e.preventDefault();
+    const jump=e.shiftKey?1:12;
+    p.x=Math.min(w-1,Math.max(0,p.x+jump*direction[0]));
+    p.y=Math.min(dimensions.get(w)-1,Math.max(0,p.y+jump*direction[1]));
+    place(marker,p);
+  };
+  paper.append(layer);
+}
+const observer=new ResizeObserver(entries=>{
+  for(const {target} of entries){
+    const frame=target.querySelector('iframe');
+    if(!frame)continue;
+    const scale=target.dataset.full==='true'?1:Math.min(1,target.getBoundingClientRect().width/Number(frame.width));
+    frame.style.transform='scale('+scale+')';
+    target.querySelector('small').textContent=frame.width+' × '+frame.height+' · '+Math.round(scale*100)+'%';
+  }
+});
+function canvas(v,editing=false) {
+  const doc=source(v);
+  const w=width,h=dimensions.get(w);
+  const art=make('div','art'),title=make('div','caption'),paper=make('div','paper');
+  art.dataset.key=v.key;
+  title.style.maxWidth=w+'px';
+  title.append(make('span','tag',v.key),make('span','',v.title),make('small','',''));
+  paper.style.maxWidth=w+'px';
+  paper.style.aspectRatio=w+' / '+h;
+  const frame=make('iframe');
+  frame.title='Preview '+v.key;
+  frame.width=w;
+  frame.height=h;
+  frame.setAttribute('sandbox','');
+  frame.referrerPolicy='no-referrer';
+  const {page,stripped}=inert(doc);
+  frame.srcdoc=page;
+  paper.append(frame);
+  if(w===1200 && doc.strokes.length)paper.append(penLayer(doc.strokes));
+  if(!editing) pinLayer(paper,v,w);
+  const view=make('div','scroll');
+  const rescale=make('button','rescale','1:1');
+  rescale.type='button';
+  rescale.title='Toggle between actual size and fit';
+  rescale.setAttribute('aria-label','Toggle actual size of '+v.key);
+  rescale.onclick=()=>{
+    const full=art.dataset.full!=='true';
+    art.dataset.full=String(full);
+    paper.style.width=full?w+'px':'100%';
+    rescale.textContent=full?'Fit':'1:1';
+    observer.unobserve(art);
+    observer.observe(art);
+  };
+  title.append(rescale);
+  view.append(paper);
+  art.append(title,view);
+  if(stripped)art.append(make('small','','Some unsupported elements or attributes were omitted.'));
+  if(w!==1200 && doc.strokes.length)art.append(make('small','','View on Desktop to see the original pen layer.'));
+  observer.observe(art);
+  return art;
+}
+function clearCanvases(el) {
+  for(const child of el.children)observer.unobserve(child);
+  el.replaceChildren();
+}
+function select(key){
+  review.selected=key;
+  pinning=false;
+  render();
+}
+function changeSize(w) {
+  if(!dimensions.has(w)) return;
+  width=w;pinning=false;render();
+}
+function render(){
+  const v=current();
+  $('status').textContent=(review.origin?'Local review · v'+review.variants[0].doc.version:'Local demo')+(changed?' · unsaved':'');
+  $('current').textContent=v.key;
+  $('heading').textContent=v.title;
+  $('versions').replaceChildren();
+  $('baseline').replaceChildren();
+  const prior=review.variants.filter(other=>other!==v);
+  if(!prior.some(other=>other.key===baseline)) baseline=prior.at(-1)?.key || '';
+  if(!prior.length)comparing=false;
+  for(const item of review.variants){
+    const tab=make('button','version');
+    tab.append(make('b','badge',item.key),make('span','',item.title));
+    tab.title=item.title;
+    tab.dataset.key=item.key;
+    tab.setAttribute('aria-pressed',String(item===v));
+    tab.onclick=()=>select(item.key);
+    $('versions').append(tab);
+    if(item!==v)$('baseline').add(new Option('With '+item.key,item.key));
+  }
+  $('baseline').value=baseline;
+  $('baseline').hidden=!comparing||prior.length<2;
+  $('compare').disabled=!prior.length;
+  $('compare').setAttribute('aria-pressed',String(comparing));
+  for(const b of $('devices').children) b.setAttribute('aria-pressed',String(Number(b.dataset.width)===width));
+  const pair=prior.find(x=>x.key===baseline);
+  $('examples').hidden=!(v.example || (comparing && pair?.example));
+  $('state').value=state;
+  $('export').hidden=!review.origin;
+  const notes=selectedNotes(v);
+  $('count').textContent=notes.length+(notes.length===1?' note':' notes');
+  const purposes=Object.entries(source(v).purposes);
+  $('purposes').hidden=purposes.length===0;
+  $('purposes').lastElementChild.replaceChildren(...purposes.map(([id,text])=>make('p','','#'+id+' · '+text)));
+  const stage=$('stage');
+  stage.classList.toggle('split',comparing);
+  clearCanvases(stage);
+  if(comparing)stage.append(canvas(pair));
+  stage.append(canvas(v));
+  $('annotate').setAttribute('aria-pressed',String(pinning));
+  $('quickNote').setAttribute('aria-pressed',String(pinning));
+  $('quickNote').textContent=pinning?'Cancel':'+ Note';
+  $('annotate').lastChild.textContent=pinning?' Cancel note':' Pin a note';
+  $('guide').textContent=pinning?'Choose a point or move with the arrows and press Enter. Esc cancels.':
+    (notes.length?'Each note stays at its original size and position.':'Pin feedback on the preview. It stays with this version.');
+  $('notes').replaceChildren();
+  for(const note of notes){
+    const item=make('button','note');
+    item.append(make('small','',String(review.notes.indexOf(note)+1)+' · '+anchor(note)),make('span','',note.text));
+    item.onclick=()=>{width=note.width;state=note.scenario||state;select(note.key);openNote(note);};
+    $('notes').append(item);
+  }
+}
+function togglePin(){
+  pinning=!pinning;render();
+  if(pinning) $('stage').querySelector('.art:last-child .pin-target').focus();
+}
+function openNote(n) {
+  if(!review.notes.includes(n)&&review.notes.length>=500){notify('This review already has 500 notes.');return;}
+  pending=n;
+  $('anchor').textContent='Feedback · '+anchor(n);
+  $('text').value=n.text;
+  $('remove').hidden=!review.notes.includes(n);
+  $('comment').showModal();$('text').focus();
+}
+$('comment').onclose=()=>{pinning=false;pending=null;render();};
+$('comment').querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  const text=$('text').value.trim();
+  if(!text)return;
+  const updated={...pending,text};
+  const notes=review.notes.filter(n=>n!==pending);
+  if(bytes({...review,notes:[...notes,updated]})>maxBytes){$('anchor').textContent='Review size limit reached (12 MB).';return;}
+  if(!review.notes.includes(pending))review.notes.push(pending);
+  pending.text=text;
+  changed=true;
+  review.selected=pending.key;
+  $('comment').close();
+};
+$('remove').onclick=()=>{
+  review.notes=review.notes.filter(n=>n!==pending);
+  changed=true;$('comment').close();
+};
+$('compare').onclick=()=>{comparing=!comparing;pinning=false;render();};
+$('baseline').onchange=e=>{baseline=e.target.value;render();};
+$('devices').onclick=e=>changeSize(Number(e.target.closest('button')?.dataset.width));
+$('state').onchange=e=>{state=e.target.value;render();};
+$('annotate').onclick=togglePin;
+$('quickNote').onclick=togglePin;
+
+let previewTimer;
+function edited() {
+  const parent=source(current());
+  return {key:editing,title:$('name').value.trim(),doc:{...parent,html:$('html').value,css:$('css').value}};
+}
+function updatePreview() {
+  clearCanvases($('preview'));
+  const entry=edited();
+  const valid=entry.title && bytes(entry.doc)<=1e6 && bytes({...review,variants:[...review.variants,entry]})<=maxBytes;
+  $('fork').disabled=!valid;
+  $('editor').querySelector('.error').textContent=valid?'':(!entry.title?'Enter a name.':'Limit of 1 MB per version or 12 MB per review exceeded.');
+  if(valid)$('preview').append(canvas(entry,true));
+  return valid;
+}
+function edit() {
+  if(review.variants.length>=60){notify('This review already contains 60 versions.');return;}
+  const parent=current();
+  const prefix=parent.key[0];
+  let i=2;
+  while(review.variants.some(v=>v.key===prefix+i))i++;
+  editing=prefix+i;
+  const doc=source(parent);
+  $('name').value=parent.title.substring(0,60);
+  $('css').value=doc.css;
+  $('html').value=doc.html;
+  $('editTitle').textContent='New version · '+parent.key+' → '+editing;
+  $('edit').focus({preventScroll:true});
+  $('editor').showModal();updatePreview();
+  $('name').focus();$('name').select();
+}
+$('editor').oninput=()=>{
+  clearTimeout(previewTimer);
+  previewTimer=setTimeout(updatePreview,180);
+};
+$('editor').onclose=()=>{clearTimeout(previewTimer);clearCanvases($('preview'));};
+$('editor').querySelector('form').onsubmit=e=>{
+  e.preventDefault();
+  if(!updatePreview())return;
+  const entry=edited();
+  baseline=review.selected;
+  review.variants.push(entry);
+  changed=true;
+  $('editor').close();
+  select(entry.key);
+  notify('Saved '+entry.key+' in this tab. Choose Save review to keep it.');
+};
+$('edit').onclick=edit;
+function handoff() {
+  const v=current();
+  const details=selectedNotes(v).map(n=>'- '+anchor(n)+'\n  '+n.text).join('\n');
+  const label=v.key+' · '+v.title;
+  const context=review.origin?'Published design v'+review.variants[0].doc.version+'. ':'Example data. ';
+  $('message').value=context+'Please prepare a new proposal based on '+label+'. Keep the published design unchanged.'+
+    (comparing?'\nCompared with '+baseline+'.':'')+'\nPreview at '+width+' × '+dimensions.get(width)+'.'+
+    (details?'\n\nReview notes\n'+details:'\n\nRequested changes\n')+
+    '\n\nCheck the result at desktop and phone widths.';
+  $('handoff').focus({preventScroll:true});
+  $('draft').showModal();
+}
+$('handoff').onclick=handoff;
+$('copy').onclick=async()=>{
+  $('message').select();
+  try{
+    await navigator.clipboard.writeText($('message').value);
+    $('copy').textContent='Copied';
+  }catch{
+    $('copy').textContent='Text selected · copy manually';
+  }
+};
+$('draft').onclose=()=>$('copy').textContent='Copy draft';
+document.querySelectorAll('[data-close]').forEach(button=>button.onclick=()=>button.closest('dialog').close());
+function download(filename,data,type='application/json') {
+  const file=URL.createObjectURL(new Blob([type==='application/json'?JSON.stringify(data):data],{type}));
+  const link=make('a');
+  link.href=file;link.download=filename;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(file),20000);
+}
+$('save').onclick=()=>{
+  download('Saturn-review-'+review.selected+'.json',review);
+  changed=false;render();
+  notify('Review download requested. Check your downloads before closing this tab.');
+};
+$('portable').onclick=()=>{
+  // The slot is an inert JSON block. Escape raw-text closing tags even
+  // inside titles, notes, CSS or an HTML string pasted into the editor.
+  const snapshot=original.cloneNode(true);
+  snapshot.querySelector('#workspace').textContent=JSON.stringify(review).replaceAll('&','\\u0026').replaceAll('<','\\u003c').replaceAll('>','\\u003e');
+  download('Saturn-Artifacts-'+review.selected+'.html','<!doctype html>\n'+snapshot.outerHTML,'text/html');
+  changed=false;
+  render();
+  notify('HTML download requested. This file includes all versions, source code and saved notes.');
+};
+$('export').onclick=()=>{
+  if(!review.origin)return;
+  // Same published revision as the export. A variant is always a new draft.
+  const doc={...source(current()),version:review.variants[0].doc.version};
+  const item={format:'saturn.variant.v1',origin:review.origin,doc};
+  if(bytes(doc)>1e6){notify('This variant exceeds 1 MB.');return;}
+  download('Saturn-variant-'+review.selected+'.json',item);
+  notify('In Saturn, open the original design and choose Import variant.');
+};
+$('open').onclick=()=>$('source').click();
+$('source').onchange=async e=>{
+  const file=e.target.files[0];e.target.value='';
+  if(!file)return;
+  try {
+    requireValue(file.size<=maxBytes);
+    const data=parse(JSON.parse(await file.text()));
+    if(changed&&!window.confirm('Replace this tab’s unsaved review?'))return;
+    review=data;changed=false;baseline='';state='missing';comparing=false;
+    select(review.selected);
+  }catch{notify('Unable to open the review. Choose a valid Saturn review JSON file up to 12 MB.');}
+};
+document.addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.altKey||e.metaKey||e.repeat||e.isComposing||document.querySelector('dialog[open]'))return;
+  // Chromium can retain a dismissed dialog's field until the next paint.
+  if(e.target.matches('input,textarea,select,[contenteditable]') && !e.target.closest('dialog:not([open])'))return;
+  const k=e.key.toLowerCase();
+  if(['1','2','3'].includes(k))changeSize(sizes[Number(k)-1]);
+  else if(k==='['||k===']'){
+    const list=review.variants;
+    select(list[(list.indexOf(current())+(k==='['?-1:1)+list.length)%list.length].key);
+  }else if(k==='n'||(k==='escape'&&pinning))togglePin();
+  else if(k==='c')$('compare').click();
+  else if(k==='h')handoff();
+  else if(k==='e')edit();
+  else return;
+  e.preventDefault();
+});
+window.addEventListener('beforeunload',event=>{
+  if(changed){event.preventDefault();event.returnValue=true;}
+});
+render();
+</script>
+</body>
+</html>
