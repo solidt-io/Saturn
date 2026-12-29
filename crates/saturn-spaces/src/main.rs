@@ -15,7 +15,10 @@ use std::{
 };
 
 mod assets;
-const USAGE: &str = "saturn-spaces [--data DIR] init NAME | invite MEMBER | revoke MEMBER | members | serve [IP:PORT]";
+#[cfg(unix)]
+mod local_socket;
+
+const USAGE: &str = "saturn-spaces [--data DIR] init NAME | invite MEMBER | revoke MEMBER | members | serve [IP:PORT | unix:/absolute/path.sock]";
 
 async fn headers(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
@@ -65,14 +68,21 @@ async fn main() -> Result<()> {
         }
         ("serve", bind) => {
             ensure!(hub.settings()?.enabled, "Run init NAME first");
-            let addr: SocketAddr = bind.unwrap_or("127.0.0.1:7490").parse()?;
-            let listener = tokio::net::TcpListener::bind(addr).await?;
             let router = Router::new()
                 .route("/health", get(|| async { "ok" }))
                 .merge(api::router(Arc::new(Mutex::new(hub))));
-            let router = assets::add(router);
+            let router = assets::add(router).layer(middleware::from_fn(headers));
+            let bind = bind.unwrap_or("127.0.0.1:7490");
+            if let Some(path) = bind.strip_prefix("unix:") {
+                #[cfg(unix)]
+                return local_socket::serve(path.as_ref(), router).await;
+                #[cfg(not(unix))]
+                bail!("Unix sockets are unavailable on this platform ({path}). Use IP:PORT.");
+            }
+            let addr: SocketAddr = bind.parse()?;
+            let listener = tokio::net::TcpListener::bind(addr).await?;
             eprintln!("Spaces listening at http://{}", listener.local_addr()?);
-            axum::serve(listener, router.layer(middleware::from_fn(headers))).await?;
+            axum::serve(listener, router).await?;
         }
         _ => bail!(USAGE),
     }

@@ -1,6 +1,6 @@
 # Saturn Spaces
 
-Spaces runs a team board and a Markdown library on one server. A teammate can open the web client in a browser, use the separate Spaces desktop app or join from Saturn. The server needs no Saturn daemon, repository, agent, cloud account or central service. Each server hosts one organization.
+Spaces runs a team board and a Markdown library on one server. A teammate can open the web client in a browser, use the standalone native client on a desktop or Android phone, or join from Saturn. The server needs no Saturn daemon, repository, agent, cloud account or central service. Each server hosts one organization.
 
 ## Try it on Linux
 
@@ -17,6 +17,33 @@ Copy the key printed by the second command. Open <http://127.0.0.1:7490> and pas
 The optional [Rune desktop app](../clients/spaces/README.md) runs as `saturn-spaces-desktop` or `saturn-spaces-desktop.exe`. Enter the server origin and your member key. It remembers the server address, theme and board layout. The member key stays in memory. Sign out on shared devices. The preview has no automatic updater.
 
 For the legacy Linux app, make the AppImage executable and launch it. On NixOS use `appimage-run ./Saturn-Spaces-*.AppImage`.
+
+## Private Unix socket
+
+On Linux and macOS, the server can also serve HTTP on a Unix domain socket. This starts one standalone Spaces instance without opening any TCP port. It serves the same website, issues and docs. Run the server and your reverse proxy under the same user account. Give the proxy a separate HTTPS origin, for example `https://spaces.example.com`. Both the browser and the native client use that origin.
+
+```sh
+mkdir -p -m 700 "$HOME/.local/run/spaces"
+./saturn-spaces --data "$HOME/.local/share/spaces" init "My team"
+./saturn-spaces --data "$HOME/.local/share/spaces" invite "Alice"
+./saturn-spaces --data "$HOME/.local/share/spaces" serve "unix:$HOME/.local/run/spaces/team.sock"
+```
+
+Check the listener from a second terminal.
+
+```sh
+curl --fail --unix-socket "$HOME/.local/run/spaces/team.sock" http://localhost/health
+```
+
+Caddy can proxy HTTP to a local socket. Adjust the absolute path for the service user.
+
+```caddyfile
+spaces.example.com {
+    reverse_proxy unix//home/spaces/.local/run/spaces/team.sock
+}
+```
+
+The socket is private (0600). Its parent directory must exist and only its owner may have write permission. The server refuses to overwrite an existing socket or file. Ctrl+C and SIGTERM clean up the socket. After a crash, check that the old server has exited before removing any stale socket. Use a distinct data directory and socket path for each organization. Invitations and revocations apply to a single data directory.
 
 ## Docker Compose
 
@@ -73,7 +100,7 @@ Use a Saturn desktop and daemon build with Docs support. Under **Settings → En
 - Choose **Linked docs** on a saved task to see its pages or create one with the task already selected. The task button under the page title reopens the ticket.
 - Use **Refresh** to fetch a teammate's latest edit. If another member saved first, keep your draft with **Save a copy**. Use **History → Restore as draft** to restore earlier content as a new version. Page placement follows the current tree. Move children before deleting a page. Deletion removes the page and its revision history.
 
-This preview supports versioned edits. There is no live co-editing, per-page access policy, attachment storage or offline synchronization. The native Saturn mobile app does not include the new editor. The web client works at narrow screen sizes.
+This preview supports versioned edits. There is no live co-editing, per-page access policy, attachment storage or offline synchronization. The [separate Spaces app](../clients/spaces/README.md#native-mobile) has an ARM64 Android development build and an iOS build recipe. The Saturn mobile chat client remains a separate install with separate credentials. Browser users can also open Spaces on a phone.
 
 ## Build from source
 

@@ -78,6 +78,7 @@ jobs:
             -f packaging/spaces/Dockerfile.rune .
           cp "$RUNNER_TEMP/spaces/saturn-spaces" .
           ./saturn-spaces --help
+          python3 -B clients/spaces/tests/socket_server.py --spaces ./saturn-spaces
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -154,3 +155,31 @@ jobs:
           name: Spaces-Rune-desktop-${{ runner.os }}-${{ runner.arch }}
           path: Spaces-Rune-desktop.tar.gz
           if-no-files-found: error
+
+  rune-smoke:
+    needs: [rune-server, rune-desktop]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spaces-Rune-server-linux-x86_64
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spaces-Rune-desktop-Linux-X64
+          path: release
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Create an issue and a document from the release app on a private display
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xdotool libxkbcommon0 libwayland-client0 libvulkan1 mesa-vulkan-drivers
+          python3 -m pip install websockets==17.0.1
+          tar -xzf release/Spaces-Rune-server-linux-x86_64.tar.gz -C release saturn-spaces
+          tar -xzf release/Spaces-Rune-desktop.tar.gz -C release saturn-spaces-desktop
+          python3 -B clients/spaces/tests/release.py --spaces release/saturn-spaces --binary release/saturn-spaces-desktop

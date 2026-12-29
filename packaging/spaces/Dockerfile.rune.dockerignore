@@ -15,6 +15,7 @@
 !prototypes/rune/src/icons.rs
 !prototypes/rune/src/style/common.rs
 !prototypes/rune/src/chat/markdown.rs
+!prototypes/rune/src/chat/markdown/**
 !prototypes/rune/src/pages/controls.rs
 !prototypes/rune/src/pages/docs.rs
 !prototypes/rune/src/pages/docs/**
