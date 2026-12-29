@@ -23,13 +23,24 @@ pub(super) fn page_id(fragment: &str) -> Option<u64> {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::*;
-    use std::{env, fs, path::PathBuf};
+    #[cfg(not(target_os = "android"))]
+    use std::env;
+    use std::{fs, path::PathBuf};
     fn path() -> Option<PathBuf> {
         #[cfg(target_os = "windows")]
         let base = PathBuf::from(env::var_os("APPDATA")?);
         #[cfg(target_os = "macos")]
         let base = PathBuf::from(env::var_os("HOME")?).join("Library/Application Support");
-        #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+        #[cfg(target_os = "android")]
+        let base = rune_ui::android::files_dir()?;
+        #[cfg(target_os = "ios")]
+        let base = PathBuf::from(env::var_os("HOME")?).join("Library/Application Support");
+        #[cfg(not(any(
+            target_os = "windows",
+            target_os = "macos",
+            target_os = "android",
+            target_os = "ios"
+        )))]
         let base = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
@@ -50,7 +61,11 @@ mod native {
             Some(value)
         };
         read().unwrap_or_else(|| Preferences {
-            server: "http://127.0.0.1:7490".into(),
+            server: if cfg!(any(target_os = "android", target_os = "ios")) {
+                String::new()
+            } else {
+                "http://127.0.0.1:7490".into()
+            },
             light: false,
             list: false,
         })

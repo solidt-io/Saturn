@@ -73,25 +73,30 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-fn login(s: &State) -> El {
+fn login(s: &State, compact: bool) -> El {
     let t = &s.theme;
     let form = &s.login;
     let mut card = panel(t)
         .key("spaces-login")
         .w(430.)
         .max_w_frac(0.94)
-        .padding(25.)
-        .gap(11.)
+        .padding(if compact { 15. } else { 25. })
+        .gap(if compact { 7. } else { 11. })
         .fill(c(t.elevated))
-        .radius(17.)
-        .child(row().w_full().child(icon("wiki", 28., t.accent)))
-        .child(label("Join your team", 24., 650., t.text))
-        .child(note(
-            t,
-            "Use your member key to open shared issues and documents.",
-        ))
-        .child(el().h(3.))
-        .child(label("Server", 13., 600., t.text));
+        .radius(17.);
+    // The IME can leave less than 300 points for the form. Keep both
+    // credentials, errors and Connect together while editing on a phone.
+    if !compact {
+        card = card
+            .child(row().w_full().child(icon("wiki", 28., t.accent)))
+            .child(label("Join your team", 24., 650., t.text))
+            .child(note(
+                t,
+                "Use your member key to open shared issues and documents.",
+            ))
+            .child(el().h(3.));
+    }
+    card = card.child(label("Server", 13., 600., t.text));
     if cfg!(target_arch = "wasm32") || form.busy {
         card = card.child(
             label(&form.address.text, 13., 500., t.muted)
@@ -106,9 +111,13 @@ fn login(s: &State) -> El {
         );
     } else {
         card = card.child(
-            input(t, "spaces-server", "Server address", &form.address, |s| {
-                &mut s.login.address
-            })
+            input(
+                t,
+                "spaces-server",
+                "https://spaces.example.com",
+                &form.address,
+                |s| &mut s.login.address,
+            )
             .w_full()
             .on_submit(|_: &mut State, tx: &mut Tx| tx.focus("spaces-member-key", false)),
         );
@@ -141,10 +150,12 @@ fn login(s: &State) -> El {
                 .wrap(),
         );
     }
-    card = card.child(note(
-        t,
-        "Your key stays in this window until you sign out or close it.",
-    ));
+    if !compact {
+        card = card.child(note(
+            t,
+            "Your key stays in this window until you sign out or close it.",
+        ));
+    }
     card = card.child(if form.busy {
         label("Connecting…", 14., 500., t.accent)
             .key("spaces-busy")
@@ -156,14 +167,13 @@ fn login(s: &State) -> El {
             .center()
             .on_press(State::connect)
     });
-    flex(
-        col()
-            .key("spaces-signin")
-            .w_full()
-            .center()
-            .scroll(ScrollSpec::default()),
-    )
-    .child(card)
+    let form = col().key("spaces-signin").w_full();
+    let form = if compact {
+        form.center_y().pt(8.)
+    } else {
+        form.center()
+    };
+    flex(form.scroll(ScrollSpec::default())).child(card)
 }
 
 fn close(s: &mut State) {
@@ -198,23 +208,25 @@ fn logout(s: &State) -> El {
 }
 
 pub(super) fn render(s: &State, cx: &mut Cx<State>) -> El {
+    cx.press_on_return();
+    cx.tab_into_view();
     let t = &s.theme;
-    let narrow = cx.window_width() < 720.;
+    let [top, right, bottom, left] = cx.safe_area();
+    let width = cx.window_width() - left - right;
+    let inset = bottom.max(cx.keyboard_inset());
+    let height = cx.window_height() - top - inset;
+    let narrow = width < 720.;
     let joined = s.member.is_some();
     let mut bar = line()
         .key("spaces-bar")
         .w_full()
         .h(52.)
-        .px(16.)
+        .px(if width < 380. { 8. } else { 16. })
         .fill(c(t.side).alpha(0.62))
         .child(icon("wiki", 19., t.accent))
         .child(flex(
             label(
-                if joined && narrow {
-                    "Spaces"
-                } else {
-                    "Saturn Spaces"
-                },
+                if narrow { "Spaces" } else { "Saturn Spaces" },
                 15.,
                 650.,
                 t.text,
@@ -225,7 +237,12 @@ pub(super) fn render(s: &State, cx: &mut Cx<State>) -> El {
             button(
                 t,
                 "spaces-theme",
-                if s.light { "Dark theme" } else { "Light theme" },
+                match (s.light, width < 400.) {
+                    (true, true) => "Dark",
+                    (false, true) => "Light",
+                    (true, false) => "Dark theme",
+                    (false, false) => "Light theme",
+                },
                 false,
             )
             .on_press(State::theme),
@@ -239,7 +256,7 @@ pub(super) fn render(s: &State, cx: &mut Cx<State>) -> El {
     let body = if joined {
         spaces::render(s, narrow)
     } else {
-        login(s)
+        login(s, height < 540.)
     };
     let backdrop = if joined {
         surface(t)
@@ -248,6 +265,10 @@ pub(super) fn render(s: &State, cx: &mut Cx<State>) -> El {
     };
     let mut root = backdrop
         .key("spaces")
+        .pt(top)
+        .pr(right)
+        .pl(left)
+        .pb(inset)
         .w_full()
         .h_full()
         .min_h(0.)

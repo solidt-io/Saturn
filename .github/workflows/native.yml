@@ -175,6 +175,7 @@ jobs:
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           bash clients/mobile/android/build.sh
+          bash clients/spaces/android/build.sh
 
   ios:
     runs-on: macos-15
@@ -188,10 +189,12 @@ jobs:
           workspaces: clients/mobile -> ../../prototypes/rune/target
       - name: Validate Apple resources and check the device target
         run: |
-          plutil -lint clients/mobile/ios/Info.plist clients/mobile/ios/Saturn.entitlements
+          plutil -lint clients/mobile/ios/Info.plist clients/mobile/ios/Saturn.entitlements clients/spaces/ios/Info.plist
           cargo check --locked --manifest-path clients/mobile/Cargo.toml --target-dir prototypes/rune/target --target aarch64-apple-ios --bin saturn-mobile
       - name: Build an iOS Simulator bundle without a signing identity
-        run: bash clients/mobile/ios/build.sh sim
+        run: |
+          bash clients/mobile/ios/build.sh sim
+          bash clients/spaces/ios/build.sh sim
 
   # Manually requested previews remain separate from signed desktop releases.
   preview:

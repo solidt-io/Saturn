@@ -261,7 +261,7 @@ mod browser {
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen(start))]
 pub fn start() {
     let spec = AppSpec {
-        min_size: Some((390., 420.)),
+        min_size: Some((320., 360.)),
         fonts: style::FONTS,
         families: style::FAMILIES,
         setup: Some(State::setup),
@@ -294,3 +294,5 @@ pub fn start() {
         .on_url_change(pages::on_url_change);
     app.run();
 }
+
+rune_ui::android_main!(start);
