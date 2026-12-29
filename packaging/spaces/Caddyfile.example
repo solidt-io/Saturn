@@ -1,0 +1,4 @@
+# Change the hostname and the absolute path. Run Caddy and Spaces as the same user.
+spaces.example.com {
+	reverse_proxy unix//home/spaces/.local/run/spaces/team.sock
+}

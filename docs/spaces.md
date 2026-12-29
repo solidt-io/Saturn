@@ -35,7 +35,7 @@ Check the listener from a second terminal.
 curl --fail --unix-socket "$HOME/.local/run/spaces/team.sock" http://localhost/health
 ```
 
-Caddy can proxy HTTP to a local socket. Adjust the absolute path for the service user.
+Caddy can proxy HTTP to a local socket. The Rune server archive includes `Caddyfile.example`. Adjust the domain and absolute socket path for the service user. Validate the adapted site with `caddy adapt --config Caddyfile.example --adapter caddyfile` before adding it to your Caddy configuration.
 
 ```caddyfile
 spaces.example.com {

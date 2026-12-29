@@ -90,7 +90,8 @@ jobs:
             node --test clients/spaces/tests/web.mjs
       - name: Archive the server and notices
         run: |
-          tar -czf Spaces-Rune-server-linux-x86_64.tar.gz saturn-spaces docs/spaces.md \
+          cp packaging/spaces/Caddyfile.example .
+          tar -czf Spaces-Rune-server-linux-x86_64.tar.gz saturn-spaces Caddyfile.example docs/spaces.md \
             docs/rune-spaces.md clients/spaces/README.md LICENSE LICENSE-T3 prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
           sha256sum Spaces-Rune-server-linux-x86_64.tar.gz > Spaces-Rune-server-linux-x86_64.sha256
       - uses: actions/upload-artifact@v4

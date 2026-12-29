@@ -24,8 +24,11 @@ function role(page, name, type = "button") {
 async function press(page, name, type) {
     const node = role(page, name, type);
     await node.waitFor();
-    const box = await node.boundingBox();
-    assert.ok(box, String(name));
+    // Rune rebuilds its accessibility mirror after a canvas update. Read
+    // the bounds on the resolved node in one browser call so a detached
+    // handle from the previous frame cannot return a null bounding box.
+    const box = await node.evaluate((element) => element.getBoundingClientRect().toJSON());
+    assert.ok(box.width > 0 && box.height > 0, String(name));
     const x = box.x + box.width / 2;
     const y = box.y + box.height / 2;
     const { width, height } = page.viewportSize();
@@ -316,11 +319,14 @@ test("Rune Spaces member web app", { timeout: 120_000 }, async (t) => {
         });
         await role(a, "Discard").waitFor();
         await press(a, "Cancel");
+        await role(a, "Discard").waitFor({ state: "hidden" });
         await a.waitForURL(origin + "/#page-1");
         await press(a, "Close");
         await role(a, "Discard").waitFor();
         await press(a, "Cancel");
-        await role(a, "Page title", "textbox").waitFor();
+        await role(a, "Discard").waitFor({ state: "hidden" });
+        await press(a, "Page title", "textbox");
+        await a.waitForFunction(() => document.activeElement?.value === "Draft title");
         await snap(a, "narrow-edit");
         current = b;
         run("revoke", "Bob");
