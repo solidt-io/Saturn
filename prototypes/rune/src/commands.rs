@@ -1,8 +1,10 @@
 //! Window-local, resolved command table. Only explicit user gestures dispatch
 //! actions. A remote host may advertise commands but never supply shortcuts.
 mod modes;
+mod navigation;
+pub(crate) use navigation::{Motion, Selection, navigation_area, reset_navigation};
 mod invoke;
-pub use modes::{feedback,preview,tick};
+pub use modes::{capture,feedback,preview,tick};
 pub use invoke::dispatch;
 
 use super::*;
@@ -27,7 +29,11 @@ pub struct Registry {
     keys_revision: u64,
     leader: Option<Binding>,
     pub sequences:Vec<Mapping>,
-    mode:Option<modes::Mode>,
+    pub(super) mode:Option<modes::Mode>,
+    pub(crate) navigation: navigation::Navigation,
+    pub(crate) normal_keys: bool,
+    plain_leader: bool,
+    overrides: BTreeSet<String>,
     pub(crate) default_sidebar: Option<bool>,
 }
 
@@ -138,6 +144,9 @@ impl Registry {
         self.bindings.clear();
         self.sequences.clear();
         self.leader=None;
+        self.navigation = Default::default();
+        self.normal_keys = !self.trusted || resolve(&self.status.options, "keys.navigation", "", "")
+            .is_none_or(|opt| opt.value != false);
         self.conflicts.clear();
         self.explanations.clear();
         let mut options = Vec::new();
@@ -179,6 +188,7 @@ impl Registry {
             }
         }
         let explicit=occupied.clone();
+        self.overrides = explicit.iter().filter(|(scope,_)| scope=="workspace").map(|(_,id)| id.clone()).collect();
         let mut preset=Vec::new();
         for b in self.layout.iter().filter(bundled) {
             if !explicit.contains(&(b.scope.clone(),b.action.clone())) {
@@ -196,7 +206,8 @@ impl Registry {
             self.bindings.push(Binding::parse(&format!("Alt+{i}"),&format!("tab:{i}")).unwrap().origin("Reserved"));
         }
         let leader=resolve(&self.status.options,"keys.leader","","").filter(|_|self.trusted);
-        if let Some(opt)=leader && let Some(key)=opt.value.as_str() {
+        self.plain_leader = leader.is_none_or(|opt| opt.value.as_str().is_some_and(|k| k.eq_ignore_ascii_case("space")));
+        if !self.plain_leader && let Some(opt)=leader && let Some(key)=opt.value.as_str() {
             options.push(Mapping{keys:key.into(),id:"leader".into(),scope:"workspace".into(),source:opt.source.clone()});
         }
         for item in options.into_iter().chain(preset) {
@@ -221,7 +232,7 @@ impl Registry {
             self.bindings.push(b);
         }
         self.bindings.sort_by_key(|b|b.scope=="workspace");
-        if self.leader.is_none()&&!self.sequences.is_empty(){
+        if !self.plain_leader && self.leader.is_none()&&!self.sequences.is_empty(){
             self.conflicts.push("Leader sequences require an available keys.leader binding".into());
             self.sequences.clear();
         }
@@ -292,7 +303,7 @@ pub fn apply_options(s:&mut State) {
     s.theme.sidebar_font=rail;
     s.theme.message_width=width;
     s.theme.split=split;
-    if side!=s.commands.default_sidebar {s.ui.hide_sidebar=!side.unwrap_or(true);s.commands.default_sidebar=side;}
+    if side!=s.commands.default_sidebar {s.ui.hide_sidebar = !side.unwrap_or(true);s.commands.default_sidebar=side;}
 }
 
 pub fn available(s:&State)->bool {
@@ -328,6 +339,10 @@ pub fn catalog(s:&State)->Vec<(&'static str,String,String)>{
     let mut add=|category:&'static str,title:&str,id:&str|{
         let action=saturn_rune::commands::target(id);
         if !editor::enabled(s,action) {return;}
+        if action.starts_with("design.") && !crate::design::offered(s,action) {return;}
+        if matches!(action,"recording.keep"|"recording.mark"|"recording.draw") && !s.media.is_recording() {return;}
+        if action=="recording.draw" && !cfg!(target_os="linux") {return;}
+        if (action.starts_with("task.") || matches!(action, "find.tasks"|"find.docs")) && !pages::native_tasks(s) { return; }
         if saturn_rune::ui::view_surface(action).is_some_and(|spec|spec.page()) && !pages::available(s,action){return;}
         let title=s.desktop.page_panel(action).map_or(title,|(name,_)|name);
         if action=="browser" || action.starts_with("browser.") {
@@ -339,6 +354,11 @@ pub fn catalog(s:&State)->Vec<(&'static str,String,String)>{
     };
     if available(s) {
         for cmd in &s.commands.status.commands {add("Rune",&cmd.label,&cmd.id);}
+    }
+    for id in s.commands.bindings.iter().map(|b| &b.action).chain(s.commands.sequences.iter().map(|m| &m.id)) {
+        if let Some(key)=saturn_rune::commands::focus_key(id) {
+            add("Controls",&format!("Focus {key}"),id);
+        }
     }
     for (action,label) in editor::catalog(s) {add("Editor",label,&action);}
     for (id,name) in settings::profiles::options(s){add("Desktop profile",&name,&format!("desktop-profile:{id}"));}

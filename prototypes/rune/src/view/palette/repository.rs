@@ -5,9 +5,9 @@ use super::*;
 use saturn_base::protocol::RepoConfig;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct Checkout {
-    machine: String,
-    session: String,
+pub(super) struct Checkout {
+    pub(super) machine: String,
+    pub(super) session: String,
     project: String,
     repo: String,
     branch: Option<String>,
@@ -15,7 +15,7 @@ struct Checkout {
 }
 
 impl Checkout {
-    fn active(s: &State) -> Option<Self> {
+    pub(super) fn active(s: &State) -> Option<Self> {
         let row = s.active().filter(|r| !r.archived)?;
         let machine = s.machine(&row.id);
         (s.machine(&row.project_id) == machine

@@ -350,6 +350,11 @@ impl State {
     }
 
     fn key(&mut self, key: &KeyEvent, tx: &mut Tx) -> bool {
+        // Element previews require a focused descendant. This also covers
+        // startup and explicit blur after leaving a terminal with F6.
+        if tx.focused().is_none() && view::preview(self,key,tx) {
+            return true;
+        }
         if settings::scripts::preview_shortcut(self, key, tx) {
             return true;
         }

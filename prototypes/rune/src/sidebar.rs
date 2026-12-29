@@ -21,6 +21,7 @@ use serde_json::json;
 
 pub(crate) mod history;
 mod layout;
+pub(crate) mod keyboard;
 mod intent;
 pub(crate) use intent::{dismiss as dismiss_hint, preview};
 mod drag;
@@ -48,6 +49,8 @@ const SEARCH: &str = "rail-search-input";
 
 #[derive(Default)]
 pub struct Sidebar {
+    cursor: Option<String>,
+    visual: bool,
     scroll: ScrollPos,
     searching: bool,
     search:search::Search,
@@ -164,6 +167,7 @@ pub(crate) fn dismiss_selection(s:&mut State)->bool{
     let had=!s.sidebar.org.selected.is_empty();
     s.sidebar.org.selected.clear();
     s.sidebar.org.anchor=None;
+    s.sidebar.visual=false;
     had
 }
 

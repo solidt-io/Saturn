@@ -185,7 +185,7 @@ pub(crate) struct Media {
 pub(crate) fn run(spec: rune_ui::AppSpec<State>) {
     #[cfg(target_os = "linux")]
     {
-        let app = rune_ui::App::new(spec);
+        let app = rune_ui::App::new(spec).on_key_capture(crate::commands::capture);
         let handle = app.handle();
         app.init(move || {
             let mut state = State::new();
@@ -195,7 +195,9 @@ pub(crate) fn run(spec: rune_ui::AppSpec<State>) {
         .run();
     }
     #[cfg(not(target_os = "linux"))]
-    rune_ui::run(spec);
+    rune_ui::App::new(spec)
+        .on_key_capture(crate::commands::capture)
+        .run();
 }
 
 impl Media {

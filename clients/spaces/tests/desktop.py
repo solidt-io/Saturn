@@ -63,6 +63,13 @@ def exercise(win, home, origin, alice, bob, cli, out):
         return team_request(origin, bob, "/hub/" + resource, **payload)
 
     snap("login")
+    # Simulate the remaining height when a phone keyboard is visible.
+    for width, height in ((360, 740), (320, 360), (win.width, win.height)):
+        win.x("windowsize", win.wid, str(width), str(height))
+        eventually(lambda: shown("spaces")["rect"][2:] == [width, height], "resize login")
+        for field in ("spaces-server", "spaces-member-key", "spaces-connect"):
+            x, y, w, h = shown(field)["rect"]
+            assert 0 <= x < x + w <= width and 0 <= y < y + h <= height, (field, width, height)
     put("spaces-server", origin + "/rpc")
     put("spaces-member-key", alice)
     press("spaces-connect")
@@ -81,12 +88,27 @@ def exercise(win, home, origin, alice, bob, cli, out):
     shown("shared-issue-1")
     issue = member("issues", action="list")["issues"][0]
     assert issue["assignee"] == "Alice" and issue["priority"] == "urgent"
-    press("shared-issue-1")
+    win.key("g", "g")
+    assert shown("shared-issue-1")["focused"]
+    win.key("slash")
+    assert shown("shared-search")["focused"]
+    win.x("type", "--delay", "18", "publish")
+    win.key("Return")
+    assert shown("shared-issue-1")["focused"]
+    win.key("Return")
+    shown("issue-title")
     press("issue-child")
     put("issue-title", "Proofread")
     press("issue-ready")
     press("issue-save")
+    press("shared-clear")
     shown("shared-issue-2")
+    win.key("shift+g")
+    assert shown("shared-issue-2")["focused"]
+    win.key("h")
+    assert shown("shared-issue-1")["focused"]
+    win.key("l")
+    assert shown("shared-issue-2")["focused"]
     child = next(i for i in member("issues", action="list")["issues"] if i["id"] == 2)
     assert child["parent"] == 1 and child["stage"] == "ready"
     press("shared-label")
@@ -165,7 +187,23 @@ def exercise(win, home, origin, alice, bob, cli, out):
     press("doc-linked-task")
     assert shown("issue-title")["text"] == "Publish docs"
     press("issue-close")
-    press("shared-docs")
+    win.key("d")
+    shown("doc-open-1")
+    win.key("slash")
+    assert shown("doc-search")["focused"]
+    win.x("type", "--delay", "18", "Handbook")
+    win.key("Return")
+    eventually(lambda: shown("doc-open-1").get("focused"), "focus first document match")
+    win.key("Return")
+    shown("doc-edit")
+    win.key("i")
+    eventually(lambda: shown("doc-body").get("focused"), "edit opened document")
+    win.key("F6", "t")
+    shown("shared-list")
+    win.key("d")
+    shown("doc-open-1")
+    if "doc-search-clear" in elements():
+        press("doc-search-clear")
     press("doc-open-1")
     press("doc-export")
     exported = home / "Exported.md"

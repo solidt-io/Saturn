@@ -91,8 +91,19 @@ fn custom(s:&mut State,key:&str,tx:&mut Tx){
 }
 
 pub fn dispatch(s:&mut State,action:&str,tx:&mut Tx)->bool{
+    if let Some(key) = saturn_rune::commands::focus_key(action) {
+        tx.focus_and_reveal(key, true);
+        return true;
+    }
     match action {
-        "snapshots" | "dictation" | "recording.stop" => crate::media::dispatch(s, action, tx),
+        name if name.starts_with("nav.") => navigation::run(s,name,tx),
+        name if name.starts_with("doc.") => pages::doc_command(s,name,tx),
+        name if name.starts_with("task.") => pages::task_command(s,name,tx),
+        name if name.starts_with("find.") && !matches!(name, "find.file"|"find.grep") => view::find(s,name,tx),
+        "thread.focus"|"thread.pin"|"thread.unpin"|"thread.read"|"thread.snooze"=>sidebar::keyboard::run(s,action,tx),
+        "chat.messages"|"chat.quote"|"chat.approval" => chat::keyboard::run(s,action,tx),
+        name if name.starts_with("design.") => crate::design::command(s,name,tx),
+        "snapshots" | "dictation" | "recording.stop" | "recording.keep" | "recording.mark" | "recording.draw" => crate::media::dispatch(s, action, tx),
         "browser"=>browser::toggle(s,tx),
         "workers"=>inspector::workers::open(s,tx),
         "review.workspace"|"review.repositories"=>crate::pages::review_command(s,action,tx),

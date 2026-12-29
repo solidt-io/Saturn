@@ -144,7 +144,7 @@ fn valid_text(value: &str, max: usize) -> bool {
 }
 
 fn command(name: &str) -> Result<&str> {
-    if crate::editor::action_id(name).is_some() {
+    if crate::editor::action_id(name).is_some() || crate::commands::focus_key(name).is_some() {
         return Ok(name);
     }
     if name.starts_with("user.")

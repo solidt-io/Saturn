@@ -130,13 +130,12 @@ pub(super) fn render(_s: &State, term: &Terminal, m: Metrics, style: &ResolvedSt
     }
 
     let images = term.engine.images();
-    if images.is_empty() && custom_cursor.is_none() {
-        return grid;
-    }
+    // Keep the grid at a stable path when the hollow cursor disappears
+    // on focus or an image arrives. Reparenting loses keyboard focus.
 
     let total_w = f32::from(cols) * m.w;
     let total_h = f32::from(rows) * m.h;
-    let mut stack = el().size(total_w, total_h);
+    let mut stack = el().key("terminal-content").size(total_w, total_h);
     for img in images.iter().filter(|i| i.z_index < 0) {
         stack = stack.child(image_el(img, m));
     }

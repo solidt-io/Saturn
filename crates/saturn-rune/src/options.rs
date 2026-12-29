@@ -22,7 +22,8 @@ pub struct Mapping {
 
 pub fn schema() -> Value {
     json!([
-        {"name":"keys.leader","default":null,"allowed":"Ctrl/Alt/Meta + one key","scopes":["user"]},
+        {"name":"keys.leader","default":"Space","allowed":"Space in navigation mode or a shortcut","scopes":["user"]},
+        {"name":"keys.navigation","default":true,"allowed":"boolean","scopes":["user"]},
         {"name":"chat.font","default":14,"allowed":[10,32],"pane":"chat"},
         {"name":"chat.width","default":736,"allowed":[240,4096],"pane":"chat"},
         {"name":"editor.font","default":13,"allowed":[10,32],"pane":"editor"},
@@ -47,7 +48,7 @@ pub(crate) fn validate(name: &str, scope: &str, value: &Value) -> Result<()> {
     let parts: Vec<_> = scope.split(':').collect();
     let allowed = match parts.as_slice() {
         ["user"] => true,
-        ["session", id] => name != "keys.leader" && session(id),
+        ["session", id] => !name.starts_with("keys.") && session(id),
         ["pane", pane] => spec["pane"] == *pane,
         ["pane", id, pane] => session(id) && spec["pane"] == *pane,
         _ => false,
@@ -55,8 +56,8 @@ pub(crate) fn validate(name: &str, scope: &str, value: &Value) -> Result<()> {
     ensure!(allowed, "Unsupported scope {scope:?} for {name}");
     let rule = &spec["allowed"];
     let valid = match name {
-        "keys.leader" => value.as_str().is_some_and(|k| valid_shortcut(k) && !k.starts_with("<leader>")),
-        "workspace.sidebar" => value.is_boolean(),
+        "keys.leader" => value.as_str().is_some_and(|k| k.eq_ignore_ascii_case("space") || valid_shortcut(k) && !k.starts_with("<leader>")),
+        "workspace.sidebar" | "keys.navigation" => value.is_boolean(),
         _ => value.as_i64().is_some_and(|v| rule[0].as_i64().unwrap() <= v && v <= rule[1].as_i64().unwrap()),
     };
     ensure!(valid, "Expected {rule} for option {name}");
@@ -89,4 +90,20 @@ pub fn resolve<'a>(values: &'a [OptionValue], name: &str, session: &str, pane: &
             else {return None;};
         Some((rank,v))
     }).max_by_key(|(rank,_)| *rank).map(|(_,v)|v)
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    #[test]
+    fn normal_mode_is_an_explicit_user_preference() {
+        assert!(validate("keys.navigation","user",&json!(false)).is_ok());
+        assert!(validate("keys.navigation","user",&json!("off")).is_err());
+        assert!(validate("keys.navigation","session:abc",&json!(true)).is_err());
+        assert!(validate("keys.leader","user",&json!("Space")).is_ok());
+        assert!(validate("keys.leader","user",&json!("Ctrl+Space")).is_ok());
+        assert!(validate("keys.leader","user",&json!("j")).is_err());
+        assert!(!valid_shortcut("Space"));
+    }
 }

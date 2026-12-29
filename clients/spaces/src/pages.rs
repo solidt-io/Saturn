@@ -63,8 +63,12 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if event.key == Key::Function(6) && tx.text_focused() {
+        tx.blur();
+        return true;
+    }
     if s.pages.spaces.docs {
-        docs::key(s, event, tx)
+        docs::key(s, event, tx, true)
     } else if event.is_command('f') {
         tx.focus("shared-search", false);
         true

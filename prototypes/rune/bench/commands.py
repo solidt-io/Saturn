@@ -23,6 +23,7 @@ def exercise(home, binary, daemon):
         saturn::opt("editor.font", 16);
         saturn::command("user.test", "Test this checkout", run);
         saturn::map("<leader>tr", "user.test");
+        saturn::map("<leader>fk", "focus:settings-keyboard");
         saturn::map("Ctrl+Shift+F", "test.first");
     }
     pub fn run(ctx) {
@@ -66,7 +67,9 @@ def exercise(home, binary, daemon):
                     eventually(lambda: (repo / "shell").is_file(), "terminal input after cancelling leader")
                     assert (repo / "shell").read_text().strip() == "same"
                     win.key("ctrl+shift+t", "ctrl+shift+f")
-                    win.wait(0.35)
+                    # The disabled script binding leaves the built-in text finder available.
+                    show("editor-picker")
+                    win.key("Escape")
                     assert not proof.exists()
                     win.key("ctrl+space", "t")
                     show("keys-continuations")
@@ -89,7 +92,11 @@ def exercise(home, binary, daemon):
                     replace(layout, original)
                     wait_for(win, lambda e: "diagnostic" not in e, "UI module recovery")
                     win.key("ctrl+shift+j")
-                    press("settings-keyboard")
+                    show("settings-keyboard")
+                    win.key("ctrl+space", "f", "k")
+                    wait_for(win, lambda e: e.get("settings-keyboard", {}).get("focused"), "Rune focus mapping")
+                    assert "command-filter" not in show("settings-keyboard")
+                    win.key("Return")
                     press("command-filter")
                     win.x("type", "--delay", "25", "test.first")
                     win.wait(0.3)

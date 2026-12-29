@@ -11,6 +11,11 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 mod board;
+pub(crate) use board::keyboard::{find_in, open_result, select_project};
+pub(crate) fn native_tasks(s: &State) -> bool {
+    available(s,"tasks") && crate::settings::packages::native(s,"tasks") && s.desktop.page_panel("tasks").is_none()
+}
+pub(crate) use board::keyboard::{active as board_keys, cancel_range, command as task_command, editing as typing_task};
 pub(crate) use board::{thread_tasks,open_task};
 mod controls;
 use controls::*;
@@ -45,6 +50,22 @@ pub struct Pages {
     // arrives). A second click cannot enqueue the same write twice.
     requests: HashMap<(&'static str, bool), u64>,
     next: u64,
+}
+
+// Finder reads have their own lifetime and must not supersede a board
+// refresh, a document draft, or another pending page request.
+pub(crate) fn find_data(s:&mut State,method:&'static str,params:Value,tx:&mut Tx,
+    done:impl FnOnce(&mut State,crate::client::Reply)+'static) {
+    if s.sample {
+        let reply=demo::respond(s,method,&params).map_err(|e|e.to_string());
+        done(s,reply);
+    }else{
+        s.request("",method,params,move|s,reply,_|{
+            if native_tasks(s) {done(s,reply);}
+            else {done(s,Err("Tasks is no longer active".into()));}
+        });
+        tx.request_poll();
+    }
 }
 
 pub fn enabled(s:&State)->bool{ available(s,&s.page) }
@@ -136,10 +157,22 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .child(content)
 }
 
+pub(crate) fn documents_open(s:&State) -> bool {
+    s.page=="tasks" && docs::active(s) && native_tasks(s)
+}
+pub(crate) fn doc_command(s:&mut State,action:&str,tx:&mut Tx) {
+    if documents_open(s) {docs::command(s,action,tx);}
+    else {s.notice=Some("Open a document library first.".into());}
+}
+
+pub(crate) fn shared_issues(s:&State) -> bool {
+    s.page=="tasks" && s.pages.spaces.shared() && !s.pages.spaces.docs() && native_tasks(s)
+}
+
 pub fn key(s: &mut State, event: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
     if s.page != "tasks" || !enabled(s) || !crate::settings::packages::native(s,"tasks") { return false; }
     if docs::active(s) {
-        return docs::key(s, event, tx);
+        return docs::key(s, event, tx, s.commands.normal_keys);
     }
     spaces::key(s, event, tx)
 }
@@ -267,9 +300,10 @@ fn project_name<'a>(s: &'a State, id: &'a str) -> &'a str {
     }
 }
 fn current_project(s: &State) -> Option<String> {
-    let active = s.active().map(|a| a.project_id.as_str());
+    let selected = s.active().map(|a| a.project_id.as_str()).or(s.ui.project.as_deref());
+    // An explicitly selected project owns the default for a new task. A
+    // remote project must never silently write to the first local repo.
     local_projects(s)
-        .find(|p| Some(p.id.as_str()) == active)
-        .or_else(|| local_projects(s).next())
+        .find(|p| selected.is_none_or(|id| id == p.id))
         .map(|p| p.id.clone())
 }

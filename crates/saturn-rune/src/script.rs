@@ -222,7 +222,9 @@ impl Script {
             } else {
                 // Resolve approved client-only commands in the local window.
                 // No editor grant, command implementation or text crosses RPC.
-                ensure!(commands::find(&mapping.id).is_some() || crate::editor::action_id(&mapping.id).is_some(),
+                ensure!(commands::find(&mapping.id).is_some()
+                    || commands::focus_key(&mapping.id).is_some()
+                    || crate::editor::action_id(&mapping.id).is_some(),
                     "{}: Unknown command {} for shortcut",mapping.source,mapping.id);
             }
             ensure!(!mapping.keys.starts_with("<leader>") || script.options.iter().any(|v|v.name=="keys.leader"),

@@ -7,7 +7,9 @@ use std::time::Duration;
 
 #[cfg(test)]
 mod coverage;
+mod find;
 mod repository;
+pub(crate) use find::open as find;
 
 #[derive(Default)]
 pub(super) struct Palette {
@@ -15,13 +17,18 @@ pub(super) struct Palette {
     input: TextEdit,
     query: String,
     next: Option<f64>,
-    selected: usize,
+    // Resolve the highlighted action again when async sources append results.
+    selected: Option<String>,
+    copied: bool,
+    first_until: Option<f64>,
     hits: Vec<(String, SessionHit)>,
     repository: repository::Repository,
+    index: find::Index,
     revision: u64,
 }
 
 pub(super) fn open(s: &mut State, tx: &mut Tx) {
+    s.commands.navigation.before_palette = Some(commands::navigation_area(s, tx));
     let revision = s.ui.palette.revision.wrapping_add(1);
     s.ui.palette = Palette {
         open: true,
@@ -34,6 +41,7 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
 
 pub(super) fn close(s: &mut State, _: &mut Tx) {
     s.ui.palette.open = false;
+    s.ui.palette.index = Default::default();
 }
 
 pub(super) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -44,9 +52,12 @@ pub(super) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     if p.query != p.input.text {
         p.query = p.input.text.clone();
         p.hits.clear();
-        p.selected = 0;
+        p.selected = None;
+        p.copied = false;
+        p.first_until = None;
         p.revision = p.revision.wrapping_add(1);
-        p.next = (p.query.trim().chars().count() >= 2).then_some(now + 0.18);
+        p.next =
+            (p.index.transcripts() && p.query.trim().chars().count() >= 2).then_some(now + 0.18);
         tx.scroll_to("palette-results", 0., 0.);
         tx.wake_after(Duration::from_millis(185));
         return true;
@@ -118,17 +129,24 @@ fn score(needle: &str, haystack: &str) -> Option<usize> {
 
 fn choices(s: &State) -> Vec<Choice> {
     let p = &s.ui.palette;
-    let q = p.input.text.trim().to_lowercase();
+    let command_query = p.index.command_query(&p.input.text);
+    let q = command_query.unwrap_or(p.input.text.trim()).to_lowercase();
     let mut items = Vec::new();
     let mut add = |group, title: &str, hint: &str, action: String| {
+        if command_query.is_none() && !p.index.accepts(group) {
+            return;
+        }
         // A checkout command or session title can equal a public command ID.
         // An exact ID must continue to invoke the user's intended command.
-        let first =
-            if !q.is_empty() && q == action && saturn_rune::commands::find(&action).is_some() {
-                Some(600)
-            } else {
-                score(&q, title)
-            };
+        let first = if !q.is_empty()
+            && q == action
+            && (saturn_rune::commands::find(&action).is_some()
+                || saturn_rune::commands::focus_key(&action).is_some())
+        {
+            Some(600)
+        } else {
+            score(&q, title)
+        };
         let second = score(&q, &format!("{group} {title} {hint} {action}")).map(|n| n * 4 / 5);
         if let Some(rank) = first.max(second) {
             items.push(Choice {
@@ -140,100 +158,109 @@ fn choices(s: &State) -> Vec<Choice> {
             });
         }
     };
-    for (i, row) in p.repository.rows.iter().enumerate() {
-        let action = format!("repo-run:{i}");
-        if row.kind == "test" {
-            add("Tests", &format!("Run {}", row.name), &row.detail, action);
-        } else {
-            add("Commands", &row.name, &row.detail, action);
-        }
-    }
-    let mut recent = s.sessions.iter().collect::<Vec<_>>();
-    recent.sort_by_key(|s| std::cmp::Reverse(s.last_activity));
-    for session in recent {
-        let project = s.projects.iter().find(|p| p.id == session.project_id);
-        let snippet = if !q.is_empty() && p.query == p.input.text {
-            p.hits
-                .iter()
-                .find(|(host, hit)| {
-                    host == s.machine(&session.id)
-                        && hit.session.id == session.id
-                        && hit.session.created_at == session.created_at
-                        && hit.session.project_id == session.project_id
-                        && !hit.session.archived
-                })
-                .and_then(|(_, hit)| hit.snippet.as_deref())
-                .map(sidebar::plain_snippet)
-        } else {
-            None
-        };
-        let hint = [
-            project.map(|p| p.name.as_str()),
-            session.branch.as_deref(),
-            snippet.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ");
-        add(
-            "Threads",
-            &session.title,
-            &hint,
-            format!("open:{}", session.id),
-        );
-    }
-    for (i, (host, hit)) in p.hits.iter().enumerate() {
-        let session = &hit.session;
-        if !session.archived
-            || p.query != p.input.text
-            || s.machine(&session.project_id) != host
-            || !s.projects.iter().any(|p| p.id == session.project_id)
-        {
-            continue;
-        }
-        let mut hint = if host.is_empty() {
-            "Reopen".to_owned()
-        } else {
-            format!("Reopen · {host}")
-        };
-        if let Some(text) = hit.snippet.as_deref() {
-            hint.push_str(" · ");
-            hint.push_str(&sidebar::plain_snippet(text));
-        }
-        add(
-            if session.settled_at.is_some() {
-                "Settled"
+    if command_query.is_none() {
+        for (i, row) in p.repository.rows.iter().enumerate() {
+            let action = format!("repo-run:{i}");
+            if row.kind == "test" {
+                add("Tests", &format!("Run {}", row.name), &row.detail, action);
             } else {
-                "Archived"
-            },
-            &session.title,
-            &hint,
-            format!("restore:{i}"),
-        );
+                add("Commands", &row.name, &row.detail, action);
+            }
+        }
+        let mut recent = s.sessions.iter().collect::<Vec<_>>();
+        recent.sort_by_key(|s| std::cmp::Reverse(s.last_activity));
+        for session in recent {
+            let project = s.projects.iter().find(|p| p.id == session.project_id);
+            let snippet = if !q.is_empty() && p.query == p.input.text {
+                p.hits
+                    .iter()
+                    .find(|(host, hit)| {
+                        host == s.machine(&session.id)
+                            && hit.session.id == session.id
+                            && hit.session.created_at == session.created_at
+                            && hit.session.project_id == session.project_id
+                            && !hit.session.archived
+                    })
+                    .and_then(|(_, hit)| hit.snippet.as_deref())
+                    .map(sidebar::plain_snippet)
+            } else {
+                None
+            };
+            let hint = [
+                project.map(|p| p.name.as_str()),
+                session.branch.as_deref(),
+                snippet.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            add(
+                "Threads",
+                &session.title,
+                &hint,
+                format!("open:{}", session.id),
+            );
+        }
+        for (i, (host, hit)) in p.hits.iter().enumerate() {
+            let session = &hit.session;
+            if !session.archived
+                || p.query != p.input.text
+                || s.machine(&session.project_id) != host
+                || !s.projects.iter().any(|p| p.id == session.project_id)
+            {
+                continue;
+            }
+            let mut hint = if host.is_empty() {
+                "Reopen".to_owned()
+            } else {
+                format!("Reopen · {host}")
+            };
+            if let Some(text) = hit.snippet.as_deref() {
+                hint.push_str(" · ");
+                hint.push_str(&sidebar::plain_snippet(text));
+            }
+            add(
+                if session.settled_at.is_some() {
+                    "Settled"
+                } else {
+                    "Archived"
+                },
+                &session.title,
+                &hint,
+                format!("restore:{i}"),
+            );
+        }
     }
-    for (group, title, id) in commands::catalog(s) {
-        let shortcut = s.commands.hint(&id);
-        let hint = if id.starts_with("package:") {
-            "Daemon"
-        } else {
-            shortcut
-        };
-        add(group, &title, hint, id);
+    // Command groups are presentation labels. Neither a "Threads"
+    // command nor a package can insert an action in a destination finder.
+    if p.index.commands() || command_query.is_some() {
+        for (group, title, id) in commands::catalog(s) {
+            let shortcut = s.commands.hint(&id);
+            let hint = if id.starts_with("package:") {
+                "Daemon"
+            } else {
+                shortcut
+            };
+            add(group, &title, hint, id);
+        }
     }
-    for project in &s.projects {
-        add(
-            "New shell",
-            &format!("New shell in {}", project.name),
-            s.machine(&project.id),
-            format!("project-shell:{}", project.id),
-        );
-        add(
-            "Projects",
-            &project.name,
-            "Open project",
-            format!("project:{}", project.id),
-        );
+    if command_query.is_none() {
+        for project in &s.projects {
+            add(
+                "New shell",
+                &format!("New shell in {}", project.name),
+                s.machine(&project.id),
+                format!("project-shell:{}", project.id),
+            );
+            add(
+                "Projects",
+                &project.name,
+                "Open project",
+                format!("project:{}", project.id),
+            );
+        }
+        p.index.append(&mut items, &q);
     }
     if !q.is_empty() {
         items.sort_by_key(|i| std::cmp::Reverse(i.rank));
@@ -246,6 +273,14 @@ fn choose(s: &mut State, index: usize, tx: &mut Tx) {
     let Some(item) = choices(s).into_iter().nth(index) else {
         return;
     };
+    if let Some(i) = item
+        .action
+        .strip_prefix("result:")
+        .and_then(|v| v.parse::<usize>().ok())
+    {
+        find::choose(s, i, tx);
+        return;
+    }
     close(s, tx);
     if let Some(index) = item
         .action
@@ -297,27 +332,117 @@ fn choose(s: &mut State, index: usize, tx: &mut Tx) {
     }
 }
 
-fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let len = choices(s).len();
-    let p = &mut s.ui.palette;
-    let selected = if p.query == p.input.text {
-        p.selected
-    } else {
-        0
-    };
-    match event.key {
-        Key::Enter => choose(s, selected, tx),
-        Key::Down | Key::Up | Key::Command('n' | 'p') if len > 0 => {
-            p.selected = if matches!(event.key, Key::Up | Key::Command('p')) {
-                (selected + len - 1) % len
-            } else {
-                (selected + 1) % len
-            };
-            tx.scroll_into_view(format!("palette-choice-{}", p.selected));
+impl Palette {
+    fn highlighted(&self, options: &[Choice]) -> Option<usize> {
+        if let Some(action) = &self.selected
+            && self.query == self.input.text
+        {
+            return options.iter().position(|row| row.action == *action);
         }
-        Key::Escape => close(s, tx),
-        _ => return false,
+        (!options.is_empty()).then_some(0)
     }
+}
+
+fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ui.palette.input.is_composing() {
+        return false;
+    }
+    let results = tx.focused() == Some("palette-results");
+    let first =
+        s.ui.palette
+            .first_until
+            .take()
+            .is_some_and(|until| tx.clock() < until);
+    if s.commands.normal_keys && s.commands.binding(event, tx) == Some("nav.normal") {
+        tx.focus(
+            if results {
+                "palette-search"
+            } else {
+                "palette-results"
+            },
+            true,
+        );
+        return true;
+    }
+    if event.key == Key::Escape {
+        close(s, tx);
+        return true;
+    }
+    let mut next = None;
+    if results
+        && !event.mods.ctrl
+        && !event.mods.cmd
+        && !event.mods.logo
+        && !event.mods.alt
+        && let Key::Text(text) = &event.key
+    {
+        use commands::Motion;
+        next = Some(match text.as_str() {
+            "y" => {
+                let rows = choices(s);
+                if let Some(i) = s.ui.palette.highlighted(&rows) {
+                    let row = &rows[i];
+                    let id = if row.action.starts_with("result:") && row.group == "Controls" {
+                        &row.hint
+                    } else {
+                        &row.action
+                    };
+                    if saturn_rune::commands::find(id).is_some()
+                        || saturn_rune::commands::focus_key(id).is_some()
+                    {
+                        tx.copy(id.clone());
+                        s.ui.palette.copied = true;
+                    }
+                }
+                return true;
+            }
+            "i" | "/" => {
+                tx.focus("palette-search", false);
+                return true;
+            }
+            "G" | "g" if event.mods.shift || text == "G" => Motion::Last,
+            "g" if first => Motion::First,
+            "g" => {
+                s.ui.palette.first_until = Some(tx.clock() + 1.);
+                return true;
+            }
+            "j" | "l" => Motion::Next,
+            "k" | "h" => Motion::Previous,
+            _ => return false,
+        });
+    }
+    if next.is_none()
+        && !matches!(
+            event.key,
+            Key::Enter | Key::Up | Key::Down | Key::Command('n' | 'p')
+        )
+    {
+        return false;
+    }
+    let options = choices(s);
+    let len = options.len();
+    let p = &mut s.ui.palette;
+    let selected = p.highlighted(&options);
+    if event.key == Key::Enter {
+        // A disappearing destination must not activate its replacement.
+        if let Some(i) = selected {
+            choose(s, i, tx);
+        }
+        return true;
+    }
+    if len == 0 {
+        return false;
+    }
+    let at = if let Some(motion) = next {
+        motion.index(selected, len).unwrap()
+    } else if matches!(event.key, Key::Up | Key::Command('p')) {
+        selected.map_or(len - 1, |i| (i + len - 1) % len)
+    } else {
+        selected.map_or(0, |i| (i + 1) % len)
+    };
+    p.copied = false;
+    p.selected = Some(options[at].action.clone());
+    tx.scroll_into_view(format!("palette-choice-{at}"));
     true
 }
 
@@ -329,9 +454,12 @@ pub(super) fn render(s: &State, cx: &Cx<State>) -> Option<El> {
     let (w, h) = cx.window_size();
     let t = &s.theme;
     let options = choices(s);
+    let highlighted = p.highlighted(&options);
     let mut list = col()
         .key("palette-results")
         .role("listbox")
+        .label("Results. Use j and k to move, slash to search.")
+        .focusable(s.commands.normal_keys)
         .w_full()
         .min_h(0.)
         .shrink()
@@ -339,7 +467,15 @@ pub(super) fn render(s: &State, cx: &Cx<State>) -> Option<El> {
         .padding(6.)
         .scroll(ScrollSpec::default());
     let mut last = "";
-    if options.is_empty() {
+    if p.index.command_query(&p.input.text).is_some() && options.is_empty() {
+        list = list.child(label("No matching commands", 13., 400., t.muted).padding(18.));
+    } else if let Some(hint) = p
+        .index
+        .status()
+        .filter(|_| p.index.command_query(&p.input.text).is_none())
+    {
+        list = list.child(label(hint, 13., 400., t.muted).padding(12.));
+    } else if options.is_empty() {
         list = list.child(label("No matches", 13., 400., t.muted).padding(18.));
     }
     for (i, item) in options.iter().enumerate() {
@@ -358,7 +494,7 @@ pub(super) fn render(s: &State, cx: &Cx<State>) -> Option<El> {
             .px(8.)
             .radius(6.)
             .hover(c(t.hover));
-        if p.selected == i {
+        if highlighted == Some(i) {
             line = line.fill(c(t.selected));
         }
         let action = item.action.clone();
@@ -393,8 +529,20 @@ pub(super) fn render(s: &State, cx: &Cx<State>) -> Option<El> {
         .min_w(0.)
         .grow(1.)
         .color(c(t.text))
-        .placeholder("Search threads and commands…", c(t.dim))
+        .placeholder(p.index.placeholder(), c(t.dim))
         .on_edit(|s: &mut State| &mut s.ui.palette.input);
+    let normal = s.commands.hint("nav.normal");
+    let keys = if p.copied {
+        "ID copied".to_owned()
+    } else if w >= 700. && s.commands.normal_keys && !normal.is_empty() {
+        if p.index.commands() || p.index.can_copy_id(&p.input.text) {
+            format!("{normal}  j k  ·  y ID  ·  Esc")
+        } else {
+            format!("{normal}  j k  ·  /  ·  Esc")
+        }
+    } else {
+        "Esc".to_owned()
+    };
     let head = row()
         .w_full()
         .h(52.)
@@ -404,7 +552,7 @@ pub(super) fn render(s: &State, cx: &Cx<State>) -> Option<El> {
         .border_sides([0., 0., 1., 0.], c(t.divider))
         .child(icon("search", 16., t.muted))
         .child(input)
-        .child(label("Esc", t.small_font, 400., t.dim));
+        .child(label(keys, t.small_font, 400., t.dim));
     let body = col()
         .key("palette")
         .label("Command palette")

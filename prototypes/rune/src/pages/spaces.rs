@@ -193,7 +193,7 @@ pub(super) fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    s.pages.spaces.mode == Mode::Shared && issues::key(s, event, tx)
+    s.pages.spaces.mode == Mode::Shared && issues::key(s, event, tx, s.commands.normal_keys)
 }
 
 /// This is the only bridge for native document and shared issue traffic.
@@ -278,9 +278,9 @@ pub(super) fn render(s: &State, narrow: bool) -> El {
         );
     }
     let body = if docs {
-        docs::render(s, narrow, providers::bar(s, true))
+        docs::render(s, narrow, providers::bar(s, true)).key("shared-docs-page")
     } else {
         issues::render(s, narrow, providers::bar(s, false), providers::board(s))
     };
-    pane().child(bar).child(rule(t)).child(body)
+    pane().key("shared-tasks").child(bar).child(rule(t)).child(body)
 }

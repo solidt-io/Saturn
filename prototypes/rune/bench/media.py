@@ -17,6 +17,7 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
+from PIL import Image
 from websockets.sync.client import connect
 from websockets.sync.server import serve
 
@@ -26,7 +27,7 @@ from native import Window
 from workspace import ROOT, OUT
 
 
-def helpers(root, **env):
+def helpers(root, *, multi_chunk=False, **env):
     tools = root / "helpers"
     tools.mkdir()
 
@@ -53,10 +54,27 @@ time.sleep(20)
     if not binary or not shutil.which("ffprobe"):
         raise RuntimeError("The native media test requires FFmpeg and ffprobe")
     install("ffmpeg", f"""import os,sys
+# Explicit audio tests replace the entire input before starting FFmpeg.
+# Never pass a request to an actual audio device.
+mode = {str(root / 'test-audio')!r}
+if 'pulse' in sys.argv and os.path.isfile(mode):
+    pos = sys.argv.index('pulse')
+    assert sys.argv[pos-1:pos+3] == ['-f','pulse','-i','default']
+    with open(mode) as f:
+        kind = f.read()
+    assert kind in ('silent', 'missing')
+    sys.argv[pos-1:pos+3] = [] if kind == 'missing' else [
+        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono']
 assert not set(sys.argv[1:]) & {{'pulse','avfoundation','dshow','alsa','x11grab'}}
+# Reserve valid MP4 header space to force a multi-chunk upload to the real
+# daemon even when a short, nearly static Xvfb recording compresses well.
+if {multi_chunk!r} and 'rawvideo' in sys.argv and sys.argv[-1].endswith('.mp4'):
+    sys.argv[-1:-1] = ['-moov_size', str(3 << 20)]
 os.execv({binary!r}, ['ffmpeg',*sys.argv[1:]])
 """)
-    return dict(PATH=str(tools) + os.pathsep + os.environ["PATH"],
+    # Also collect unfinished MP4s if a failed assertion terminates the
+    # client mid-recording before its normal temporary-file cleanup.
+    return dict(PATH=str(tools) + os.pathsep + os.environ["PATH"], TMPDIR=str(root),
                 PULSE_SERVER="unix:" + str(root / "no-audio"),
                 SDL_AUDIODRIVER="dummy", ALSA_CONFIG_PATH="/dev/null", **env)
 
@@ -73,10 +91,24 @@ class Controls:
                                         if node.get("key") == key and not node.get("inert")),
                                        None), key)
 
-    def press(self, key):
+    def center(self, key):
         x, y, w, h = self.show(key)["rect"]
-        assert 0 < x + w / 2 < self.win.width and 0 < y + h / 2 < self.win.height, (key, (x, y, w, h))
-        self.win.click(x + w / 2, y + h / 2)
+        assert 0 <= x < x + w <= self.win.width and 0 <= y < y + h <= self.win.height, (key, (x, y, w, h))
+        return x + w / 2, y + h / 2
+
+    def press(self, key):
+        self.win.click(*self.center(key))
+
+    def immediate(self, key):
+        x, y = self.center(key)
+        self.win.x("mousemove", round(x), round(y), "mousedown", "1", "mouseup", "1")
+
+    def resize(self, width, height):
+        self.win.x("windowsize", self.win.wid, width, height)
+        self.win.width, self.win.height = width, height
+        # A modal marks the root inert, but its layout still tracks resizes.
+        eventually(lambda: any(n.get("key") == "saturn" and n["rect"][2:] == [width, height]
+                               for n in self.nodes()), "window resize")
 
     def drag(self, start=(.10, .20), stop=(.63, .72), key="media-canvas"):
         x, y, w, h = self.show(key)["rect"]
@@ -109,7 +141,7 @@ def capture(args, root):
     repo.mkdir()
     with local_daemon(args.daemon, root) as url:
         token = (root / "state/token").read_text().strip()
-        env = helpers(root, SATURN_URL=url, SATURN_TOKEN=token)
+        env = helpers(root, multi_chunk=True, SATURN_URL=url, SATURN_TOKEN=token)
         with connect(f"{url}/?token={token}") as ws:
             project = call(ws, "projects.add", paths=[str(repo)], name="Saturn")["id"]
             sid, other = (call(ws, "sessions.create", projectId=project, kind="shell", title=title)["id"]
@@ -140,10 +172,11 @@ def capture(args, root):
                 assert first["kind"] == "image"
                 image = Path(first["path"])
                 assert image.is_relative_to(root) and first["size"] == image.stat().st_size
-                width, height = map(int, win.run("magick", "identify", "-format", "%w %h", image).split())
-                assert 400 < width < win.width and 200 < height < win.height, (width, height)
-                center = win.run("magick", image, "-format", "%[hex:p{w/2,h/2}]", "info:")
-                assert center.startswith(b"000000"), center
+                with Image.open(image) as saved_image:
+                    width, height = saved_image.size
+                    assert 400 < width < win.width and 200 < height < win.height, (width, height)
+                    center = saved_image.convert("RGBA").getpixel((width // 2, height // 2))
+                    assert center == (0, 0, 0, 255), center
                 press("media-history")
                 press("media-review-0")
                 show("media-canvas")
@@ -173,6 +206,7 @@ def capture(args, root):
                 eventually(lambda: len(saved()) == 2, "recording stored")
                 clip = next(row for row in saved() if row["kind"] == "video")
                 assert Path(clip["path"]).is_relative_to(root)
+                assert (3 << 20) < clip["size"] == Path(clip["path"]).stat().st_size
                 streams = json.loads(win.run("ffprobe", "-v", "error", "-show_entries",
                                               "stream=codec_type,width,height,duration", "-of", "json",
                                               clip["path"]))["streams"]
@@ -198,7 +232,7 @@ def capture(args, root):
                 press("media-discard-recording")
                 show("media-shoot")
                 assert len(saved()) == 2
-                print("Verified actual region video encoding, drawing in final frames, shortcut stop, default silence and discard.")
+                print("Verified multi-chunk region video, drawing in final frames, shortcut stop, default silence and discard.")
 
                 press("media-history")
                 press("media-thread-1")
@@ -243,6 +277,9 @@ class SpeechFixture(Fixture):
         super().__init__()
         self.snapshots = {"local": [], "remote": []}
         self.interrupted = True
+        self.incomplete = False
+        self.unconfirmed = False
+        self.expect_silence = False
 
     def handle(self, ws):
         from websockets.exceptions import ConnectionClosed
@@ -260,6 +297,12 @@ class SpeechFixture(Fixture):
                 if method == "snapshots.write" and self.interrupted:
                     self.interrupted = False
                     answer["error"] = "Upload interrupted"
+                elif method == "snapshots.write" and self.incomplete:
+                    self.incomplete = False
+                    answer["result"] = dict(name=args["name"], size=1)
+                elif method == "snapshots.send" and self.unconfirmed:
+                    self.unconfirmed = False
+                    answer["error"] = "Delivery receipt unavailable"
                 else:
                     answer["result"] = self.reply(host, method, args)
                 ws.send(json.dumps(answer))
@@ -294,10 +337,15 @@ class SpeechFixture(Fixture):
                 rows.append(row)
                 return row
             if method == "snapshots.send":
-                assert params["cleanup"] and not params["microphone"] and params["marks"]
+                assert params["marks"]
+                if params["microphone"]:
+                    assert self.expect_silence
+                    self.expect_silence = False
                 assert params["language"] == "da" and params["name"] == rows[-1]["name"]
-                rows.pop()
-                return True
+                if params["cleanup"]:
+                    rows.pop()
+                    return True
+                return None
         return super().reply(machine, method, params)
 
 
@@ -374,8 +422,12 @@ def voice(args, root):
                 assert not calls("snapshots.write", "remote") and not calls("chat.send", "remote")
                 press("media-shoot")
                 press("media-keep")
+                show("media-retry")
+                ui.resize(480, 760)
+                ui.center("media-drop-upload")
                 press("media-retry")
                 eventually(lambda: len(fixture.snapshots["remote"]) == 1, "retry upload")
+                ui.resize(1552, 1012)
                 uploads = calls("snapshots.write", "remote")
                 assert len(uploads) == 2 and uploads[0] == uploads[1]
                 assert not calls("snapshots.write")
@@ -384,11 +436,104 @@ def voice(args, root):
                 press("media-draw")
                 press("media-ink-box")
                 ui.drag(key="media-ink")
+                fixture.incomplete = True
                 press("media-ink-stop")
+                show("media-retry")
+                assert not calls("snapshots.send", "remote")
+                press("media-retry")
                 eventually(lambda: calls("snapshots.send", "remote"), "recording delivered")
+                missed, retried = calls("snapshots.write", "remote")[-2:]
+                assert missed == retried
                 assert not calls("snapshots.send") and len(fixture.snapshots["remote"]) == 1
                 assert not calls("chat.send", "remote")
                 print("Verified draft-only attachment, exact interrupted upload retry and scoped delivery with markers.")
+
+                # The display keeps its geometry while the application changes
+                # size. Start and stop without the harness's normal click delay.
+                press("media-source")
+                press("media-source-0")
+                ui.resize(480, 760)
+                ui.center("media-record")
+                press("media-record-send")
+                ui.immediate("media-start-recording")
+                for key in ("media-stop", "media-discard-recording", "media-draw", "media-mark"):
+                    ui.center(key)
+                ui.immediate("media-stop-keep")
+                eventually(lambda: len(fixture.snapshots["remote"]) == 2, "short recording kept")
+                assert len(calls("snapshots.send", "remote")) == 1
+                ui.resize(1552, 1012)
+                print("Verified narrow-window controls, immediate stop and Keep only without sending.")
+
+                press("media-record-send")
+                press("media-start-recording")
+                press("media-mark")
+                press("rail-thread-active")
+                win.key("ctrl+alt+s")
+                assert not any(n.get("key") == "media-dialog" for n in ui.nodes())
+                win.key("ctrl+shift+p")
+                show("palette-search")
+                fixture.unconfirmed = True
+                win.key("ctrl+alt+r")
+                eventually(lambda: len(calls("snapshots.send", "remote")) == 2, "stop under command palette")
+                show("palette-search")
+                win.key("Escape")
+                assert not calls("snapshots.send") and not calls("snapshots.write")
+                press("rail-thread-@1:active")
+                win.key("ctrl+alt+s")
+                press("media-source-0")
+                press("media-history")
+                press("media-frames-0")
+                assert any("Check this chat before sending again" in n.get("text", "") for n in ui.nodes())
+                assert len(calls("snapshots.send", "remote")) == 2
+                press("media-confirm")
+                eventually(lambda: len(calls("snapshots.send", "remote")) == 3, "confirmed resend")
+                first, retry = calls("snapshots.send", "remote")[-2:]
+                assert first["marks"] and first["cleanup"] and retry == dict(first, cleanup=False)
+                eventually(lambda: not any("Delivery unconfirmed" in n.get("text", "") for n in ui.nodes()),
+                           "clear failed delivery warning after success")
+                assert len(fixture.snapshots["remote"]) == 3
+                print("Verified stop under a modal after a thread switch and manual retry with original marks.")
+
+                fixture.emit("keys.changed", path="/fixture/keys.toml",
+                             bindings={"recording.stop": "Ctrl+Alt+Y", "recording.mark": "Ctrl+Alt+M",
+                                       "recording.draw": "Ctrl+Alt+D"}, custom=[])
+                press("media-record")
+                eventually(lambda: any("ctrl+alt+y" in n.get("text", "").lower() for n in ui.nodes()),
+                           "recording hint follows the new shortcut")
+                press("media-start-recording")
+                show("media-mark")
+                win.key("ctrl+alt+m")
+                eventually(lambda: any(n.get("text") == "Mark · 1" for n in ui.nodes()), "mark with shortcut")
+                win.key("ctrl+alt+d")
+                show("media-ink-stop")
+                win.key("ctrl+alt+r")
+                assert any(n.get("key") == "media-ink-stop" for n in ui.nodes())
+                win.key("ctrl+alt+y")
+                eventually(lambda: len(fixture.snapshots["remote"]) == 4, "custom stop while drawing")
+                assert len(calls("snapshots.send", "remote")) == 3
+                print("Verified that the drawing editor follows a remapped stop shortcut.")
+
+                press("media-mic")
+                fixture.expect_silence = True
+                (root / "test-audio").write_text("silent")
+                press("media-record-send")
+                press("media-start-recording")
+                press("media-mark")
+                win.wait(0.8)
+                win.key("ctrl+alt+y")
+                eventually(lambda: not fixture.expect_silence, "narrated clip with a synthetic silent track")
+                assert len(calls("snapshots.send", "remote")) == 4
+                (root / "test-audio").write_text("missing")
+                press("media-record-send")
+                press("media-start-recording")
+                press("media-mark")
+                win.wait(0.6)
+                win.key("ctrl+alt+y")
+                eventually(lambda: len(fixture.snapshots["remote"]) == 5, "save clip with missing audio")
+                eventually(lambda: any("Microphone track missing" in n.get("text", "") for n in ui.nodes()),
+                           "missing audio warning")
+                assert len(calls("snapshots.send", "remote")) == 4
+                print("Verified delivery with synthetic audio and recovery without a requested microphone track.")
                 assert not fixture.errors
         finally:
             server.shutdown()

@@ -4,6 +4,8 @@ The personal Rune command host runs in `saturnd`. You can edit one file and try 
 
 For layout, buttons, colors and typography, try the [Anomaly Rune UI desktop](../prototypes/rune/README.md). Its `ui.rn` runs on the machine showing the window. The daemon reads `init.rn` on the machine running the agent. You can try the desktop with sample data without enabling daemon scripts.
 
+For global shortcuts, the Space menu, task handoff and Vim-style navigation outside text inputs, see [Keyboard navigation in Saturn](rune-keyboard.md).
+
 ## Try it
 
 Build the daemon and CLI from this checkout once.

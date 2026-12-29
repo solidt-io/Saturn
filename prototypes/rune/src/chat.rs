@@ -12,6 +12,7 @@ pub(crate) mod prompt;
 pub(crate) mod conversation;
 mod limits;
 mod history;
+pub(crate) mod keyboard;
 pub(crate) mod links;
 pub(crate) fn visible_prompt(text:&str)->&str{
     links::strip(saturn_base::protocol::visible_prompt(text))
@@ -64,6 +65,7 @@ pub(crate) fn saved_messages(s:&State,id:&str)->Option<Value>{
 
 #[derive(Default)]
 pub struct Chat {
+    range:crate::commands::Selection,
     review:Option<links::Review>,
     handoff:Option<handoff::Review>,
     rewind:rewind::Manager,
@@ -486,6 +488,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     let root = surface(t).key("chat-conversation").w_full().h_full().min_w(0.).min_h(0.);
     let hint = |body: &str| {
         col()
+            .key("chat-loading-hint")
             .w_full()
             .grow(1.)
             .items_center()

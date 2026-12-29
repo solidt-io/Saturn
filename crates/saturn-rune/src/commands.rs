@@ -19,6 +19,58 @@ macro_rules! actions {
 
 #[rustfmt::skip]
 actions! {
+    ("nav.normal", "Navigation", "Leave input and navigate", "F6", "nav.normal"),
+    ("nav.help", "Navigation", "Keyboard guide", "", "nav.help"),
+    ("nav.controls", "Navigation", "Find a control in this view", "Ctrl+Shift+H", "nav.controls"),
+    ("nav.next", "Navigation", "Next item", "", "nav.next"),
+    ("nav.previous", "Navigation", "Previous item", "", "nav.previous"),
+    ("nav.left", "Navigation", "Previous column", "", "nav.left"),
+    ("nav.right", "Navigation", "Next column", "", "nav.right"),
+    ("nav.first", "Navigation", "First item", "", "nav.first"),
+    ("nav.last", "Navigation", "Last item", "", "nav.last"),
+    ("nav.insert", "Navigation", "Edit or resume input", "", "nav.insert"),
+    ("nav.open", "Navigation", "Open highlighted item", "", "nav.open"),
+    ("nav.visual", "Navigation", "Select a range", "", "nav.visual"),
+    ("nav.copy", "Navigation", "Copy selection", "", "nav.copy"),
+    ("nav.search", "Navigation", "Search this view", "", "nav.search"),
+    ("find.all", "Navigation", "Find anything", "Ctrl+Shift+K", "find.all"),
+    ("find.projects", "Navigation", "Find a project", "", "find.projects"),
+    ("find.threads", "Navigation", "Find a thread", "", "find.threads"),
+    ("find.tasks", "Navigation", "Find a task", "", "find.tasks"),
+    ("find.docs", "Navigation", "Find a document", "", "find.docs"),
+    ("find.files", "Navigation", "Search checkout file names", "", "find.files"),
+    ("doc.create", "Documents", "Create a page in the open library", "", "doc.create"),
+    ("doc.edit", "Documents", "Edit the open document", "", "doc.edit"),
+    ("doc.search", "Documents", "Search document titles and text", "", "doc.search"),
+    ("doc.tasks", "Documents", "Return to tasks", "", "doc.tasks"),
+    ("task.create", "Tasks", "Create a task", "", "task.create"),
+    ("task.open", "Tasks", "Open current task", "", "task.open"),
+    ("task.search", "Tasks", "Filter tasks", "", "task.search"),
+    ("task.inbox", "Tasks", "Tasks needing review", "", "task.inbox"),
+    ("task.work", "Tasks", "Show work items", "", "task.work"),
+    ("task.list", "Tasks", "Toggle list and board", "", "task.list"),
+    ("task.refresh", "Tasks", "Refresh tasks", "", "task.refresh"),
+    ("task.priority", "Tasks", "Filter by priority", "", "task.priority"),
+    ("task.sort", "Tasks", "Change task sorting", "", "task.sort"),
+    ("task.columns", "Tasks", "Toggle all columns", "", "task.columns"),
+    ("task.pin", "Tasks", "Toggle task pins", "", "task.pin"),
+    ("task.left", "Tasks", "Move task to previous column", "", "task.left"),
+    ("task.right", "Tasks", "Move task to next column", "", "task.right"),
+    ("task.docs", "Tasks", "Open project documents", "", "task.docs"),
+    ("task.subtask", "Tasks", "Add subtasks", "", "task.subtask"),
+    ("task.agent", "Tasks", "Prepare a subtask for an agent", "", "task.agent"),
+    ("task.thread", "Tasks", "Open linked task thread", "", "task.thread"),
+    ("task.history", "Tasks", "Show task history", "", "task.history"),
+    ("task.review", "Tasks", "Review subtasks", "", "task.review"),
+    ("task.save", "Tasks", "Save task", "", "task.save"),
+    ("thread.focus", "Threads", "Navigate the thread list", "", "thread.focus"),
+    ("thread.pin", "Threads", "Pin selected threads", "", "thread.pin"),
+    ("thread.unpin", "Threads", "Unpin selected threads", "", "thread.unpin"),
+    ("thread.read", "Threads", "Mark selected threads read", "", "thread.read"),
+    ("thread.snooze", "Threads", "Snooze selected threads", "", "thread.snooze"),
+    ("chat.quote", "Threads", "Quote selected messages", "", "chat.quote"),
+    ("chat.messages", "Threads", "Navigate conversation", "", "chat.messages"),
+    ("chat.approval", "Threads", "Focus pending approval", "", "chat.approval"),
     ("palette", "General", "Command palette", "Ctrl+Shift+P", "search"),
     ("composer", "General", "New thread", "Ctrl+Shift+N", "new_thread"),
     ("keys.help", "General", "Keyboard shortcuts", "Ctrl+Shift+/", "settings:keyboard"),
@@ -68,9 +120,23 @@ actions! {
     ("browser.preview", "Browser", "Preview local HTML", "", "browser.preview"),
     ("device", "Session", "Emulator: open or close", "Ctrl+Alt+D", "device"),
     ("design", "Session", "Design canvas", "", "design"),
+    ("design.proposals", "Design", "Read pending proposals", "", "design.proposals"),
+    ("design.history", "Design", "Browse previous revisions", "", "design.history"),
+    ("design.compare", "Design", "Compare with the published design", "", "design.compare"),
+    ("design.latest", "Design", "Return to the latest revision", "", "design.latest"),
+    ("design.feedback", "Design", "Draft feedback for the proposal author", "", "design.feedback"),
+    ("design.export", "Design", "Export Artifacts to a local HTML file", "", "design.export"),
+    ("design.import", "Design", "Import a variant as an unpublished draft", "", "design.import"),
+    ("design.html", "Design", "Inspect design HTML", "", "design.html"),
+    ("design.css", "Design", "Inspect design CSS", "", "design.css"),
+    ("design.purpose", "Design", "Inspect element purposes", "", "design.purpose"),
+    ("design.publish", "Design", "Focus Save design for confirmation", "", "design.publish"),
     ("snapshots", "Session", "Snapshots: capture a window or screen", "Ctrl+Alt+S", "snapshots"),
     ("dictation", "Session", "Start or stop dictation", "Ctrl+Alt+V", "dictation"),
     ("recording.stop", "Session", "Stop recording", "Ctrl+Alt+R", "recording.stop"),
+    ("recording.keep", "Session", "Stop recording and keep without sending", "", "recording.keep"),
+    ("recording.mark", "Session", "Mark this moment in the recording", "", "recording.mark"),
+    ("recording.draw", "Session", "Switch between drawing and interaction", "", "recording.draw"),
     ("test.first", "Session", "Run first test", "Ctrl+Shift+T", "test.first"),
     ("terminal.copy", "Terminal", "Copy selection", "Ctrl+Shift+C", "terminal.copy"),
     ("terminal.paste", "Terminal", "Paste", "Ctrl+Shift+V", "terminal.paste"),
@@ -163,6 +229,16 @@ pub fn find(id: &str) -> Option<&'static ActionInfo> {
     ACTIONS.iter().find(|c| c.id == id || c.target == id)
 }
 
+/// Window-local focus requests never run a control or look up a daemon
+/// action. Restrict mappings to plain element keys, never paths or code.
+pub fn focus_key(id: &str) -> Option<&str> {
+    let key = id.strip_prefix("focus:")?;
+    (!key.is_empty()
+        && key.len() <= 160
+        && key.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-:".contains(&c)))
+        .then_some(key)
+}
+
 pub fn canonical(id: &str) -> &str {
     find(id).map_or(id, |c| c.id)
 }
@@ -174,6 +250,16 @@ pub fn target(id: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn focus_targets_use_a_single_local_key() {
+        assert_eq!(focus_key("focus:settings-keyboard"), Some("settings-keyboard"));
+        assert_eq!(focus_key("focus:key-edit-custom:new"), Some("key-edit-custom:new"));
+        for bad in ["focus:", "focus:a/b", "focus:one two", "focus:cmd()", "foo:bar", "focus:1\n"] {
+            assert_eq!(focus_key(bad), None);
+        }
+        assert_eq!(focus_key(&format!("focus:{}", "a".repeat(161))), None);
+    }
+
     #[test]
     fn public_ids_and_legacy_targets_round_trip() {
         for action in ACTIONS {

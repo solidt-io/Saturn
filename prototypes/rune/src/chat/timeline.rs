@@ -267,6 +267,15 @@ fn rows(s: &State, chat: &Thread) -> Vec<Row> {
     result
 }
 
+/// Only items with their own visible message row may be selected from
+/// the keyboard. In particular a collapsed turn hides intermediate replies.
+pub(super) fn messages<'a>(s: &State, thread: &'a Thread) -> impl Iterator<Item=&'a Item> {
+    rows(s, thread).into_iter().filter_map(|row| match row {
+        Row::Message(i) => thread.items.get(i),
+        _ => None,
+    })
+}
+
 pub(super) fn row_for(s: &State, thread: &Thread, id: &str) -> Option<String> {
     let pos = thread.items.iter().position(|item| item.id() == id)?;
     rows(s, thread)
@@ -639,6 +648,13 @@ fn message(s: &State, thread: &Thread, item: &Item, live: bool) -> El {
     } else {
         conversation::watch(body, item.id())
     };
+    let body = if s.chat.range.marked.contains(item.id()) || s.chat.range.cursor.as_deref()==Some(item.id()) {
+        let t=&s.theme;
+        col().w_full().key(key("selected",item.id())).radius(8.)
+            .border(1., c(t.accent))
+            .fill(c(t.selected).alpha(if s.chat.range.marked.contains(item.id()) {0.6} else {0.12}))
+            .child(body)
+    }else{body};
     crate::view::components::decorate_text(s, "message", body, item.id(), role, text)
 }
 

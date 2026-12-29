@@ -154,7 +154,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) {
     issues::tick(s, now, tx);
 }
 pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
-    issues::key(s, event, tx)
+    issues::key(s, event, tx, true)
 }
 
 pub(super) fn render(s: &State, narrow: bool) -> El {

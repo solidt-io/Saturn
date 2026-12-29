@@ -34,6 +34,7 @@ struct Spot {
 }
 
 pub(super) fn reveals(s: &State, id: &str) -> bool {
+    if s.chat.range.cursor.as_deref()==Some(id) {return true;}
     s.chat
         .conversation
         .spot
@@ -42,6 +43,7 @@ pub(super) fn reveals(s: &State, id: &str) -> bool {
 }
 
 pub(super) fn within(s: &State, items: &[Item]) -> bool {
+    if s.chat.range.cursor.as_deref().is_some_and(|id|items.iter().any(|entry|entry.id()==id)) {return true;}
     s.chat
         .conversation
         .spot

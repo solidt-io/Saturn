@@ -438,7 +438,7 @@ pub(in crate::pages::spaces) fn render(
             },
             &team.filters.query,
             |s| &mut s.pages.spaces.team.filters.query,
-        ))
+        ).on_submit(filtered))
         .min_w(120.),
     );
     {

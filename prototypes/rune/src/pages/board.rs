@@ -1,9 +1,13 @@
 use super::*;
 use BoardStatus::*;
+pub(crate) mod keyboard;
 
 #[derive(Default)]
 pub(super) struct Board {
     tasks: Vec<BoardTask>,
+    selection: crate::commands::Selection,
+    focus_on_load: bool,
+    inspect_on_load: Option<(String, String)>,
     links: HashMap<String,Vec<usize>>,
     revision:u64,
     indexed:bool,
@@ -17,6 +21,7 @@ pub(super) struct Board {
     sort: usize,
     priority: String,
     edit: Edit,
+    edit_generation: u64,
     pinned: Vec<String>,
 }
 
@@ -73,6 +78,13 @@ pub(super) fn open(s: &mut State, tx: &mut Tx) {
         s.pages.board.scope = Some(current_project(s).unwrap_or_default());
     }
     spaces::open(s, tx);
+    s.pages.board.focus_on_load = keyboard::active(s);
+    // Put focus inside the board before Rune retires the previous pane.
+    // Otherwise an unrelated notification can acquire it and look like
+    // deliberate navigation when the asynchronous list arrives.
+    if s.pages.board.focus_on_load {
+        keyboard::focus(s, s.pages.board.selection.cursor.clone(), tx);
+    }
     load(s, tx);
     if !s.pages.spaces.shared() && s.pages.board.section == Docs {
         docs::load(s, tx);
@@ -83,8 +95,13 @@ pub(super) fn load(s: &mut State, tx: &mut Tx) {
     let revision=s.pages.board.revision;
     call(s, "", "board.list", json!({}), tx, move|s, v, tx| {
         if revision!=s.pages.board.revision{return Ok(());}
+        let focused=keyboard::focused_card(s,tx);
         s.pages.board.tasks = serde_json::from_value(v)?;
+        if let Some(id)=focused {
+            keyboard::focus(s,Some(id),tx);
+        }
         s.pages.board.index_links();
+        keyboard::loaded(s,tx);
         form::refresh_history(s,tx);
         Ok(())
     });
@@ -93,6 +110,7 @@ pub(super) fn load(s: &mut State, tx: &mut Tx) {
 fn navigate(s: &mut State, section: Section, tx: &mut Tx) {
     s.pages.spaces.leave_view();
     let b = &mut s.pages.board;
+    b.selection.cancel();
     b.section = section;
     b.facet = None;
     b.choose_project = false;
@@ -285,7 +303,10 @@ fn search(s: &State) -> El {
             .px(0.)
             .fill(Color::TRANSPARENT)
             .border(0., Color::TRANSPARENT)
+            .on_submit(keyboard::filtered)
+            .on_key_preview(keyboard::filter_key)
             .on_input_change(|s: &mut State, _| {
+                s.pages.board.selection.cancel();
                 s.pages.spaces.leave_view();
                 let b = &mut s.pages.board;
                 if !matches!(b.section, Work | Inbox) {
@@ -454,6 +475,9 @@ fn stage(t: &Appearance, status: BoardStatus) -> El {
 pub(super) fn card(s: &State, item: &BoardTask, list: bool) -> El {
     let t = &s.theme;
     let id = item.ref_.clone();
+    let cursor = s.pages.board.selection.cursor.as_ref()==Some(&id);
+    let marked = s.pages.board.selection.marked.contains(&id);
+    let focus_id=id.clone();
     let mut meta = line()
         .w_full()
         .gap(6.)
@@ -511,9 +535,12 @@ pub(super) fn card(s: &State, item: &BoardTask, list: bool) -> El {
         .focusable(true)
         .label(&item.title)
         .radius(9.)
-        .border(1., c(t.border))
-        .fill(c(t.elevated))
+        .border(1., c(if cursor || marked {t.accent} else {t.border}))
+        .fill(c(if marked {t.selected} else {t.elevated}))
         .hover(c(t.hover))
+        .on_focus_change(move |s:&mut State,on,_| {
+            if on {s.pages.board.selection.cursor=Some(focus_id.clone());}
+        })
         .drag_payload(CardDrag(id.clone()))
         .on_press(move |s: &mut State, tx: &mut Tx| inspect(s, &id, tx))
 }
@@ -535,7 +562,11 @@ fn move_task(s: &mut State, id: &str, status: BoardStatus, tx: &mut Tx) {
         json!({"ref":id,"status":status}),
         tx,
         |s, v, tx| {
+            let focused=keyboard::focused_card(s,tx);
             update(s, serde_json::from_value(v)?, tx);
+            if let Some(id)=focused {
+                keyboard::focus(s,Some(id),tx);
+            }
             Ok(())
         },
     );
@@ -568,10 +599,7 @@ fn items(s: &State, rows: &[&BoardTask]) -> El {
     for column in BoardStatus::ALL {
         let tasks = rows.iter().filter(|x| x.column == column);
         let count = tasks.clone().count();
-        if !b.all
-            && !matches!(column, Backlog | Doing | Review | Done)
-            && !b.scoped().any(|x| x.column == column)
-        {
+        if !keyboard::column_visible(b, column) {
             continue;
         }
         let head = line()
@@ -719,6 +747,7 @@ pub(super) fn render(s: &State, narrow: bool) -> El {
         );
     }
     let mut page = pane()
+        .key("private-tasks")
         .child(top.child(
             tool(t, "tasks-refresh", "refresh", "Refresh tasks").on_press(
                 |s: &mut State, tx: &mut Tx| {
@@ -752,6 +781,11 @@ pub(super) fn render(s: &State, narrow: bool) -> El {
         .child(chip(t, rows.len().to_string(), t.accent))
         .child(spring());
     if work {
+        if b.selection.visual() {
+            bar = bar.child(chip(t,format!("Visual · {}    y Copy    p Pin",b.selection.marked.len()), t.accent));
+        } else if !narrow {
+            bar = bar.child(hint(t,"/ Search    c New    ? Keys"));
+        }
         for (name, list) in [("Kanban", false), ("List", true)] {
             if !narrow || list != b.list {
                 bar = bar.child(
@@ -801,7 +835,7 @@ pub(super) fn render(s: &State, narrow: bool) -> El {
     }
     page = page.child(match b.section {
         Work | Inbox => spaces::providers::board(s).unwrap_or_else(|| items(s, &rows)),
-        Docs => docs::render(s, narrow, spaces::providers::bar(s, true)),
+        Docs => docs::render(s, narrow, spaces::providers::bar(s, true)).key("private-docs"),
         _ => dashboard(s),
     });
     if let Some(editor) = form::render(s) {

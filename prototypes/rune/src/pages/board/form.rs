@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Default)]
 pub(super) struct Edit {
-    visible: bool,
+    pub(super) visible: bool,
     original: Option<BoardTask>,
     project: String,
     title: TextEdit,
@@ -13,6 +13,7 @@ pub(super) struct Edit {
     blockers: TextEdit,
     add: TextEdit,
     agent: TextEdit,
+    branch: TextEdit,
     status: BoardStatus,
     priority: String,
     kind: String,
@@ -164,6 +165,9 @@ impl Edit {
 pub(super) fn inspect(s: &mut State, id: &str, tx: &mut Tx) {
     let b = &mut s.pages.board;
     if let Some(task) = b.tasks.iter().find(|t| t.ref_ == id) {
+        b.selection.cursor = Some(id.to_owned());
+        b.selection.cancel();
+        b.edit_generation = b.edit_generation.wrapping_add(1);
         b.edit = Edit::from_task(task);
         tx.focus("task-title", false);
     }
@@ -190,11 +194,20 @@ pub(super) fn create(s: &mut State, status: BoardStatus, tx: &mut Tx) {
             edit.area = TextEdit::new(value);
         }
     }
+    s.pages.board.edit_generation = s.pages.board.edit_generation.wrapping_add(1);
     s.pages.board.edit = edit;
     tx.focus("task-title", false);
 }
 fn close(s: &mut State) {
     s.pages.board.edit = Edit::default();
+}
+
+fn cancel(s: &mut State, tx: &mut Tx) {
+    let target = s.pages.board.selection.cursor.clone();
+    close(s);
+    if keyboard::active(s) {
+        keyboard::focus(s, target, tx);
+    }
 }
 fn save(s: &mut State, tx: &mut Tx) {
     let edit = &mut s.pages.board.edit;
@@ -219,9 +232,38 @@ fn save(s: &mut State, tx: &mut Tx) {
         "board.create"
     };
     let p = edit.params();
-    call(s, "", method, p, tx, |s, v, tx| {
-        update(s, serde_json::from_value(v)?, tx);
-        close(s);
+    let submitted = p.clone();
+    let generation = s.pages.board.edit_generation;
+    call(s, "", method, p, tx, move |s, v, tx| {
+        let task: BoardTask = serde_json::from_value(v)?;
+        let id = task.ref_.clone();
+        let current = s.pages.board.edit_generation == generation && s.pages.board.edit.visible;
+        let should_close = current && s.pages.board.edit.params() == submitted;
+        if current && !should_close {
+            // Preserve typing while the RPC was in flight. A second save
+            // must update the newly created task, not create a duplicate.
+            let draft = &mut s.pages.board.edit;
+            let lines = if draft.original.is_some() {
+                "addSubtasks"
+            } else {
+                "subtasks"
+            };
+            if draft.params()[lines] == submitted[lines] {
+                draft.add.clear();
+            }
+            if draft.body.text == submitted["body"].as_str().unwrap_or_default() {
+                draft.body = TextEdit::new(&task.body);
+            }
+            draft.original = Some(task.clone());
+            draft.message = "Saved. Newer edits are still in your draft.".into();
+        }
+        update(s, task, tx);
+        if should_close {
+            close(s);
+            if s.page == "tasks" && !s.pages.spaces.shared() {
+                keyboard::focus(s, Some(id), tx);
+            }
+        }
         Ok(())
     });
 }
@@ -235,6 +277,7 @@ fn remove(s: &mut State, tx: &mut Tx) {
         return;
     };
     let id = task.ref_.clone();
+    let generation = s.pages.board.edit_generation;
     call(
         s,
         "",
@@ -244,7 +287,9 @@ fn remove(s: &mut State, tx: &mut Tx) {
         move |s, _, tx| {
             s.pages.board.tasks.retain(|task| task.ref_ != id);
             s.pages.board.pinned.retain(|key| key != &id);
-            close(s);
+            if s.pages.board.edit_generation == generation {
+                close(s);
+            }
             if s.sample && s.page == "tasks" {
                 load(s, tx);
             }
@@ -257,10 +302,22 @@ fn subtask(s: &mut State, index: usize, done: Option<bool>, tx: &mut Tx) {
     let Some(task) = &edit.original else {
         return;
     };
-    if edit.body.text != task.body {
-        edit.message = "Save the edited description before changing the checklist.".into();
+    if edit.params() != Edit::from_task(task).params() {
+        edit.message = "Save your edits before changing the checklist or sending a subtask.".into();
         return;
     }
+    if !s
+        .pages
+        .board
+        .tasks
+        .iter()
+        .any(|r| r.ref_ == task.ref_ && r.updated_at == task.updated_at)
+    {
+        edit.message = "This task has changed. Close and reopen it first.".into();
+        return;
+    }
+    let generation = s.pages.board.edit_generation;
+    let draft = edit.params();
     let (method, p) = if let Some(done) = done {
         (
             "board.subtask",
@@ -274,10 +331,10 @@ fn subtask(s: &mut State, index: usize, done: Option<bool>, tx: &mut Tx) {
         }
         (
             "board.send",
-            json!({"ref":task.ref_,"index":index,"agent":agent}),
+            json!({"ref":task.ref_,"index":index,"agent":agent,"branch":edit.branch.text.trim()}),
         )
     };
-    call(s, "", method, p, tx, |s, mut v, tx| {
+    call(s, "", method, p, tx, move |s, mut v, tx| {
         let session = v.get_mut("session").map(Value::take);
         let task: BoardTask = serde_json::from_value(if session.is_some() {
             v["task"].take()
@@ -285,20 +342,121 @@ fn subtask(s: &mut State, index: usize, done: Option<bool>, tx: &mut Tx) {
             v
         })?;
         let e = &mut s.pages.board.edit;
-        if e.original.as_ref().is_some_and(|x| x.ref_ == task.ref_) {
+        let current = s.pages.board.edit_generation == generation
+            && e.visible
+            && e.original.as_ref().is_some_and(|x| x.ref_ == task.ref_);
+        let unchanged = current && e.params() == draft;
+        if unchanged {
             e.body = TextEdit::new(&task.body);
             e.status = task.status;
             e.original = Some(task.clone());
             e.message.clear();
             e.sending = None;
+        } else if current {
+            e.message = "The checklist changed while you were editing. Review your draft.".into();
         }
         update(s, task, tx);
-        if let Some(v) = session {
+        if let Some(v) = session
+            && unchanged
+            && s.page == "tasks"
+            && !s.pages.spaces.shared()
+        {
+            close(s);
             open_session(s, "", v, tx)?;
         }
         Ok(())
     });
 }
+fn prepare(s: &mut State, index: usize, tx: &mut Tx) {
+    let agent = s
+        .active()
+        .and_then(|r| r.agent.as_deref())
+        .unwrap_or("codex")
+        .to_owned();
+    let edit = &mut s.pages.board.edit;
+    edit.branch.clear();
+    edit.agent = TextEdit::new(&agent);
+    edit.agent.set_selection(0, agent.len());
+    edit.sending = Some(index);
+    tx.focus_and_reveal("subtask-agent", false);
+}
+
+pub(super) fn command(s: &mut State, action: &str, tx: &mut Tx) {
+    let edit = &s.pages.board.edit;
+    if !edit.visible || edit.history {
+        return;
+    }
+    match action {
+        "task.save" => save(s, tx),
+        "task.subtask" => tx.focus_and_reveal("task-add-subtasks", false),
+        "task.history" if edit.original.is_some() => toggle_history(s, tx),
+        "task.agent" | "task.review" => {
+            let Some(task) = edit.original.as_ref() else {
+                return;
+            };
+            if action == "task.agent" {
+                let ready = task
+                    .subtasks
+                    .iter()
+                    .find(|sub| !sub.done && !sub.review && sub.session_id.is_none());
+                if let Some(sub) = ready {
+                    prepare(s, sub.index, tx);
+                } else {
+                    s.pages.board.edit.message =
+                        "Add an unassigned subtask and save it first.".into();
+                    tx.focus_and_reveal("task-add-subtasks", false);
+                }
+            } else if let Some(sub) = task.subtasks.iter().find(|sub| sub.review) {
+                tx.focus_and_reveal(format!("subtask-check-{}", sub.index), true);
+            } else {
+                s.pages.board.edit.message = "No subtask is waiting for review.".into();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn keys(s: &mut State, event: &rune_ui::KeyEvent, tx: &mut Tx) -> bool {
+    use rune_ui::Key;
+    if event.key == Key::Escape {
+        let d = &s.pages.board.edit;
+        if [
+            &d.title,
+            &d.body,
+            &d.add,
+            &d.due,
+            &d.area,
+            &d.labels,
+            &d.blockers,
+            &d.agent,
+            &d.branch,
+        ]
+        .iter()
+        .any(|field| field.is_composing())
+        {
+            return false;
+        }
+        cancel(s, tx);
+        return true;
+    }
+    if event.mods.alt || event.mods.shift || !(event.mods.ctrl || event.mods.cmd || event.mods.logo)
+    {
+        return false;
+    }
+    if event.key == Key::Enter
+        && matches!(tx.focused(), Some("subtask-agent" | "subtask-branch"))
+        && let Some(index) = s.pages.board.edit.sending
+    {
+        subtask(s, index, None, tx);
+        return true;
+    }
+    if matches!(event.key, Key::Command('s')) || matches!(&event.key,Key::Text(c) if c=="s") {
+        save(s, tx);
+        return true;
+    }
+    false
+}
+
 fn checklist(s: &State, row: &BoardTask) -> El {
     let t = &s.theme;
     let mut group = col().gap(4.).w_full();
@@ -331,33 +489,39 @@ fn checklist(s: &State, row: &BoardTask) -> El {
             );
         } else if !done {
             task = task.child(
-                tool(t, format!("subtask-agent-{index}"), "send", "Send to agent").on_press(
-                    move |s: &mut State| {
-                        let agent = s
-                            .active()
-                            .and_then(|x| x.agent.as_deref())
-                            .unwrap_or("codex");
-                        s.pages.board.edit.agent = TextEdit::new(agent);
-                        s.pages.board.edit.sending = Some(index);
-                    },
-                ),
+                tool(t, format!("subtask-agent-{index}"), "send", "Send to agent")
+                    .on_press(move |s: &mut State, tx: &mut Tx| prepare(s, index, tx)),
             );
         }
         group = group.child(task.key(format!("subtask-{index}")));
     }
     if let Some(index) = s.pages.board.edit.sending {
         group = group.child(
-            line()
+            col()
                 .w_full()
-                .child(flex(input(
-                    t,
-                    "subtask-agent",
-                    "Agent",
-                    &s.pages.board.edit.agent,
-                    |s| &mut s.pages.board.edit.agent,
-                )))
+                .gap(6.)
                 .child(
-                    primary(t, "subtask-send", "send", "Send to agent")
+                    input(
+                        t,
+                        "subtask-agent",
+                        "Agent",
+                        &s.pages.board.edit.agent,
+                        |s| &mut s.pages.board.edit.agent,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    input(
+                        t,
+                        "subtask-branch",
+                        "Worktree branch (optional, defaults to current checkout)",
+                        &s.pages.board.edit.branch,
+                        |s| &mut s.pages.board.edit.branch,
+                    )
+                    .w_full(),
+                )
+                .child(
+                    primary(t, "subtask-send", "send", "Send to agent  ·  Ctrl+Enter")
                         .on_press(move |s: &mut State, tx: &mut Tx| subtask(s, index, None, tx)),
                 ),
         );
@@ -481,7 +645,7 @@ pub(super) fn render(s: &State) -> Option<El> {
             })
             .w_full(),
         )
-        .child(hint(t, "Subtasks"));
+        .child(hint(t, "Subtasks   ·   Ctrl+S Save"));
     if let Some(row) = &e.original {
         body = body.child(checklist(s, row));
     }
@@ -557,7 +721,7 @@ pub(super) fn render(s: &State) -> Option<El> {
     }
     buttons = buttons
         .child(spring())
-        .child(button(t, "task-cancel", "Cancel", false).on_press(close))
+        .child(button(t, "task-cancel", "Cancel", false).on_press(cancel))
         .child(
             primary(
                 t,
@@ -571,12 +735,15 @@ pub(super) fn render(s: &State) -> Option<El> {
             )
             .on_press(save),
         );
-    Some(dialog(
-        t,
-        "task-edit",
-        e.original.as_ref().map_or("New task", |r| &r.ref_),
-        body,
-        buttons,
-        close,
-    ))
+    Some(
+        dialog(
+            t,
+            "task-edit",
+            e.original.as_ref().map_or("New task", |r| &r.ref_),
+            body,
+            buttons,
+            close,
+        )
+        .on_key_preview(keys),
+    )
 }

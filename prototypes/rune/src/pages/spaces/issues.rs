@@ -147,6 +147,7 @@ pub(super) struct Workspace {
     progress: std::collections::HashMap<u64, (usize, usize)>,
     draft: Option<Draft>,
     filters: Filters,
+    first_g: Option<f64>,
     pub list: bool,
     inflight: Option<u64>,
     busy: bool,
@@ -426,7 +427,24 @@ fn linked(s: &mut State, tx: &mut Tx) {
     documents(s, Some(id), tx);
 }
 
-pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+fn focus_edge(s: &State, last: bool, tx: &mut Tx) {
+    let team = &s.pages.spaces.team;
+    let mut ids = STAGES.iter().flat_map(|(stage, _)| {
+        team.visible().filter(move |r| r.stage == *stage).map(|r| r.id)
+    });
+    let edge = if last { ids.last() } else { ids.next() };
+    if let Some(id) = edge {
+        tx.focus_and_reveal(format!("shared-issue-{id}"), true);
+    } else {
+        tx.focus("shared-create", true);
+    }
+}
+
+fn filtered(s: &mut State, tx: &mut Tx) {
+    focus_edge(s, false, tx);
+}
+
+pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, normal: bool) -> bool {
     if s.pages.spaces.team.draft.is_some() {
         if event.key == Key::Enter && event.mods.cmd && tx.focused() == Some("issue-message") {
             post(s, tx);
@@ -446,22 +464,52 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     if mods.cmd || mods.ctrl || mods.alt || mods.logo || s.pages.spaces.team.busy {
         return false;
     }
-    if !tx.text_focused()
-        && let Key::Text(text) = &event.key
-    {
+    if tx.text_focused() || tx.text_selection().is_some() {
+        return false;
+    }
+    let prior = s.pages.spaces.team.first_g.take();
+    let mut key = &event.key;
+    if let Key::Text(text) = key {
         match text.as_str() {
             "/" => {
                 tx.focus("shared-search", false);
+                return true;
+            }
+            "d" if normal && !mods.shift => {
+                documents(s, None, tx);
                 return true;
             }
             "c" => {
                 create(s, "backlog", tx);
                 return true;
             }
+            "g" if normal && !mods.shift => {
+                if prior.is_some_and(|deadline| tx.clock() < deadline) {
+                    focus_edge(s, false, tx);
+                } else {
+                    s.pages.spaces.team.first_g = Some(tx.clock() + 1.);
+                }
+                return true;
+            }
+            "G" | "g" if normal && mods.shift => {
+                focus_edge(s, true, tx);
+                return true;
+            }
+            "j" if normal && !mods.shift => key = &Key::Down,
+            "k" if normal && !mods.shift => key = &Key::Up,
+            "h" if normal && !mods.shift => key = &Key::Left,
+            "l" if normal && !mods.shift => key = &Key::Right,
+            "i" if normal && !mods.shift => {
+                if let Some(id) = tx.focused().and_then(|k| k.strip_prefix("shared-issue-"))
+                    .and_then(|id| id.parse().ok()) {
+                    inspect(s, id, tx);
+                    return true;
+                }
+            }
             _ => {}
         }
     }
-    if !matches!(event.key, Key::Up | Key::Down | Key::Left | Key::Right) {
+    if !matches!(key, Key::Up | Key::Down | Key::Left | Key::Right) {
         return false;
     }
     let Some(id) = tx
@@ -469,6 +517,10 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         .and_then(|k| k.strip_prefix("shared-issue-"))
         .and_then(|s| s.parse::<u64>().ok())
     else {
+        if matches!(&event.key, Key::Text(_)) {
+            focus_edge(s, matches!(key, Key::Up | Key::Left), tx);
+            return true;
+        }
         return false;
     };
     let team = &s.pages.spaces.team;
@@ -478,12 +530,12 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(column) = STAGES.iter().position(|(id, _)| *id == current.stage) else {
         return false;
     };
-    let sign = if matches!(event.key, Key::Up | Key::Left) {
+    let sign = if matches!(key, Key::Up | Key::Left) {
         -1isize
     } else {
         1
     };
-    let horizontal = matches!(event.key, Key::Left | Key::Right);
+    let horizontal = matches!(key, Key::Left | Key::Right);
     if event.mods.shift {
         if horizontal
             && let Some((stage, _)) = column.checked_add_signed(sign).and_then(|i| STAGES.get(i))
@@ -536,7 +588,7 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
                 .copied()
         };
         if let Some(target) = target {
-            tx.focus(format!("shared-issue-{target}"), false);
+            tx.focus_and_reveal(format!("shared-issue-{target}"), true);
         }
     }
     true

@@ -114,6 +114,9 @@ jobs:
           python3 -B prototypes/rune/bench/profiles.py
           python3 -B prototypes/rune/bench/windows.py
           python3 -B prototypes/rune/bench/commands.py
+          python3 -B prototypes/rune/bench/keyboard.py
+          python3 -B prototypes/rune/bench/media.py
+          python3 -B prototypes/rune/bench/x11.py --no-shm
           python3 -B prototypes/rune/bench/mcp.py
       - name: Check the published Vibe server against an isolated loopback account
         if: github.event_name == 'workflow_dispatch'

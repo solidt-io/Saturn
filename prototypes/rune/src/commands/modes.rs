@@ -2,9 +2,10 @@ use super::*;
 use rune_ui::{col,row,el};
 use crate::style::{label,mono,c};
 
-pub(super) struct Mode {
+pub(crate) struct Mode {
     prefix:String,
     pane:String,
+    page:String,
     session:Option<String>,
     expires:f64,
     kind:Kind,
@@ -14,14 +15,15 @@ pub(super) struct Mode {
 enum Kind { Leader, Prefix, Windows }
 
 pub(super) fn start(s:&mut State,id:&str,tx:&mut Tx){
+    s.commands.navigation.cancel();
     let kind=match id {"leader"=>Kind::Leader,"prefix"=>Kind::Prefix,_=>Kind::Windows};
     if kind!=Kind::Leader && (s.active.is_none() || !s.page.is_empty()){return;}
-    s.commands.mode=Some(Mode{prefix:String::new(),pane:pane(tx).into(),session:s.active.clone(),expires:tx.clock()+5.,kind,in_code:editor::code_focused(tx)});
+    s.commands.mode=Some(Mode{prefix:String::new(),page:s.page.clone(),pane:pane(tx).into(),session:s.active.clone(),expires:tx.clock()+5.,kind,in_code:editor::code_focused(tx)});
     tx.wake_after(std::time::Duration::from_secs(5));
 }
 
 pub fn tick(s:&mut State,now:f64,_:&mut Tx)->bool{
-    if s.commands.mode.as_ref().is_some_and(|m| m.session!=s.active || m.expires<=now || view::overlay_open(s)) {
+    if s.commands.mode.as_ref().is_some_and(|m| m.session!=s.active || m.page!=s.page || m.expires<=now || view::overlay_open(s)) {
         s.commands.mode=None;
         return true;
     }
@@ -44,15 +46,28 @@ fn next(s:&State,mode:&Mode)->Vec<(String,String,String)>{
             }
         }
     }
+    // Normal mode has a useful map with no user script. A personal prefix
+    // owns its entire subtree, so a shorter default cannot swallow it.
+    if registry.plain_leader {
+        for (seq,id) in navigation::DEFAULTS {
+            let Some(rest)=seq.strip_prefix(&mode.prefix) else { continue; };
+            let full=format!("<leader>{seq}");
+            if registry.overrides.contains(*id) || registry.sequences.iter().any(|b|
+                (b.scope==mode.pane || b.scope=="workspace") && (b.keys.starts_with(&full) || full.starts_with(&b.keys))) {continue;}
+            if let Some(info)=saturn_rune::commands::find(id) {
+                choices.push((rest.into(),info.label.into(),info.id.into()));
+            }
+        }
+    }
     choices.sort();
     choices
 }
 
 pub fn feedback(s:&State)->Option<El> {
-    let m=s.commands.mode.as_ref()?;
+    let Some(m)=s.commands.mode.as_ref() else { return navigation::feedback(s); };
     let t=&s.theme;
     let (title,rows)=match m.kind {
-        Kind::Leader=>(format!("{}  {}",s.commands.leader.as_ref()?.hint,m.prefix),next(s,m)),
+        Kind::Leader=>(format!("{}  {}",s.commands.leader.as_ref().map_or("Space",|b|b.hint.as_str()),m.prefix),next(s,m)),
         Kind::Prefix=>("Session".into(),vec![
             ("v / -".into(),"Split vertically or horizontally".into(),String::new()),
             ("t  e  s".into(),"Terminal, editor or side chat".into(),String::new()),
@@ -69,24 +84,42 @@ pub fn feedback(s:&State)->Option<El> {
         .border(1.,c(t.divider)).child(row().w_full().center_y()
             .child(mono(&title,13.,t.accent).grow(1.))
             .child(label("Esc to cancel",12.,400.,t.muted)));
-    for (keys,text,_) in rows.iter().take(10) {
-        body=body.child(row().w_full().center_y().gap(8.).child(mono(keys,13.,t.accent).min_w(64.))
+    for (keys,text,_) in rows.iter().take(16) {
+        body=body.child(row().w_full().center_y().gap(8.).child(mono(if keys==" " {"Space"} else {keys},13.,t.accent).min_w(64.))
             .child(label(text,13.,500.,t.text).min_w(0.).grow(1.).truncate()));
     }
     Some(el().pin(None,None,Some(20.),Some(20.)).child(body))
 }
 
-/// Claim plain letters only after an explicit prefix. Never turn normal text,
-/// a terminal interrupt or a selected text copy into a workspace action.
+/// Window capture also runs when a modal isolates its element handlers.
+pub fn capture(s:&mut State,ev:&KeyEvent,tx:&mut Tx)->bool{
+    // Stop remains reachable while a modal owns focus. Bypass workspace
+    // dispatch so the gesture does not also dismiss a menu or switch panes.
+    if s.media.is_recording()
+        && let Some(id @ ("recording.stop" | "recording.keep" | "recording.mark" | "recording.draw")) = s.commands.binding(ev,tx)
+    {
+        let id=id.to_owned();
+        if settings::shortcuts::capture(s,ev,tx){return true;}
+        crate::media::dispatch(s,&id,tx);
+        tx.request_poll();
+        return true;
+    }
+    navigation::dialog::capture(s,ev,tx)
+}
+
 pub fn preview(s:&mut State,ev:&KeyEvent,tx:&mut Tx)->bool{
     if settings::shortcuts::capture(s,ev,tx){return true;}
     if settings::scripts::preview_shortcut(s,ev,tx){return true;}
     if view::dismiss_custom(s,ev,tx){return true;}
     if view::overlay_open(s){s.commands.mode=None;return false;}
     if s.commands.mode.is_none(){
+        if navigation::key(s, ev, tx) {return true;}
         let Some(id)=s.commands.binding(ev,tx).map(str::to_owned) else {return false;};
         let prefix=matches!(id.as_str(),"leader"|"prefix"|"windows");
         if prefix {start(s,&id,tx);tx.instant();return true;}
+        if id=="nav.normal" || id=="nav.controls" || id=="find.all" {
+            s.dispatch(&id,tx); return true;
+        }
         if id=="windows.quick" || ev.mods.ctrl && ev.mods.alt && matches!(ev.key,Key::Text(_)) {return false;}
         if matches!(id.as_str(),"reload"|"tab.next"|"tab.prev") || saturn_rune::editor::action_id(&id).is_some() || ev.mods.shift && (ev.mods.ctrl||ev.mods.logo)
             || s.commands.bindings.iter().any(|b|b.action==id && (b.scope!="workspace" || b.source.starts_with("init.") || b.source.starts_with("rune/") || b.source=="keys.toml")) {
@@ -97,7 +130,7 @@ pub fn preview(s:&mut State,ev:&KeyEvent,tx:&mut Tx)->bool{
     }
     let mut m=s.commands.mode.take().unwrap();
     tx.instant();
-    if ev.key==Key::Escape || m.session!=s.active || m.expires<=tx.clock(){return true;}
+    if ev.key==Key::Escape || m.session!=s.active || m.page!=s.page || m.expires<=tx.clock(){return true;}
     if ev.mods.ctrl || ev.mods.alt || ev.mods.logo || ev.mods.cmd {return false;}
     let typed=match &ev.key{
         Key::Text(s)=>s.to_lowercase(),

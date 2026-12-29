@@ -8,7 +8,7 @@ fn date(updated: i64) -> String {
         .unwrap_or_default()
 }
 
-fn visible(d: &Library) -> Vec<(&Entry, usize, bool)> {
+pub(super) fn visible(d: &Library) -> Vec<(&Entry, usize, bool)> {
     if d.results.is_some() || d.filter.is_some() {
         return d
             .results
@@ -71,7 +71,7 @@ fn index(s: &State, d: &Library, narrow: bool) -> El {
         input(t, "doc-search", "Search titles and text", &d.search, |s| {
             &mut current(s).search
         })
-        .on_submit(search)
+        .on_submit(keyboard::submit_search)
         .on_input_change(schedule_search),
     ));
     if !d.search.text.is_empty() {
@@ -478,9 +478,9 @@ pub(in crate::pages) fn render(s: &State, narrow: bool, toolbar: Option<El>) -> 
     if show_tree {
         root = root.child(index(s, d, narrow));
     }
-    let mut main = flex(col().h_full().padding(13.).gap(9.));
+    let mut main = flex(col().key("doc-main").h_full().padding(13.).gap(9.));
     if let Some(error) = &d.error {
-        main = main.child(label(error, 12., 500., t.error).wrap());
+        main = main.child(label(error, 12., 500., t.error).key("doc-error").wrap());
     }
     if d.conflict {
         main = main.child(
@@ -490,10 +490,11 @@ pub(in crate::pages) fn render(s: &State, narrow: bool, toolbar: Option<El>) -> 
                 500.,
                 t.waiting,
             )
+            .key("doc-conflict")
             .wrap(),
         );
     }
-    let mut controls = line().w_full().flex_wrap().child(
+    let mut controls = line().key("doc-controls").w_full().flex_wrap().child(
         tool(t, "doc-back", "back", "Back to tasks")
             .on_press(|s: &mut State, tx: &mut Tx| navigate(s, Target::Back(None), tx)),
     );
@@ -561,13 +562,13 @@ pub(in crate::pages) fn render(s: &State, narrow: bool, toolbar: Option<El>) -> 
             main = main.child(toolbar);
         }
         main = main.child(if d.mode == Mode::Read {
-            reading(s, d, page)
+            reading(s, d, page).key("doc-reader")
         } else {
-            editing(s, d, narrow)
+            editing(s, d, narrow).key("doc-editor")
         });
     } else {
         main = main.child(controls).child(
-            flex(col().w_full().gap(10.).center())
+            flex(col().key("doc-empty").w_full().gap(10.).center())
                 .child(icon("wiki", 30., t.accent))
                 .child(label(
                     if d.filter.is_some() {

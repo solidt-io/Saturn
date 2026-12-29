@@ -9,6 +9,7 @@ mod menu;
 mod navigation;
 pub(crate) use navigation::seed;
 mod palette;
+pub(crate) use palette::find;
 mod recent;
 pub(crate) mod scripted;
 #[cfg(test)]
@@ -60,6 +61,11 @@ pub(super) struct Workspace {
     pub drawer_open: bool,
     pub shell: Option<String>,
     spawning: bool,
+}
+
+pub(crate) fn show_rail(s:&mut State) {
+    s.ui.hide_sidebar=false;
+    if s.ui.compact {s.ui.drawer_open=true;}
 }
 
 impl State {
@@ -186,8 +192,10 @@ impl State {
 
     pub fn dispatch(&mut self, action: &str, tx: &mut Tx) {
         let action=saturn_rune::commands::target(action);
+        self.commands.navigation.dispatched(action);
         let old = self.ui.menu.take();
-        if self.ui.drawer_open && action != "toggle_sidebar" {
+        let navigating = action.starts_with("nav.") || action.starts_with("thread.") || action.starts_with("focus:");
+        if self.ui.drawer_open && action != "toggle_sidebar" && !navigating {
             self.ui.drawer_open = false;
             if action == "dismiss" {
                 tx.instant();
@@ -201,7 +209,10 @@ impl State {
         }
         match action {
             "close_session"|"project" => self.home(None, tx),
-            name if name.starts_with("project:") => self.home(Some(name[8..].to_string()), tx),
+            name if name.starts_with("project:") => {
+                self.home(Some(name[8..].to_string()), tx);
+                pages::select_project(self);
+            }
             name if name.starts_with("open:") => self.open(&name[5..], tx),
             "copy_title" | "copy_branch" => {
                 if let Some(row) = self.active() {
@@ -835,7 +846,16 @@ pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     dirty | settings::tick(s,tx) | recent::tick(s,tx) | s.chat.markdown.poll(now,tx) | chat::picture_tick(s,tx) | chat::prompt::tick(s,tx) | sidebar::history::tick(s,now,tx) | sidebar::tick(s,tx) | palette::tick(s, now, tx) | environments::tick(s, now, tx) | dialog::tick(s, now, tx)
 }
 
+pub(crate) fn preview(s:&mut State,key:&KeyEvent,tx:&mut Tx)->bool {
+    sidebar::dismiss_hint(s);
+    if recent::key(s,key,tx){return true;}
+    if key.key==Key::Escape && !overlay_open(s) && s.commands.mode.is_none() && !s.commands.navigation.help_open() && !tx.text_focused() && sidebar::keyboard::cancel(s,tx){return true;}
+    commands::preview(s,key,tx)
+}
+
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
+    cx.press_on_return();
+    cx.tab_into_view();
     settings::host(s,cx);
     let t = &s.theme;
     let mut frame = Frame::new(s, cx);
@@ -995,13 +1015,12 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(hint)=commands::feedback(s){root=root.child(hint);}
     root=root
         .on_window_focus(|s:&mut State,focused,tx|{if !focused{sidebar::dismiss_hint(s);recent::cancel(s,tx);}})
-        .on_any_press(|s:&mut State,_,_,_|sidebar::dismiss_hint(s))
-        .on_key_preview(|s:&mut State,key,tx|{
+        .on_any_press(|s:&mut State,_,_,_| {
             sidebar::dismiss_hint(s);
-            if recent::key(s,key,tx){return true;}
-            if key.key==Key::Escape && !overlay_open(s) && sidebar::dismiss_selection(s){return true;}
-            commands::preview(s,key,tx)
-        });
+            s.commands.mode=None;
+            commands::reset_navigation(s);
+        })
+        .on_key_preview(preview);
     if settings::scripts::previewing(s) {
         root = root
             .child(settings::scripts::preview_bar(s, frame.cx.window_width()));

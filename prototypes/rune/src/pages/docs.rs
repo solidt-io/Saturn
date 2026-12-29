@@ -18,6 +18,11 @@ pub(super) use files::{reset as clear_picker, watch_import};
 mod sample;
 #[path = "docs/ui.rs"]
 mod ui;
+#[path = "docs/keyboard.rs"]
+mod keyboard;
+pub(super) fn command(s: &mut State, action: &str, tx: &mut Tx) -> bool {
+    keyboard::command(s, action, tx)
+}
 pub(super) use sample::Memory;
 pub(super) use ui::render;
 
@@ -139,6 +144,8 @@ struct Library {
     conflict: bool,
     search: TextEdit,
     search_after: Option<f64>,
+    first_g: Option<f64>,
+    focus_results: bool,
     results: Option<Vec<Entry>>,
     filter: Option<String>,
     folded: BTreeSet<u64>,
@@ -160,6 +167,7 @@ fn current(s: &mut State) -> &mut Library {
 impl Library {
     fn reset_search(&mut self) {
         self.search.clear();
+        self.focus_results = false;
         self.search_after = None;
         self.results = None;
     }
@@ -318,7 +326,13 @@ fn request(s: &mut State, req: Request, tx: &mut Tx) {
             serde_json::from_value(v).map_err(|e| format!("Invalid document reply. {e}"))
         });
         let scroll = matches!(req, Request::Read { .. } | Request::Save { .. });
+        let focus = std::mem::take(&mut d.focus_results)
+            && matches!(&req, Request::List { query: Some(q) } if d.search.text.trim() == q)
+            && response.is_ok() && tx.focused() == Some("doc-search");
         d.complete(req, response);
+        if focus && active(s) && Scope::current(s) == selected {
+            keyboard::focus_first(current(s), tx);
+        }
         if scroll && active(s) && Scope::current(s) == selected {
             tx.scroll_to_instant("docs-preview", 0., 0.);
         }
@@ -456,6 +470,7 @@ fn restore(s: &mut State, tx: &mut Tx) {
 fn schedule_search(s: &mut State, tx: &mut Tx) {
     let d = current(s);
     d.results = None;
+    d.focus_results = false;
     d.search_after = (!d.search.text.trim().is_empty()).then(|| tx.clock() + 0.18);
     if let Some(deadline) = d.search_after {
         tx.wake_at(deadline);
@@ -511,7 +526,7 @@ fn dismiss(s: &mut State) {
     current(s).dialog = None;
 }
 
-pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx, normal: bool) -> bool {
     let Some(d) = library(s) else {
         return false;
     };
@@ -542,7 +557,7 @@ pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
         tx.focus("doc-search", false);
         return true;
     }
-    false
+    normal && keyboard::key(s, event, tx)
 }
 
 fn tasks(s: &State) -> Vec<(String, String)> {

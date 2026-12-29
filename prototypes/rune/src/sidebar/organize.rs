@@ -623,6 +623,7 @@ pub(super) fn reorder(s: &mut State, source: &str, target: &str, after: bool, tx
 }
 
 pub(super) fn select(s: &mut State, id: &str, tx: &mut Tx) {
+    s.sidebar.visual=false;
     let mods = tx.mods();
     let add = mods.ctrl || mods.logo || mods.cmd;
     let range = mods.shift;
@@ -694,7 +695,7 @@ pub(super) fn bar(s: &State, y: f32) -> Option<El> {
                 )
                 .child(
                     tool("rail-clear-selection", "x", "Clear selection", 14., t.text)
-                        .on_press(|s: &mut State| s.sidebar.org.selected.clear()),
+                        .on_press(|s: &mut State| { super::dismiss_selection(s); }),
                 ),
         );
     }

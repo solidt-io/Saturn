@@ -571,6 +571,7 @@ pub(super) fn render(s: &State, thread: &Thread) -> El {
     if let Some(warning) = &thread.warning {
         outer = outer.child(
             row()
+                .key("chat-draft-warning")
                 .w_full()
                 .center_y()
                 .child(
@@ -609,7 +610,7 @@ pub(super) fn render(s: &State, thread: &Thread) -> El {
             .key("chat-limited").role("status").label(caption).wrap());
     }
     if !thread.usage.is_null() || !thread.resume.is_null() {
-        let mut info = row().w_full().center_y().h(25.);
+        let mut info = row().key("chat-context-row").w_full().center_y().h(25.);
         if let Some(used) = thread.usage["used"].as_u64() {
             let value = match thread.usage["limit"].as_u64().filter(|&n| n > 0) {
                 Some(limit) => format!("{:.0}% context", used as f64 * 100. / limit as f64),
@@ -718,6 +719,7 @@ pub(super) fn render(s: &State, thread: &Thread) -> El {
         field = field.child(popup(s, thread, which));
     }
     row()
+        .key("chat-compose-row")
         .w_full()
         .justify_center()
         .px(t.composer_padding)

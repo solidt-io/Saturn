@@ -271,6 +271,13 @@ pub(in crate::pages) fn bar(s: &State, document: bool) -> Option<El> {
     Some(bar)
 }
 
+pub(in crate::pages) fn custom_board(s:&State)->bool {
+    let ext=&s.pages.spaces.providers;
+    if ext.views.is_empty() || !crate::settings::packages::supported(s) {return false;}
+    let scope=Scope::current(s);
+    ext.view(&scope,&commands(crate::settings::packages::catalog(s),&scope,false)).is_some()
+}
+
 pub(in crate::pages) fn board(s: &State) -> Option<El> {
     let ext = &s.pages.spaces.providers;
     if ext.views.is_empty() || !crate::settings::packages::supported(s) {

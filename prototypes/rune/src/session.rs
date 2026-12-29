@@ -73,6 +73,7 @@ impl State {
     }
 
     pub(super) fn reopen(&mut self, tx: &mut Tx) {
+        commands::reset_navigation(self);
         settings::reapply(self);
         settings::packages::mcp::load(self);
         chat::open(self, tx);

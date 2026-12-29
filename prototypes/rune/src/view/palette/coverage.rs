@@ -225,3 +225,53 @@ fn explicit_action_id_wins_over_the_same_title_from_the_repository() {
     choose(&mut s, 0, tx);
     assert_eq!(s.page, "tasks");
 }
+
+#[test]
+fn command_prefix_is_explicit_and_only_the_global_finder_switches() {
+    let mut tx = Tx::default();
+    let mut s = sample(&mut tx);
+    for mode in [
+        "find.tasks",
+        "find.docs",
+        "find.files",
+        "find.threads",
+        "find.projects",
+        "find.all",
+    ] {
+        find::open(&mut s, mode, &mut tx);
+        s.ui.palette.input = TextEdit::new("view.settings");
+        assert!(!choices(&s).iter().any(|row| row.action == "view.settings"));
+        s.ui.palette.input = TextEdit::new(">view.settings");
+        let matches = choices(&s);
+        if mode == "find.all" {
+            assert_eq!(matches.first().unwrap().action, "view.settings");
+            choose(&mut s, 0, &mut tx);
+            assert_eq!(s.page, "settings");
+        } else {
+            assert!(!matches.iter().any(|row| row.action == "view.settings"));
+        }
+    }
+}
+
+#[test]
+fn keyboard_highlight_survives_late_results_and_does_not_run_a_replacement() {
+    let choice = |action: &str| Choice {
+        group: "Projects",
+        title: action.into(),
+        hint: String::new(),
+        action: action.into(),
+        rank: 1,
+    };
+    let mut p = Palette {
+        selected: Some("project:second".into()),
+        ..Default::default()
+    };
+    let mut rows = vec![choice("project:first"), choice("project:second")];
+    assert_eq!(p.highlighted(&rows), Some(1));
+    rows.insert(0, choice("result:0"));
+    assert_eq!(p.highlighted(&rows), Some(2));
+    rows.pop();
+    assert_eq!(p.highlighted(&rows), None);
+    p.input.text = "other".into();
+    assert_eq!(p.highlighted(&rows), Some(0));
+}
