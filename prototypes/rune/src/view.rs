@@ -867,7 +867,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         .w_full()
         .h_full()
         .fill(c(t.background));
-    if let Some(bar) = media::bar(s) {
+    if let Some(bar) = media::bar(s, frame.cx.window_width()) {
         root = root.child(bar);
     }
     if let Some(bar) = frame.plugin_bar(extensions::Slot::Toolbar) {

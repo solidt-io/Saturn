@@ -13,41 +13,42 @@ pub(super) fn confirm(s: &State, owner: &Owner, name: &str, send: Option<bool>) 
             "This permanently removes the file from this thread’s snapshots. Previous chat messages are unchanged."
         }
     };
+    let unconfirmed =
+        send.is_some() && history::clip(s, owner, name).is_some_and(|c| c.unconfirmed.is_some());
     let owner = owner.clone();
     let name = name.to_owned();
-    col()
+    let mut body = col()
         .w_full()
         .gap(10.)
         .child(label(owner.title(s), 14., 600., t.text).truncate())
-        .child(mono(&name, 12., t.muted).truncate())
-        .child(note(t, message))
-        .child(
-            line().w_full().child(spring()).child(
-                button(
-                    t,
-                    "media-confirm",
-                    if send.is_some() {
-                        "Send to chat"
-                    } else {
-                        "Delete file"
-                    },
-                    if send.is_some() { "chat" } else { "trash" },
-                    true,
-                )
-                .on_press(move |s: &mut State, tx: &mut Tx| {
-                    if let Some(microphone) = send {
-                        let delivery = Delivery {
-                            microphone,
-                            language: s.preference("speech_language").to_owned(),
-                            marks: vec![],
-                        };
-                        history::send(s, owner.clone(), name.clone(), delivery, false, tx);
-                    } else {
-                        history::remove(s, owner.clone(), name.clone(), tx);
-                    }
-                }),
-            ),
-        )
+        .child(mono(&name, 12., t.muted).truncate());
+    if unconfirmed {
+        body = body.child(label("Delivery was not confirmed. Check this chat before sending again to avoid a duplicate message.", 12., 500., t.waiting).wrap());
+    }
+    body.child(note(t, message)).child(
+        line().w_full().child(spring()).child(
+            button(
+                t,
+                "media-confirm",
+                if unconfirmed {
+                    "Send again"
+                } else if send.is_some() {
+                    "Send to chat"
+                } else {
+                    "Delete file"
+                },
+                if send.is_some() { "chat" } else { "trash" },
+                true,
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if let Some(microphone) = send {
+                    history::send(s, owner.clone(), name.clone(), microphone, false, tx);
+                } else {
+                    history::remove(s, owner.clone(), name.clone(), tx);
+                }
+            }),
+        ),
+    )
 }
 
 fn row_for(s: &State, owner: &Owner, item: &Snapshot, index: usize) -> El {
@@ -65,7 +66,7 @@ fn row_for(s: &State, owner: &Owner, item: &Snapshot, index: usize) -> El {
         })
         .unwrap_or_default();
     let meta = format!("{when} · {} KiB", item.size.div_ceil(1024));
-    let entry = col()
+    let mut entry = col()
         .w_full()
         .gap(8.)
         .padding(12.)
@@ -89,6 +90,22 @@ fn row_for(s: &State, owner: &Owner, item: &Snapshot, index: usize) -> El {
             ),
         );
     } else {
+        let clip = history::clip(s, owner, &item.name);
+        let audio_issue = clip.and_then(|c| c.audio_issue);
+        if let Some(issue) = audio_issue {
+            entry = entry.child(label(issue.message(), 12., 500., t.waiting).wrap());
+        }
+        if clip.is_some_and(|c| c.unconfirmed.is_some()) {
+            entry = entry.child(
+                label(
+                    "Delivery unconfirmed · Check chat before sending again.",
+                    12.,
+                    500.,
+                    t.waiting,
+                )
+                .wrap(),
+            );
+        }
         if voice::can_play(s, owner, item) {
             let item = item.clone();
             let owner = owner.clone();
@@ -102,6 +119,9 @@ fn row_for(s: &State, owner: &Owner, item: &Snapshot, index: usize) -> El {
                 (false, "frames", "Send frames"),
                 (true, "narrate", "Frames and narration"),
             ] {
+                if mic && audio_issue == Some(platform::AudioIssue::Missing) {
+                    continue;
+                }
                 let name = item.name.clone();
                 let owner = owner.clone();
                 bar = bar.child(

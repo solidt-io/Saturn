@@ -8,7 +8,7 @@ use crate::{
     style::{c, label},
 };
 use rune_ui::{Cx, Drag, El, Key, KeyEvent, Phase, col, el};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 
 mod native;
 
@@ -18,30 +18,39 @@ pub(super) struct Bridge(Arc<Mutex<Shared>>);
 #[derive(Default)]
 struct Shared {
     rect: Option<(String, [i32; 4])>,
-    requested: bool,
-    still: Option<RgbaImage>,
+    started: Option<Instant>,
+    requested: Option<mpsc::Sender<RgbaImage>>,
     layer: Arc<Layer>,
 }
 
 impl Bridge {
     pub fn wayland(&self, name: String, rect: [i32; 4]) {
-        self.0.lock().unwrap().rect = Some((name, rect));
+        let mut shared = self.0.lock().unwrap();
+        shared.rect = Some((name, rect));
+        shared.started = Some(Instant::now());
+    }
+
+    pub fn elapsed(&self) -> Option<Duration> {
+        self.0.lock().unwrap().started.map(|start| start.elapsed())
     }
 
     pub fn composite(&self, frame: &mut RgbaImage) {
         let (request, layer) = {
             let mut shared = self.0.lock().unwrap();
-            (std::mem::take(&mut shared.requested), shared.layer.clone())
+            shared.started.get_or_insert_with(Instant::now);
+            (shared.requested.take(), shared.layer.clone())
         };
-        if request {
+        if let Some(request) = request {
             // Use one unmodified frame for the preview. The UI never reads a
             // different window or has to open a second capture stream.
             let mut image = frame.clone();
-            for px in image.pixels_mut() {
-                px.0.swap(0, 2);
-                px.0[3] = 255;
+            for px in image.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
+                px[3] = 255;
             }
-            self.0.lock().unwrap().still = Some(image);
+            // A cancelled Draw drops its receiver. An old frame can never
+            // satisfy a later request, even if cancellation raced the copy.
+            let _ = request.send(image);
         }
         layer.paint(frame, Instant::now());
     }
@@ -57,7 +66,7 @@ pub(super) struct Drawing {
     pub bridge: Bridge,
     color: u32,
     width: f32,
-    waiting: bool,
+    waiting: Option<mpsc::Receiver<RgbaImage>>,
     preview: Option<Box<Canvas>>,
     overlay: Option<native::Window>,
 }
@@ -71,22 +80,32 @@ impl Drawing {
         }
     }
     pub fn active(&self) -> bool {
-        self.overlay.as_ref().is_some_and(|window| window.active) || self.waiting
+        self.overlay.as_ref().is_some_and(|window| window.active) || self.waiting.is_some()
+    }
+
+    fn request(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        self.bridge.0.lock().unwrap().requested = Some(sender);
+        self.waiting = Some(receiver);
     }
 
     pub fn interact(&mut self) {
-        self.waiting = false;
+        if self.waiting.take().is_some() {
+            self.bridge.0.lock().unwrap().requested = None;
+        }
         if let Some(window) = &mut self.overlay {
             window.input(false);
         }
     }
 
-    pub fn expire(&mut self) {
+    fn expire(&mut self) -> bool {
         if let Some(canvas) = &mut self.preview
             && canvas.mark.expire(Instant::now())
         {
             self.bridge.set(&canvas.mark);
+            return true;
         }
+        false
     }
 }
 
@@ -199,11 +218,10 @@ pub(super) fn toggle(s: &mut State, tx: &mut Tx) {
     let drawing = &mut record.drawing;
     if let Some(window) = drawing.overlay.as_mut() {
         window.input(!window.active);
-    } else if drawing.waiting {
+    } else if drawing.waiting.is_some() {
         drawing.interact();
     } else {
-        drawing.waiting = true;
-        drawing.bridge.0.lock().unwrap().requested = true;
+        drawing.request();
         tx.request_poll();
     }
 }
@@ -229,17 +247,17 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let drawing = &mut record.drawing;
-    drawing.expire();
-    if !drawing.waiting || record.stopping {
-        return false;
+    if let Some(window) = &mut drawing.overlay {
+        window.shortcut(s.commands.hint("recording.stop"));
     }
-    let (still, placement) = {
-        let mut shared = drawing.bridge.0.lock().unwrap();
-        (shared.still.take(), shared.rect.clone())
+    let dirty = drawing.expire();
+    let Some(waiting) = drawing.waiting.as_ref().filter(|_| !record.stopping) else {
+        return dirty;
     };
+    let placement = drawing.bridge.0.lock().unwrap().rect.clone();
     let (color, width) = (drawing.color, drawing.width);
     if let Some((name, rect)) = placement {
-        drawing.waiting = false;
+        drawing.interact();
         if let Some(app) = s.media.app.clone() {
             match native::open(
                 app,
@@ -248,6 +266,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
                 name,
                 rect,
                 (color, width),
+                s.commands.hint("recording.stop"),
             ) {
                 Ok(window) => drawing.overlay = Some(window),
                 Err(message) => s.error = Some(message),
@@ -255,10 +274,10 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
         return true;
     }
-    if let Some(still) = still {
-        drawing.waiting = false;
+    if let Ok(still) = waiting.try_recv() {
+        drawing.waiting = None;
         if s.media.sheet.is_some() {
-            return false;
+            return true;
         }
         let mut canvas = Canvas::new(still, color, width);
         if let Some(last) = drawing.preview.take() {
@@ -271,7 +290,7 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         return true;
     }
     tx.wake_at(now + 0.08);
-    false
+    dirty
 }
 
 fn drag(s: &mut State, d: &mut Drag, _tx: &mut Tx) {
@@ -303,12 +322,8 @@ fn edit(s: &mut State, choice: Choice) {
     }
 }
 
-pub(super) fn key(s: &mut State, event: &KeyEvent) -> bool {
-    if event.mods.ctrl
-        && event.mods.alt
-        && (event.is_command('r')
-            || matches!(&event.key,Key::Text(c) if c.eq_ignore_ascii_case("r")))
-    {
+pub(super) fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.commands.binding(event, tx) == Some("recording.stop") {
         stop(s, false);
         true
     } else if event.is_command('z') {
@@ -344,4 +359,26 @@ pub(super) fn preview(s: &State, w: f32, h: f32) -> El {
         .child(ui::line().w_full().center().radius(9.).fill(c(s.theme.background))
             .child(el().key("media-ink").label("Draw on the recording").size(pw*ratio,ph*ratio).pixels(&canvas.mark.pixels).on_drag(drag)))
         .child(controls(canvas,&s.theme,edit))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopening_draw_only_accepts_a_fresh_unmarked_frame() {
+        let mut drawing = Drawing::default();
+        assert!(drawing.bridge.elapsed().is_none());
+        drawing.request();
+        let old = drawing.bridge.0.lock().unwrap().requested.take().unwrap();
+        drawing.interact();
+        drawing.request();
+        assert!(old.send(RgbaImage::new(1, 1)).is_err());
+        let mut frame = RgbaImage::from_raw(1, 1, vec![7, 8, 9, 0]).unwrap();
+        drawing.bridge.composite(&mut frame);
+        assert!(drawing.bridge.elapsed().is_some());
+        let still = drawing.waiting.unwrap().try_recv().unwrap();
+        assert_eq!(still.as_raw(), &[9, 8, 7, 255]);
+        assert_eq!(frame.as_raw(), &[7, 8, 9, 0]);
+    }
 }

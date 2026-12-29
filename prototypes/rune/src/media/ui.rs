@@ -190,71 +190,115 @@ fn strip(t: &Appearance, key: &str, node: El) -> El {
         .child(node)
 }
 
-pub(crate) fn bar(s: &State) -> Option<El> {
+fn band(t: &Appearance, key: &str) -> El {
+    col()
+        .key(key.to_owned())
+        .w_full()
+        .px(12.)
+        .py(8.)
+        .gap(4.)
+        .fill(c(t.elevated))
+        .border_sides([0., 0., 1., 0.], c(t.divider))
+}
+
+fn recording_bar(s: &State, record: &Recording, width: f32) -> El {
+    let t = &s.theme;
+    let state = if record.stopping {
+        "Finishing recording…".into()
+    } else if let Some(duration) = record.elapsed() {
+        let elapsed = duration.as_secs();
+        format!("Recording · {:02}:{:02}", elapsed / 60, elapsed % 60)
+    } else {
+        "Starting recording…".into()
+    };
+    let title = format!(
+        "{} · {} · {}",
+        if record.microphone {
+            "Mic on"
+        } else {
+            "Mic off"
+        },
+        record.owner.title(s),
+        record.source
+    );
+    let mut info = line()
+        .w_full()
+        .h(29.)
+        .child(el().size(8., 8.).radius(4.).fill(c(t.error)))
+        .child(label(state, 13., 600., t.text))
+        .child(fit(label(title, 12., 400., t.muted).truncate()));
+    let mut bar = band(t, "media-recording-bar");
+    if record.stopping {
+        return bar.child(info);
+    }
+    let shortcut = s.commands.hint("recording.stop");
+    if !shortcut.is_empty() && (width >= 1040. || (480.0..820.0).contains(&width)) {
+        info = info.child(mono(shortcut, 11., t.muted).max_w(136.).truncate());
+    }
+    // Keep Stop visible even if the user scrolled the source toolbar. On
+    // narrow windows the controls wrap below the timer and the destination.
+    let mut actions = line().child(
+        button(
+            t,
+            "media-stop",
+            if record.deliver {
+                "Stop and send"
+            } else {
+                "Stop and save"
+            },
+            "stop",
+            true,
+        )
+        .on_press(|s: &mut State| stop(s, false)),
+    );
+    if record.deliver {
+        actions = actions.child(
+            button(t, "media-stop-keep", "Keep only", "archive", false)
+                .on_press(|s: &mut State| stop(s, true)),
+        );
+    }
+    #[cfg(target_os = "linux")]
+    {
+        actions = actions.child(ink::button(s));
+    }
+    actions = actions
+        .child(
+            button(
+                t,
+                "media-mark",
+                &format!("Mark · {}", record.marks.len()),
+                "pin",
+                false,
+            )
+            .on_press(mark),
+        )
+        .child(
+            button(
+                t,
+                "media-discard-recording",
+                if width < 550. { "" } else { "Discard" },
+                "trash",
+                false,
+            )
+            .label("Discard recording")
+            .on_press(discard),
+        );
+    if width < 820. {
+        bar = bar.child(info);
+        info = actions.w_full().flex_wrap();
+    } else {
+        info = info.child(actions);
+    }
+    bar.child(info)
+}
+
+pub(crate) fn bar(s: &State, width: f32) -> Option<El> {
     let m = &s.media;
     let t = &s.theme;
     let mut root = col().w_full();
     let capture = if let Some(record) = &m.recording {
-        let elapsed = record.start.elapsed().as_secs();
-        let state = if record.stopping {
-            "Finishing recording".into()
-        } else {
-            format!("Recording · {:02}:{:02}", elapsed / 60, elapsed % 60)
-        };
-        let title = format!(
-            "{} · {} · {}",
-            record.owner.title(s),
-            record.source,
-            if record.microphone {
-                "Mic on"
-            } else {
-                "Mic off"
-            }
-        );
-        let mut bar = line()
-            .child(status(t, &state, &title, true))
-            .child(spring());
-        if !record.stopping {
-            #[cfg(target_os = "linux")]
-            {
-                bar = bar.child(ink::button(s));
-            }
-            bar = bar
-                .child(
-                    button(
-                        t,
-                        "media-mark",
-                        &format!("Mark · {}", record.marks.len()),
-                        "pin",
-                        false,
-                    )
-                    .on_press(mark),
-                )
-                .child(
-                    button(
-                        t,
-                        "media-stop",
-                        if record.deliver {
-                            "Stop and send"
-                        } else {
-                            "Stop and save"
-                        },
-                        "stop",
-                        true,
-                    )
-                    .on_press(|s: &mut State| stop(s, false)),
-                );
-            if record.deliver {
-                bar = bar.child(
-                    button(t, "media-stop-keep", "Keep only", "archive", false)
-                        .on_press(|s: &mut State| stop(s, true)),
-                );
-            }
-            bar = bar.child(
-                button(t, "media-discard-recording", "Discard", "trash", false).on_press(discard),
-            );
-        }
-        Some(bar)
+        root = root.child(recording_bar(s, record, width));
+        None
     } else if let Some(countdown) = &m.countdown {
         let seconds = countdown
             .until
@@ -293,30 +337,39 @@ pub(crate) fn bar(s: &State) -> Option<El> {
                 ),
         )
     } else if let Some(transfer) = &m.transfer {
-        let bar = line().child(status(
-            t,
-            &format!(
-                "Uploading · {}%",
-                100 * transfer.offset / transfer.size.max(1)
-            ),
-            transfer.owner.title(s),
-            false,
-        ));
         Some(if let Some(e) = &transfer.error {
             let left = transfer.remaining();
-            bar.child(label(e, 12., 500., t.error).max_w(400.).truncate())
+            line()
+                .child(button(t, "media-retry", "Retry", "refresh", true).on_press(Transfer::retry))
                 .child(mono(
                     format!("Expires in {}:{:02}", left / 60, left % 60),
                     12.,
                     t.muted,
                 ))
-                .child(button(t, "media-retry", "Retry", "refresh", true).on_press(Transfer::retry))
                 .child(
                     button(t, "media-drop-upload", "Discard", "trash", false)
                         .on_press(|s: &mut State| s.media.transfer = None),
                 )
+                .child(
+                    label(format!("Upload failed · {e}"), 12., 500., t.error)
+                        .max_w(400.)
+                        .truncate(),
+                )
+                .child(
+                    label(transfer.owner.title(s), 12., 400., t.muted)
+                        .max_w(300.)
+                        .truncate(),
+                )
         } else {
-            bar
+            status(
+                t,
+                &format!(
+                    "Uploading · {}%",
+                    100 * transfer.offset / transfer.size.max(1)
+                ),
+                transfer.owner.title(s),
+                false,
+            )
         })
     } else if let Some(owner) = &m.sending {
         Some(status(
@@ -330,9 +383,18 @@ pub(crate) fn bar(s: &State) -> Option<El> {
     } else {
         None
     };
-    let mut visible = capture.is_some();
+    let mut visible = capture.is_some() || m.recording.is_some();
     if let Some(node) = capture {
-        root = root.child(strip(t, "media-bar", node));
+        let key = if m.transfer.is_some() {
+            "media-upload-bar"
+        } else {
+            "media-bar"
+        };
+        root = root.child(if width < 1220. && !m.busy() {
+            band(t, key).child(node.w_full().flex_wrap())
+        } else {
+            strip(t, key, node)
+        });
     }
     let voice = &m.voice;
     let sound = if let Some(record) = &voice.dictation {
@@ -566,6 +628,13 @@ fn preview_record(s: &State, send: bool) -> El {
     if s.media.voice.dictation.is_some() {
         return body.child(note(t, "Finish dictation before recording your screen."));
     }
+    let shortcut = s.commands.hint("recording.stop");
+    if !shortcut.is_empty() {
+        body = body.child(note(
+            t,
+            format!("Press {shortcut} in Saturn to stop recording."),
+        ));
+    }
     body = body.child(
         line().w_full().child(spring()).child(
             button(
@@ -639,7 +708,7 @@ pub(crate) fn overlay(s: &State, cx: &Cx<State>) -> Option<El> {
             }
             #[cfg(target_os = "linux")]
             if matches!(s.media.sheet, Some(Sheet::Drawing)) {
-                return ink::key(s, event);
+                return ink::key(s, event, tx);
             }
             if event.is_command('z')
                 && tx.focused() != Some("media-note")

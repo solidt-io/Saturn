@@ -88,6 +88,24 @@ pub(super) struct Video {
     _folder: tempfile::TempDir,
     pub path: PathBuf,
     pub size: u64,
+    pub audio_issue: Option<AudioIssue>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum AudioIssue {
+    Missing,
+    Timing,
+}
+
+impl AudioIssue {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Missing => "Microphone track missing. Only video frames are available.",
+            Self::Timing => {
+                "Audio and video start or end over half a second apart. Part of the narration may be missing."
+            }
+        }
+    }
 }
 
 pub(super) fn available(name: &str) -> bool {
@@ -319,36 +337,148 @@ impl Source {
                 if microphone {
                     audio_input(worker, &mut cmd)?;
                 }
-                encoder(&mut cmd, seconds, microphone, region, &path);
+                encoder(&mut cmd, seconds, microphone, region, &path, "veryfast");
                 let file = File::create(&path)?;
                 worker.run(&mut cmd, seconds, Stop::Quit, Some((&file, VIDEO_LIMIT)))?;
             }
         }
         let size = path.metadata()?.len();
-        ensure!(
-            (128..=VIDEO_LIMIT).contains(&size),
-            "Empty or oversized recording. Check permissions and input devices."
-        );
+        // A very fast Stop can produce a valid MP4 header without a
+        // video track. In particular wf-recorder exits successfully in
+        // this case. Check the sample table before saving or sending.
+        validate_size(size)?;
+        let audio_issue = if available("ffprobe") {
+            let description = worker
+                .list(
+                    Command::new("ffprobe")
+                        .args([
+                            "-v",
+                            "error",
+                            "-f",
+                            "mov",
+                            "-show_entries",
+                            "stream=codec_type,nb_frames,start_time,duration",
+                            "-of",
+                            "json",
+                        ])
+                        .arg(&path),
+                )
+                .context("Could not read the recorded MP4")?;
+            inspect_tracks(&description, options.microphone)?
+        } else {
+            None
+        };
         Ok(Video {
             _folder: folder,
             path,
             size,
+            audio_issue,
         })
     }
 }
 
-fn encoder(cmd: &mut Command, seconds: u64, microphone: bool, region: Option<Region>, path: &Path) {
+fn inspect_tracks(raw: &str, microphone: bool) -> Result<Option<AudioIssue>> {
+    #[derive(serde::Deserialize)]
+    struct Probe {
+        streams: Vec<Track>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Track {
+        codec_type: String,
+        nb_frames: Option<String>,
+        start_time: Option<String>,
+        duration: Option<String>,
+    }
+
+    fn seconds(value: &Option<String>) -> Option<f64> {
+        value
+            .as_ref()?
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
+    }
+
+    let probe: Probe = serde_json::from_str(raw).context("Unreadable MP4 track information")?;
+    let track = |kind: &str| probe.streams.iter().find(|t| t.codec_type == kind);
+    let video = track("video").context("No video track was recorded.")?;
+    validate_frames(video.nb_frames.as_deref().unwrap_or_default())?;
+    let audio = track("audio");
+    if !microphone {
+        ensure!(
+            audio.is_none(),
+            "Unexpected audio on a muted recording. Nothing was saved or sent."
+        );
+        return Ok(None);
+    }
+    let Some(audio) = audio else {
+        return Ok(Some(AudioIssue::Missing));
+    };
+    if audio.nb_frames.as_deref() == Some("0") || seconds(&audio.duration) == Some(0.) {
+        return Ok(Some(AudioIssue::Missing));
+    }
+    // Container boundaries expose a late start or early stop. They cannot
+    // establish whether speech is synchronized inside a healthy track.
+    let start = seconds(&audio.start_time).unwrap_or_default()
+        - seconds(&video.start_time).unwrap_or_default();
+    if start.abs() > 0.5
+        || seconds(&audio.duration)
+            .zip(seconds(&video.duration))
+            .is_some_and(|(a, v)| (start + a - v).abs() > 0.5)
+    {
+        return Ok(Some(AudioIssue::Timing));
+    }
+    Ok(None)
+}
+
+fn validate_size(bytes: u64) -> Result<()> {
+    ensure!(
+        bytes >= 1024,
+        "Recording stopped before the first frame. Try recording again."
+    );
+    ensure!(bytes <= VIDEO_LIMIT, "Recording exceeds 256 MiB.");
+    Ok(())
+}
+
+fn validate_frames(value: &str) -> Result<()> {
+    ensure!(
+        value.trim().parse::<u64>().is_ok_and(|n| n > 0),
+        "The recording contains no video frames. Try recording again."
+    );
+    Ok(())
+}
+
+fn encoder(
+    cmd: &mut Command,
+    seconds: u64,
+    microphone: bool,
+    region: Option<Region>,
+    path: &Path,
+    preset: &str,
+) {
     let mut filters = String::new();
     if let Some(r) = region {
         filters = format!("crop={}:{}:{}:{}:exact=1,", r.w, r.h, r.x, r.y);
     }
     filters.push_str("pad=ceil(iw/2)*2:ceil(ih/2)*2");
     cmd.args([
-        "-vf", &filters, "-codec:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast",
-        "-threads", "2", "-crf", "20",
+        "-vf",
+        &filters,
+        "-codec:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        preset,
+        "-threads",
+        if preset == "superfast" { "4" } else { "2" },
+        "-crf",
+        "20",
     ]);
     if microphone {
         cmd.args(["-c:a", "aac", "-ac", "1", "-b:a", "96k"]);
+    } else {
+        cmd.arg("-an");
     }
     cmd.args([
         "-t",
@@ -442,6 +572,50 @@ pub(super) fn read_aloud(worker: &Worker, text: &str, rate: u16, language: &str)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_successful_exit_without_video_is_not_a_recording() {
+        assert!(validate_size(262).is_err());
+        assert!(validate_size(VIDEO_LIMIT + 1).is_err());
+        assert!(validate_size(VIDEO_LIMIT).is_ok());
+        for frames in ["", "0\n", "N/A", "12\n0"] {
+            assert!(validate_frames(frames).is_err());
+        }
+        assert!(validate_frames("1\n").is_ok());
+    }
+
+    #[test]
+    fn inspect_video_and_microphone_boundaries_before_delivery() {
+        let video = serde_json::json!({"codec_type":"video","nb_frames":"120","duration":"4.000"});
+        let mut description = serde_json::json!({"streams":[video]});
+        let inspect = |data: &serde_json::Value, mic| inspect_tracks(&data.to_string(), mic);
+        assert!(inspect(&serde_json::json!({"streams":[]}), false).is_err());
+        assert_eq!(inspect(&description, false).unwrap(), None);
+        assert_eq!(
+            inspect(&description, true).unwrap(),
+            Some(AudioIssue::Missing)
+        );
+        description["streams"].as_array_mut().unwrap().push(
+            serde_json::json!({"codec_type":"audio","start_time":"0.015","duration":"4.010"}),
+        );
+        assert!(inspect(&description, false).is_err());
+        assert_eq!(inspect(&description, true).unwrap(), None);
+        description["streams"][1]["duration"] = "2.0".into();
+        assert_eq!(
+            inspect(&description, true).unwrap(),
+            Some(AudioIssue::Timing)
+        );
+        description["streams"][1]["start_time"] = "2.0".into();
+        assert_eq!(
+            inspect(&description, true).unwrap(),
+            Some(AudioIssue::Timing)
+        );
+        description["streams"][1]["nb_frames"] = "0".into();
+        assert_eq!(
+            inspect(&description, true).unwrap(),
+            Some(AudioIssue::Missing)
+        );
+    }
+
     #[test]
     fn backwards_drags_are_clipped_to_the_captured_pixels() {
         let crop = Region::from_drag([2., 0.9], [0.2, -1.], [100, 50]).unwrap();

@@ -48,6 +48,7 @@ impl Monitor {
         window.monitor == self.id
             && window.mapped
             && !window.hidden
+            && window.workspace.id != 0
             && (window.workspace.id == self.active_workspace.id
                 || self
                     .special_workspace
@@ -58,12 +59,68 @@ impl Monitor {
         if self.width <= 0 || self.height <= 0 || self.scale <= 0. || !self.scale.is_finite() {
             return None;
         }
-        let mut size = [self.width, self.height].map(|v| (v as f64 / self.scale).round() as i32);
+        let mut size = [self.width, self.height].map(|v| (f64::from(v) / self.scale).round());
+        if size
+            .iter()
+            .any(|&v| !(2.0..=f64::from(i32::MAX)).contains(&v))
+        {
+            return None;
+        }
         if self.transform % 2 != 0 {
             size.swap(0, 1);
         }
-        Some([self.x, self.y, size[0], size[1]])
+        let [width, height] = size.map(|v| v as i32);
+        self.x.checked_add(width)?;
+        self.y.checked_add(height)?;
+        Some([self.x, self.y, width, height])
     }
+
+    fn geometry(
+        &self,
+        window: Option<&Window>,
+        region: Option<Region>,
+    ) -> Result<(String, [i32; 4])> {
+        let display @ [mx, my, mw, mh] = self.rect().context("Display has no visible pixels")?;
+        let [mut x, mut y, mut width, mut height] =
+            window.map_or(display, |w| [w.at[0], w.at[1], w.size[0], w.size[1]]);
+        // wf-recorder silently records the entire output for out-of-bounds
+        // geometry. Require the preview and the recording to fit the same output.
+        ensure!(
+            width > 0
+                && height > 0
+                && x >= mx
+                && y >= my
+                && x.checked_add(width).is_some_and(|end| end <= mx + mw)
+                && y.checked_add(height).is_some_and(|end| end <= my + mh),
+            "Move the selected window fully onto this display and try again."
+        );
+        if let Some(r) = region {
+            let (left, w) = selected_axis(r.x, r.w, r.screen[0], width)?;
+            let (top, h) = selected_axis(r.y, r.h, r.screen[1], height)?;
+            x += left;
+            y += top;
+            width = w;
+            height = h;
+        }
+        ensure!(width >= 2 && height >= 2, "Enlarge the selected area");
+        Ok((
+            format!("{x},{y} {width}x{height}"),
+            [x - mx, y - my, width, height],
+        ))
+    }
+}
+
+// Map both screenshot edges inwards. Rounding the offset and length
+// independently can cross the output boundary even for a valid selection.
+fn selected_axis(start: u32, length: u32, pixels: u32, logical: i32) -> Result<(i32, i32)> {
+    let end = start
+        .checked_add(length)
+        .filter(|&end| pixels > 0 && end <= pixels)
+        .context("Selection no longer fits the image")?;
+    let scaled = |v| u64::from(v) * logical as u64;
+    let left = scaled(start).div_ceil(u64::from(pixels)) as i32;
+    let right = (scaled(end) / u64::from(pixels)) as i32;
+    Ok((left, right - left))
 }
 
 fn monitors(worker: &Worker) -> Result<Vec<Monitor>> {
@@ -133,30 +190,17 @@ impl Target {
             .into_iter()
             .find(|m| m.name == self.screen)
             .context("The selected display disconnected.")?;
-        let [mut x, mut y, mut width, mut height] = if let Some((address, pid)) = &self.client {
-            let window = windows(worker)?
-                .into_iter()
-                .find(|w| w.address == *address && w.pid == *pid && monitor.visible(w))
-                .context("The selected window is no longer visible on this display.")?;
-            [window.at[0], window.at[1], window.size[0], window.size[1]]
+        let window = if let Some((address, pid)) = &self.client {
+            Some(
+                windows(worker)?
+                    .into_iter()
+                    .find(|w| w.address == *address && w.pid == *pid && monitor.visible(w))
+                    .context("The selected window is no longer visible on this display.")?,
+            )
         } else {
-            monitor.rect().context("Display has no visible pixels")?
+            None
         };
-        ensure!(width > 0 && height > 0, "Empty capture area.");
-        if let Some(region) = region {
-            let pixels = |n: u32, span: u32, axis: i32| {
-                (n as f64 * axis as f64 / span as f64).round() as i32
-            };
-            x = x.saturating_add(pixels(region.x, region.screen[0], width));
-            y = y.saturating_add(pixels(region.y, region.screen[1], height));
-            width = pixels(region.w, region.screen[0], width);
-            height = pixels(region.h, region.screen[1], height);
-        }
-        ensure!(width >= 2 && height >= 2, "Enlarge the selected area");
-        Ok((
-            format!("{x},{y} {width}x{height}"),
-            [x - monitor.x, y - monitor.y, width, height],
-        ))
+        monitor.geometry(window.as_ref(), region)
     }
 
     pub fn picture(&self, worker: &Worker, path: &Path) -> Result<()> {
@@ -176,59 +220,67 @@ impl Target {
     ) -> Result<Command> {
         let (geometry, rect) = self.geometry(worker, options.region)?;
         options.ink.wayland(self.screen.clone(), rect);
-        let mut cmd = Command::new("wf-recorder");
-        cmd.args([
-            "-o",
+        Ok(recorder_command(
             &self.screen,
-            "-c",
-            "libx264",
-            "-p",
-            "crf=16",
-            "-y",
-            "--no-damage",
-        ]);
-        if options.microphone {
-            cmd.args(["--audio-backend=pulse", "--audio=@DEFAULT_SOURCE@"]);
-        }
-        cmd.args(["-g", &geometry, "-r", &options.fps.to_string(), "-f"])
-            .arg(path);
-        Ok(cmd)
+            &geometry,
+            options.fps,
+            options.microphone,
+            path,
+        ))
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn only_a_visible_workspace_on_the_same_rotated_monitor_qualifies() {
-        let screen = Monitor {
-            id: 1,
-            name: "DP-1".into(),
-            x: -800,
-            y: 0,
-            width: 2400,
-            height: 1600,
-            scale: 2.,
-            transform: 1,
-            active_workspace: Workspace { id: 2 },
-            special_workspace: None,
-        };
-        let mut window = Window {
-            address: "0x11".into(),
-            pid: 1,
-            title: "One".into(),
-            at: [0, 0],
-            size: [100, 100],
-            monitor: 1,
-            workspace: Workspace { id: 1 },
-            mapped: true,
-            hidden: false,
-        };
-        assert_eq!(screen.rect(), Some([-800, 0, 800, 1200]));
-        assert!(!screen.visible(&window));
-        window.workspace.id = 2;
-        assert!(screen.visible(&window));
-        window.hidden = true;
-        assert!(!screen.visible(&window));
+fn recorder_command(
+    screen: &str,
+    geometry: &str,
+    fps: u32,
+    microphone: bool,
+    path: &Path,
+) -> Command {
+    let mut cmd = Command::new("wf-recorder");
+    // At 60 fps a busy display can fill wf-recorder's frame queue. Prefer
+    // faster encoding there and keep the smaller files at normal frame rates.
+    let preset = if fps > 30 {
+        "preset=ultrafast"
+    } else {
+        "preset=superfast"
+    };
+    cmd.args([
+        "-o",
+        screen,
+        "-g",
+        geometry,
+        "--no-damage",
+        "-r",
+        &fps.to_string(),
+        "-c",
+        "libx264",
+        "-x",
+        "yuv420p",
+        "-p",
+        preset,
+        "-p",
+        "tune=zerolatency",
+        "-p",
+        "crf=20",
+        // Bound high-motion bursts. At 32 Mbit/s plus a one-second buffer,
+        // even a minute of continuous motion fits below the 256 MiB limit.
+        "-p",
+        "maxrate=32000k",
+        "-p",
+        "bufsize=32000k",
+    ]);
+    if microphone {
+        cmd.args(["--audio-backend=pulse", "--audio=@DEFAULT_SOURCE@"]);
+        // wf-recorder waits for its blocking PulseAudio read on SIGINT.
+        // Give the stream a latency target, respecting any existing override.
+        if env::var_os("PULSE_LATENCY_MSEC").is_none() {
+            cmd.env("PULSE_LATENCY_MSEC", "50");
+        }
     }
+    cmd.args(["-y", "-f"]).arg(path);
+    cmd
 }
+
+#[cfg(test)]
+mod tests;

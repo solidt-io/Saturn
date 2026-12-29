@@ -1,9 +1,13 @@
 //! Rust X11 capture for desktops whose FFmpeg omits x11grab. The encoder
 //! sees raw pixels from the selected drawable only, never a display address.
 use super::*;
+use std::os::unix::fs::FileExt;
 use x11rb::{
     connection::Connection,
-    protocol::xproto::{AtomEnum, ConnectionExt, ImageFormat as XFormat, ImageOrder, MapState},
+    protocol::{
+        shm::{ConnectionExt as _, SegWrapper},
+        xproto::{AtomEnum, ConnectionExt, ImageFormat as XFormat, ImageOrder, MapState},
+    },
     rust_connection::RustConnection,
 };
 
@@ -102,6 +106,13 @@ struct Surface {
     region: Region,
 }
 
+/// One MIT-SHM segment per recording. Wait for the server to finish writing
+/// before copying into the encoder's owned buffer, without an unsafe mapping.
+struct SharedFrame<'a> {
+    segment: SegWrapper<&'a RustConnection>,
+    file: File,
+}
+
 impl Surface {
     fn open(target: &Target, region: Option<Region>) -> Result<Self> {
         let (connection, index) = RustConnection::connect(Some(&target.display))?;
@@ -160,8 +171,50 @@ impl Surface {
         })
     }
 
-    fn frame(&self) -> Result<Vec<u8>> {
+    fn shared_frame(&self) -> Result<SharedFrame<'_>> {
+        let conn = &self.connection;
+        let version = conn.shm_query_version()?.reply()?;
+        ensure!(
+            (version.major_version, version.minor_version) >= (1, 2),
+            "X11 shared memory requires MIT-SHM 1.2"
+        );
+        let id = conn.generate_id()?;
+        let len = self.region.w * self.region.h * 4;
+        let reply = conn.shm_create_segment(id, len, false)?.reply()?;
+        Ok(SharedFrame {
+            segment: SegWrapper::for_seg(conn, id),
+            file: File::from(reply.shm_fd),
+        })
+    }
+
+    fn frame(&self, shared: Option<&SharedFrame<'_>>, mut output: Vec<u8>) -> Result<Vec<u8>> {
         let r = self.region;
+        let len = r.w as usize * r.h as usize * 4;
+        if let Some(shared) = shared {
+            let reply = self
+                .connection
+                .shm_get_image(
+                    self.id,
+                    r.x as i16,
+                    r.y as i16,
+                    r.w as u16,
+                    r.h as u16,
+                    u32::MAX,
+                    XFormat::Z_PIXMAP.into(),
+                    shared.segment.seg(),
+                    0,
+                )?
+                .reply()
+                .context("The window can no longer be captured.")?;
+            ensure!(reply.size as usize == len, "Unexpected X11 frame length");
+            if output.len() != len {
+                output = vec![0; len];
+            }
+            shared.file.read_exact_at(&mut output, 0)?;
+            return Ok(output);
+        }
+        // GetImage transfers an owned reply buffer from x11rb.
+        drop(output);
         let output = self
             .connection
             .get_image(
@@ -176,18 +229,25 @@ impl Surface {
             .reply()
             .context("The window can no longer be captured.")?
             .data;
-        ensure!(
-            output.len() == r.w as usize * r.h as usize * 4,
-            "Unexpected X11 frame length"
-        );
+        ensure!(output.len() == len, "Unexpected X11 frame length");
         Ok(output)
+    }
+}
+
+// Above the pixel rate of 4K at 30 fps, x264's veryfast preset can stall
+// the raw video pipe. Keep its smaller files for ordinary screens and crops.
+fn preset(region: Region, fps: u32) -> &'static str {
+    if u64::from(region.w) * u64::from(region.h) * u64::from(fps) > 3840 * 2160 * 30 {
+        "superfast"
+    } else {
+        "veryfast"
     }
 }
 
 impl Target {
     pub fn picture(&self) -> Result<RgbaImage> {
         let surface = Surface::open(self, None)?;
-        let mut bytes = surface.frame()?;
+        let mut bytes = surface.frame(None, Vec::new())?;
         for pixel in bytes.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
             pixel[3] = 255;
@@ -206,6 +266,8 @@ impl Target {
         } = *options;
         let ink = options.ink.clone();
         let surface = Surface::open(self, region)?;
+        // Remote and older X servers may only support ordinary GetImage.
+        let shared = surface.shared_frame().ok();
         let mut cmd = Command::new("ffmpeg");
         cmd.args([
             "-hide_banner",
@@ -229,14 +291,52 @@ impl Target {
             audio_input(worker, &mut cmd)?;
             cmd.arg("-shortest");
         }
-        encoder(&mut cmd, seconds, microphone, None, path);
+        // The video stream uses wall-clock timestamps. Avoid filling a
+        // lookahead queue before the first keyframe, which can stall the
+        // first second of the recording even at a high average frame rate.
+        cmd.args(["-x264-params", "rc-lookahead=0:bframes=0"]);
+        encoder(
+            &mut cmd,
+            seconds,
+            microphone,
+            None,
+            path,
+            preset(surface.region, fps),
+        );
         let file = File::create(path)?;
-        worker.stream(cmd, seconds, fps, &file, VIDEO_LIMIT, move || {
-            let mut frame =
-                RgbaImage::from_raw(surface.region.w, surface.region.h, surface.frame()?)
-                    .context("Invalid screen pixels")?;
+        worker.stream(cmd, seconds, fps, &file, VIDEO_LIMIT, |buffer| {
+            let mut frame = RgbaImage::from_raw(
+                surface.region.w,
+                surface.region.h,
+                surface.frame(shared.as_ref(), buffer)?,
+            )
+            .context("Invalid screen pixels")?;
             ink.composite(&mut frame);
             Ok(frame.into_raw())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoder_speed_depends_on_captured_pixels_per_second() {
+        let full = Region {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2160,
+            screen: [3840, 2160],
+        };
+        assert_eq!(preset(full, 30), "veryfast");
+        assert_eq!(preset(full, 60), "superfast");
+        let crop = Region {
+            w: 2560,
+            h: 1440,
+            ..full
+        };
+        assert_eq!(preset(crop, 60), "veryfast");
     }
 }

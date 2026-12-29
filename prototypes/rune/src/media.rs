@@ -122,12 +122,24 @@ struct Recording {
     owner: Owner,
     source: String,
     task: Task<platform::Video>,
+    #[cfg(not(target_os = "linux"))]
     start: Instant,
     microphone: bool,
     language: String,
     marks: Vec<u32>,
     deliver: bool,
     stopping: bool,
+}
+
+impl Recording {
+    fn elapsed(&self) -> Option<Duration> {
+        // On Linux, choosing a monitor and preparing the encoder can take
+        // time. Sample from the stream clock, not the confirmation click.
+        #[cfg(target_os = "linux")]
+        return self.drawing.bridge.elapsed();
+        #[cfg(not(target_os = "linux"))]
+        Some(self.start.elapsed())
+    }
 }
 
 enum Sheet {
@@ -162,6 +174,7 @@ pub(crate) struct Media {
     recording: Option<Recording>,
     transfer: Option<Transfer>,
     sending: Option<Owner>,
+    clips: std::collections::VecDeque<history::Clip>,
     voice: voice::Voice,
     player: bool,
     clock: u64,
@@ -190,6 +203,10 @@ impl Media {
         self.wake = Some(wake);
         self.player = platform::available("ffplay");
     }
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     pub fn overlay_open(&self) -> bool {
         self.sheet.is_some() || self.voice.prompt.is_some()
     }
@@ -258,6 +275,15 @@ fn close(s: &mut State, _tx: &mut Tx) {
 pub(crate) fn dispatch(s: &mut State, action: &str, tx: &mut Tx) {
     match action {
         "snapshots" => {
+            // After a thread switch the recording still belongs to the old
+            // thread. Opening Sources here would obscure Stop and leave the
+            // dialog empty, since discovery cannot run during capture.
+            if s.media.recording.is_some()
+                || s.media.transfer.is_some()
+                || s.media.sending.is_some()
+            {
+                return;
+            }
             if s.media.panel.is_some() {
                 close(s, tx);
                 return;
@@ -280,6 +306,10 @@ pub(crate) fn dispatch(s: &mut State, action: &str, tx: &mut Tx) {
         }
         "dictation" => voice::toggle(s, tx),
         "recording.stop" => stop(s, false),
+        "recording.keep" => stop(s, true),
+        "recording.mark" => mark(s),
+        #[cfg(target_os = "linux")]
+        "recording.draw" => ink::toggle(s, tx),
         _ => {}
     }
 }
@@ -387,6 +417,7 @@ fn start_recording(s: &mut State, tx: &mut Tx) {
         owner,
         source: title,
         task,
+        #[cfg(not(target_os = "linux"))]
         start: Instant::now(),
         microphone,
         language,
@@ -402,7 +433,8 @@ fn mark(s: &mut State) {
         && !record.stopping
         && record.marks.len() < 4096
     {
-        record.marks.push(record.start.elapsed().as_millis() as u32);
+        let elapsed = record.elapsed().unwrap_or_default();
+        record.marks.push(elapsed.as_millis() as u32);
     }
 }
 
@@ -551,11 +583,12 @@ fn poll_movie(s: &mut State, now: f64, tx: &mut Tx) -> bool {
     }
     match reply {
         Ok(video) => {
-            let delivery = record.deliver.then_some(Delivery {
+            let delivery = Delivery {
+                send: record.deliver,
                 microphone: record.microphone,
                 language: record.language,
                 marks: record.marks,
-            });
+            };
             Transfer::movie(s, record.owner, video, delivery, tx);
         }
         Err(e) => s.error = Some(format!("Recording · {e:#}")),

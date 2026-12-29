@@ -1,6 +1,6 @@
 # Screen capture and voice in Rune
 
-In a live session, choose **More → Snapshots** or press **Ctrl+Alt+S**. The command palette exposes `snapshots`, `recording.stop` and `dictation`. A custom [layout](../prototypes/rune/ui.rn) can put the same action directly on the toolbar.
+In a live session, choose **More → Snapshots** or press **Ctrl+Alt+S**. The command palette offers Snapshots and Dictation. During a recording, you can bind `recording.mark`, `recording.draw`, `recording.keep` or `recording.stop` in [your own keymap](rune-keyboard.md#personal-mappings). The available controls depend on the recorder and the delivery mode. A custom [layout](../prototypes/rune/ui.rn) can put the same action directly on the toolbar.
 
 ```rune
 ui::tool("camera", "Snapshots", "snapshots");
@@ -26,7 +26,9 @@ The daemon stores captures under its state directory at `tmp/<session>/snapshots
 4. Switch sessions if needed. The capture remains bound to its starting machine, project and thread. Use **Ctrl+Alt+R** or the stop button. **Keep only** cancels automatic delivery and retains the recording. **Discard** cancels the recorder and removes its temporary copy. Closing the original session cancels pending capture work.
 5. Interrupted transfers show **Retry**, the time remaining and **Discard**. The same file can be retried for 15 minutes from the first upload attempt while the window stays open. Delivery is never repeated automatically after losing an acknowledgement. Check chat before sending again.
 
-The desktop limits video to 256 MiB and uploads in contiguous 3 MiB chunks. The session daemon needs `ffmpeg` and `ffprobe` to extract up to eight sampled frames. Automatic delivery prioritizes marked moments and asks the daemon to remove the video after acceptance. History actions **Send frames** and **Frames and narration** retain the original. A failed delivery leaves the video available in History.
+The recorder starts finalizing near 252 MiB to leave room for the container index and final frames. The desktop rejects files larger than 256 MiB or shorter than 1 KiB. When ffprobe is installed it also checks that a video stream contains frames. High-motion video can reach the size limit before the selected duration. Transfers use contiguous 3 MiB chunks. The session daemon needs `ffmpeg` and `ffprobe` to extract up to eight sampled frames. Automatic delivery prioritizes marked moments and asks the daemon to remove the video after acceptance. History actions **Send frames** and **Frames and narration** retain the original. A failed delivery after a successful upload leaves the video available in History. The window remembers timestamps for up to 64 recent videos so you can sample marked moments again. Restarting the app clears these local timestamps.
+
+With ffprobe available, Saturn also checks for a microphone track. If a requested track is missing, the video stays in Snapshots and no automatic message is sent. **Send frames** still works. If the track starts or ends more than half a second away from the video, Saturn shows a warning. A timing warning does not cancel a requested send. These checks cover container timestamps. They cannot detect silence or measure lip sync within a track. A muted recording with an unexpected audio track is rejected before upload.
 
 On Linux, **Global controls** requests system-wide Stop and Draw from the [desktop portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html). The preferred bindings are Ctrl+Alt+R and Ctrl+Alt+Shift+D. The panel reports the bindings actually assigned. Neither can start a recording. Click the control again or close the panel to release registration.
 
@@ -46,14 +48,25 @@ For transcription and recording narration install `whisper-cli` and configure `S
 | macOS | [screencapture](https://www.manpagez.com/man/1/screencapture/) for interactive stills and [FFmpeg AVFoundation](https://ffmpeg.org/ffmpeg-devices.html#avfoundation) for screen devices | AVFoundation and `say` |
 | Windows | [FFmpeg gdigrab](https://ffmpeg.org/ffmpeg-devices.html#gdigrab) for a window or the desktop | FFmpeg DirectShow and [System.Speech](https://learn.microsoft.com/en-us/dotnet/api/system.speech.synthesis.speechsynthesizer.speak) |
 
+### Linux recording behavior
+
+- X11 uses MIT-SHM 1.2 when available and falls back to GetImage. Three reusable frame buffers and a private Unix socket pair keep capture and encoding separate. If the encoder is busy, capture skips a frame to bound latency and memory. The faster encoder preset activates above the pixel rate of 3840 × 2160 at 30 fps.
+- On Hyprland, check the selected rectangle before starting. The recorder rounds edges inward and rejects invalid regions to prevent a provider from silently recording the entire output. Its 32 Mbit/s encoder target and low-latency presets trade some detail during rapid motion for smoother capture and smaller files. Moving or resizing the window during capture does not move the rectangle.
+- Use 1080p60 or 1440p60 for motion and 4K30 for fine text on a high-resolution display. Even when the display updates at 60 Hz, CPU encoding can drop frames at 4K60. Record a short sample with the intended microphone to check audio timing.
+
 ## Verification
 
-Build `saturnd` from the repository root, then run from `prototypes/rune` with the native benchmark dependencies, FFmpeg and ffprobe available.
+Build `saturnd` from the repository root, then run from `prototypes/rune` with the native benchmark dependencies, Pillow, FFmpeg and ffprobe available.
 
 ```sh
 cargo test --locked --bin saturn-rune-demo
 cargo build --locked --bin saturn-rune-demo
 python3 -B bench/media.py
+python3 -B bench/x11.py --no-shm
+python3 -B bench/x11.py --size 2560x1440 --fps 60
+python3 -B bench/x11.py --size 3840x2160 --fps 60 --seconds 65
 ```
 
-The [native harness](../prototypes/rune/bench/media.py) uses a private Xvfb display, temporary profiles, a real local daemon and controlled socket fixtures. It decodes the resulting PNG and MP4, checks history across restarts and exercises delivery, retry and machine isolation. Silent helpers replace microphone and speech services. Real compositor placement, global portal bindings, physical audio, transcription models, macOS and Windows require separate platform checks.
+The [motion test](../prototypes/rune/bench/x11.py) also needs python-xlib and a host fast enough for the target frame rate. It renders a changing time code on a synthetic X display and checks the decoded recording for lost motion, timestamp gaps, clock drift and freezes.
+
+The [native harness](../prototypes/rune/bench/media.py) uses a private Xvfb display, temporary profiles, a real local daemon and controlled socket fixtures. It decodes the resulting PNG and MP4, checks history across restarts and exercises delivery, retry and machine isolation. Silent helpers replace microphone and speech services. The tests inject a synthetic audio stream and separately simulate a missing track. Real compositor placement, global portal bindings, physical audio, transcription models, macOS and Windows require separate platform checks.

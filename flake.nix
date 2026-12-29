@@ -24,8 +24,9 @@
         root = ./.;
         fileset = pkgs.lib.fileset.unions (coreFiles ++ extra);
       };
-      nativeTools = pkgs: with pkgs; [ git ripgrep fd fzf bat grim slurp wf-recorder ffmpeg-headless pulseaudio whisper-cpp ];
-      nativeLibs = pkgs: with pkgs; [ libghostty-vt libxkbcommon wayland vulkan-loader libGL fontconfig dbus libx11 libxcb ];
+      # ffplay and the PulseAudio input are absent from ffmpeg-headless.
+      nativeTools = pkgs: with pkgs; [ git ripgrep fd fzf bat grim slurp wf-recorder ffmpeg pulseaudio whisper-cpp ];
+      nativeLibs = pkgs: with pkgs; [ libxkbcommon wayland vulkan-loader libGL fontconfig dbus libx11 libxcb ];
       nativeNotices = ''
         fonts="$src/prototypes/rune/assets/fonts"
         notices="$out/share/licenses/saturn"
@@ -159,10 +160,10 @@
             cp ${saturn-headless}/bin/{saturn,saturnd} "$out/bin/"
             ln -s ${saturn-spaces-native}/bin/saturn-spaces-desktop "$out/bin/"
             wrapProgram "$out/bin/saturnd" \
-              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
+              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd pkgs.ffmpeg-headless pkgs.whisper-cpp ]}
             wrapProgram "$out/bin/saturn-rune" \
               --suffix PATH : ${pkgs.lib.makeBinPath (nativeTools pkgs)} \
-              --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibs pkgs)}
+              --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibs pkgs ++ [ pkgs.libghostty-vt ])}
           '';
           doCheck = false;
           meta.mainProgram = "saturn";
@@ -182,7 +183,7 @@
             ([ xvfb-run xwininfo xdotool imagemagick dbus ] ++ nativeTools pkgs);
           buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.libghostty-vt pkgs.sqlite ];
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (nativeLibs pkgs)}:''${LD_LIBRARY_PATH:-}
+            export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (nativeLibs pkgs ++ [ pkgs.libghostty-vt ])}:''${LD_LIBRARY_PATH:-}
           '';
         };
         default = pkgs.mkShell {

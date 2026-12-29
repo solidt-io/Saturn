@@ -60,7 +60,7 @@ pulldown-cmark = "0.12.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.13.13", features = ["global_shortcuts", "screenshot"] }
-x11rb = "0.13"
+x11rb = { version = "0.13", features = ["shm"] }
 futures-util = "0.3"
 
 [profile.dev]

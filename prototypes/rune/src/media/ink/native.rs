@@ -2,8 +2,8 @@
 //! recorder's resolved geometry at start, never the current pointer.
 use super::*;
 use rune_ui::{
-    AppHandle, Availability, DisplayTarget, KeyPolicy, OverlayHandle, OverlayInput, OverlayLevel,
-    OverlayOptions, OverlayPlacement, OverlaySpec,
+    AppHandle, Availability, Chord, DisplayTarget, KeyPolicy, OverlayHandle, OverlayInput,
+    OverlayLevel, OverlayOptions, OverlayPlacement, OverlaySpec,
 };
 
 struct Glass {
@@ -12,6 +12,7 @@ struct Glass {
     app: AppHandle<State>,
     bridge: Bridge,
     active: bool,
+    stop: Option<Chord>,
 }
 
 impl Glass {
@@ -32,6 +33,7 @@ impl Glass {
 
 pub(super) struct Window {
     handle: OverlayHandle<Glass>,
+    shortcut: String,
     pub active: bool,
 }
 
@@ -42,6 +44,16 @@ impl Drop for Window {
 }
 
 impl Window {
+    // The overlay has a separate input loop. Keep it synchronized with
+    // key changes in the owner, including unbinding Stop entirely.
+    pub fn shortcut(&mut self, hint: &str) {
+        if self.shortcut != hint {
+            self.shortcut = hint.to_owned();
+            let stop = Chord::parse(&hint.to_ascii_lowercase()).ok();
+            self.handle.update(move |layer, _| layer.stop = stop);
+        }
+    }
+
     pub fn input(&mut self, active: bool) {
         self.active = active;
         self.handle.update(move |layer, _| layer.active = active);
@@ -69,13 +81,13 @@ fn action(state: &mut Glass, choice: Choice) {
     }
 }
 
-fn key(state: &mut Glass, event: &KeyEvent, _: &mut Tx) -> bool {
+fn key(state: &mut Glass, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.key == Key::Escape {
         action(state, Choice::Interact);
-    } else if event.mods.ctrl
-        && event.mods.alt
-        && (event.is_command('r')
-            || matches!(&event.key,Key::Text(c) if c.eq_ignore_ascii_case("r")))
+    } else if state
+        .stop
+        .as_ref()
+        .is_some_and(|stop| stop.matches_tx(event, tx))
     {
         action(state, Choice::Stop);
     } else if event.is_command('z') {
@@ -127,6 +139,7 @@ pub(super) fn open(
     name: String,
     rect: [i32; 4],
     brush: (u32, f32),
+    shortcut: &str,
 ) -> Result<Window, String> {
     let id = rune_ui::displays()
         .into_iter()
@@ -140,6 +153,7 @@ pub(super) fn open(
         return Err("Use Mark or select a larger area for drawing.".into());
     }
     let parent = app.clone();
+    let stop = Chord::parse(&shortcut.to_ascii_lowercase()).ok();
     let handle = app.overlay(move || {
         let spec = OverlaySpec::new("Saturn drawing", (width, height), view)
             .options(OverlayOptions {
@@ -185,6 +199,7 @@ pub(super) fn open(
                 app: parent,
                 bridge,
                 active: true,
+                stop,
             },
         )
     });
@@ -192,6 +207,7 @@ pub(super) fn open(
     handle.request_keys();
     Ok(Window {
         handle,
+        shortcut: shortcut.into(),
         active: true,
     })
 }

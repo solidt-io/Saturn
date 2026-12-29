@@ -112,18 +112,28 @@ impl Worker {
             if let Some(status) = child.0.try_wait()? {
                 return Ok(Some(status));
             }
-            if let Some((file, max)) = limit {
-                ensure!(
-                    file.metadata()?.len() <= max,
-                    "{name} produced too much data"
-                );
-            }
-            let stop = match self.commands.recv_timeout(Duration::from_millis(32)) {
-                Ok(Control::Stop) => true,
+            let near_limit = if let Some((file, max)) = limit {
+                let bytes = file.metadata()?.len();
+                ensure!(bytes <= max, "{name} produced too much data");
+                // Like the streaming encoder, leave room for buffered frames
+                // and the MP4 trailer. Continue enforcing the hard cap until
+                // the recorder exits, including while it is finalizing.
+                const RESERVE: u64 = 4 << 20;
+                !stopping && mode != Stop::Kill && max > RESERVE && bytes >= max - RESERVE
+            } else {
+                false
+            };
+            let wait = if near_limit {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(32)
+            };
+            let stop = match self.commands.recv_timeout(wait) {
+                Ok(Control::Stop) => !stopping || Instant::now() >= end,
                 Ok(Control::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("Cancelled")
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => Instant::now() >= end,
+                Err(mpsc::RecvTimeoutError::Timeout) => near_limit || Instant::now() >= end,
             };
             if !stop {
                 continue;
@@ -214,8 +224,8 @@ impl Worker {
         Ok(())
     }
 
-    /// Feed an encoder with bounded backpressure. A blocked pipe cannot
-    /// prevent stop or discard, and frames never queue up in RAM.
+    /// Feed an encoder with bounded backpressure. Capture stays responsive
+    /// to stop or discard even if the encoder stops reading.
     #[cfg(target_os = "linux")]
     pub fn stream(
         &self,
@@ -224,26 +234,42 @@ impl Worker {
         fps: u32,
         file: &File,
         limit: u64,
-        mut frame: impl FnMut() -> Result<Vec<u8>>,
+        mut frame: impl FnMut(Vec<u8>) -> Result<Vec<u8>>,
     ) -> Result<()> {
+        use std::os::{fd::OwnedFd, unix::net::UnixStream};
+        // An anonymous local stream keeps FFmpeg's stdin interface, but
+        // handles large raw frames with fewer wakeups than a small pipe.
+        let (reader, mut input) = UnixStream::pair()?;
         let mut child = Running(
-            cmd.stdin(Stdio::piped())
+            cmd.stdin(Stdio::from(OwnedFd::from(reader)))
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
                 .context("Cannot start the video encoder")?,
         );
-        let mut input = child.0.stdin.take().context("No recording input")?;
-        let (sender, frames) = mpsc::sync_channel::<Vec<u8>>(1);
+        // Only the child should hold the read end. Otherwise an early
+        // encoder exit can leave the writer blocked on a full socket.
+        drop(cmd);
+        // Each token owns one frame. At 4K a BGRA frame is 32 MiB. Reuse
+        // the capture, pending and writer buffers instead of allocating up
+        // to 2 GiB per second. Allow a short grace period for the writer
+        // before skipping a tick, without waiting a whole frame to stop.
+        const BUFFERS: usize = 3;
+        let (sender, frames) = mpsc::sync_channel::<Vec<u8>>(BUFFERS);
+        let (recycle, buffers) = mpsc::sync_channel(BUFFERS);
+        for _ in 0..BUFFERS {
+            recycle.send(Vec::new())?;
+        }
         let writer = thread::spawn(move || {
             for pixels in frames {
-                if input.write_all(&pixels).is_err() {
+                if input.write_all(&pixels).is_err() || recycle.send(pixels).is_err() {
                     break;
                 }
             }
         });
         let start = Instant::now();
         let step = Duration::from_secs_f64(1. / f64::from(fps));
+        let grace = (step / 3).min(Duration::from_millis(5));
         let mut next = start;
         loop {
             let time = Instant::now();
@@ -261,9 +287,14 @@ impl Worker {
             }
             if time >= next {
                 next = (next + step).max(time);
-                match sender.try_send(frame()?) {
-                    Ok(()) | Err(mpsc::TrySendError::Full(_)) => {}
-                    Err(mpsc::TrySendError::Disconnected(_)) => break,
+                match buffers.recv_timeout(grace) {
+                    Ok(buffer) => {
+                        if sender.send(frame(buffer)?).is_err() {
+                            break;
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
             }
             match self
@@ -360,6 +391,64 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn recorder_gets_one_interrupt_with_space_to_finish_the_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let limit = super::super::platform::VIDEO_LIMIT;
+        let threshold = limit - (4 << 20);
+        file.as_file().set_len(threshold - 1).unwrap();
+        let path = file.path().to_owned();
+        let task = Task::spawn(None, move |worker| {
+            let out = File::open(&path)?;
+            let mut recorder = Command::new("sh");
+            recorder
+                .args([
+                    "-c",
+                    r#"
+                trap 'printf x >> "$1"; exit 0' INT
+                printf x >> "$1"
+                while :; do sleep 0.05; done
+            "#,
+                    "recorder",
+                ])
+                .arg(path);
+            worker.run(&mut recorder, 30, Stop::Interrupt, Some((&out, limit)))
+        });
+        task.output
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap()
+            .unwrap();
+        assert_eq!(file.as_file().metadata().unwrap().len(), threshold + 1);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn blocked_encoder_bounds_frames_and_still_allows_discard() {
+        let (captured, rx) = mpsc::channel();
+        let task = Task::spawn(None, move |worker| {
+            let file = tempfile::tempfile()?;
+            let mut stalled = Command::new("sleep");
+            stalled.arg("30");
+            worker.stream(stalled, 30, 60, &file, 256 << 20, |mut pixels| {
+                pixels.resize(4 << 20, 1);
+                captured.send(())?;
+                Ok(pixels)
+            })
+        });
+        for _ in 0..3 {
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        // The helper never reads stdin. No fourth buffer should appear.
+        assert_eq!(
+            rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        let now = Instant::now();
+        drop(task);
+        assert!(now.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
     #[cfg(unix)]
     fn cancelling_a_worker_reaps_its_subprocess() {
