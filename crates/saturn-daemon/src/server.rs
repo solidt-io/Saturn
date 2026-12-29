@@ -9,7 +9,7 @@ use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{FutureExt, SinkExt, StreamExt};
 use saturn_base::paths::Paths;
 use saturn_base::protocol::RpcRequest;
 use saturn_base::token::ensure_token;
@@ -62,9 +62,53 @@ pub async fn start_daemon_with_options(
     port: u16,
     disable_rune: bool,
 ) -> anyhow::Result<Daemon> {
+    bind_daemon(
+        p,
+        host,
+        port,
+        BindOptions {
+            disable_rune,
+            also_loopback: false,
+        },
+    )
+    .await
+}
+
+#[derive(Default)]
+pub struct BindOptions {
+    pub disable_rune: bool,
+    pub also_loopback: bool,
+}
+
+/// A phone can use one private interface while the local CLI and desktop
+/// keep their localhost defaults. Bind both before starting any services.
+pub async fn bind_daemon(
+    p: Paths,
+    host: &str,
+    port: u16,
+    BindOptions {
+        disable_rune,
+        also_loopback,
+    }: BindOptions,
+) -> anyhow::Result<Daemon> {
     let token = ensure_token(&p)?;
     let listener = TcpListener::bind((host, port)).await?;
-    let actual = listener.local_addr()?.port();
+    let address = listener.local_addr()?;
+    let actual = address.port();
+    let mut listeners = vec![listener];
+    if also_loopback {
+        anyhow::ensure!(
+            !address.ip().is_unspecified(),
+            "Use --also-loopback with a specific address, such as a private VPN IP"
+        );
+        let local = SocketAddr::from(([127, 0, 0, 1], actual));
+        if address != local {
+            let extra = TcpListener::bind(local).await.map_err(|error| {
+                anyhow::anyhow!("Cannot bind the additional listener on {local} ({error})")
+            })?;
+            listeners.push(extra);
+        }
+    }
     let core = Core::with_options(p, Arc::new(Emitter::default()), disable_rune)?;
     core.listening(host, actual);
     core.sync_relay();
@@ -80,14 +124,22 @@ pub async fn start_daemon_with_options(
         .merge(saturn_hub::api::router(core.hub.clone()));
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        let _ = axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
+        let shutdown = async move {
             let _ = rx.await;
-        })
-        .await;
+        }
+        .shared();
+        let servers = listeners.into_iter().map(|listener| {
+            let service = router
+                .clone()
+                .into_make_service_with_connect_info::<SocketAddr>();
+            let shutdown = shutdown.clone();
+            async move {
+                let _ = axum::serve(listener, service)
+                    .with_graceful_shutdown(shutdown)
+                    .await;
+            }
+        });
+        futures_util::future::join_all(servers).await;
     });
     Ok(Daemon {
         core,

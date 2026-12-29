@@ -1,6 +1,6 @@
 use saturn_base::config::{Config, load_config};
 use saturn_base::paths::{Paths, ensure_dirs, paths};
-use saturn_daemon::server::start_daemon_with_options;
+use saturn_daemon::server::{BindOptions, bind_daemon};
 use saturn_daemon::shell_env;
 
 fn flag(name: &str) -> Option<String> {
@@ -43,8 +43,12 @@ async fn run(p: Paths, cfg: Config) {
         }
         None => cfg.port,
     };
-    let disable_rune = std::env::args_os().any(|a| a == "--no-rune");
-    let d = match start_daemon_with_options(p.clone(), &host, port, disable_rune).await {
+    let also_loopback = std::env::args_os().any(|a| a == "--also-loopback");
+    let options = BindOptions {
+        disable_rune: std::env::args_os().any(|a| a == "--no-rune"),
+        also_loopback,
+    };
+    let d = match bind_daemon(p.clone(), &host, port, options).await {
         Ok(d) => d,
         Err(e) => {
             if e.downcast_ref::<std::io::Error>()
@@ -60,6 +64,9 @@ async fn run(p: Paths, cfg: Config) {
     let pid_file = p.state.join("saturnd.pid");
     let _ = std::fs::write(&pid_file, std::process::id().to_string());
     println!("saturnd {} listening on {host}:{}", cfg.machine, d.port);
+    if also_loopback && !matches!(host.as_str(), "127.0.0.1" | "localhost") {
+        println!("saturnd: also listening on 127.0.0.1:{}", d.port);
+    }
     if !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1") {
         println!(
             "saturnd: listening beyond localhost. Keep it behind Tailscale or a firewall; the token is the only lock."

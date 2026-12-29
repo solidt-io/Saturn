@@ -34,7 +34,7 @@ SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn-desktop
 SATURN_URL=ws://127.0.0.1:7318 SATURN_TOKEN=... saturn ls
 ```
 
-On Tailscale, use the server's Tailscale name or IP as the SSH destination. Keep the daemon port off the public internet.
+On Tailscale, use the server's Tailscale name or IP as the SSH destination. Keep the daemon port off the public internet. If your phone connects directly over a private VPN, [use --also-loopback](rune-mobile.md#keep-a-desktop-and-a-phone-on-the-same-daemon) to retain access for desktop clients on the same computer.
 
 To see several machines at once, keep the desktop on your own daemon and add the others under **Settings › Environments**: a name, the address and the token `saturn token` prints there. Their projects and sessions show in the same sidebar, marked with the machine's icon, and new sessions in those projects start on that machine. The list shows which are connected and which Saturn version each runs, with a warning when it differs from this one; click the machine in the sidebar footer for a quick look and to pick another icon. Adding one saves its token to `<config>/machines/<name>.token` (mode 0600) and writes the same table you could write by hand:
 

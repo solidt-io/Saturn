@@ -4,6 +4,26 @@
 
 **Release status** — Android ARM64 has a locally verified debug APK. The iOS bundle and development entitlements are prepared. Real Android and iOS interaction, signed upgrades, push delivery and rollback remain open. Keep the [Expo client](../packages/mobile/) and current signing and publishing jobs available. A debug APK shares the production package name and uses a separate key. Use a disposable test profile or device. Uninstalling an existing installation to get around a signature mismatch can destroy its stored data.
 
+For a team that only needs shared issues and documents, use [standalone Spaces](../clients/spaces/README.md#native-mobile). It connects directly to a Spaces server using a member key.
+
+## Keep a desktop and a phone on the same daemon
+
+The desktop and CLI use 127.0.0.1 by default. A phone needs a reachable address. To keep both clients on one instance, run saturnd on the computer’s private VPN address and opt into a second listener on 127.0.0.1. Use the actual VPN IP in both terminals. Stop any previous instance using the same Saturn home first.
+
+```sh
+# On the computer, with access restricted to your own devices.
+saturnd --host 100.x.y.z --also-loopback
+```
+
+```sh
+# In another terminal on the same computer, using the same Saturn home.
+saturn pair --url ws://100.x.y.z:7317
+```
+
+Choose **Scan with camera**, verify the address and choose **Connect**. The private network must encrypt this connection. The pairing link contains a token with full access to the machine through Saturn. Keep it private and keep port 7317 off the public internet. If your port differs, specify it in the URL. The URL only changes the QR code. It does not configure a listener.
+
+Both addresses use the same port, token, projects and conversations. Both must be available before startup succeeds. Set `host` under `[daemon]` in `config.toml` if you want `saturn pair` to pick the private address automatically. Continue to start the daemon with `--also-loopback` when using that configuration. Without the flag, only the configured address is bound.
+
 ## Build and test
 
 Run from the repository root. Sharing the desktop build cache is optional.

@@ -42,6 +42,10 @@ struct Daemon {
 
 impl Daemon {
     async fn start(mode: Mode) -> Result<Self> {
+        Self::start_on(mode, "127.0.0.1", false).await
+    }
+
+    async fn start_on(mode: Mode, host: &str, also_loopback: bool) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let home = root.path();
         let paths = Paths {
@@ -112,7 +116,10 @@ impl Daemon {
             .kill_on_drop(true)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .args(["--host", "127.0.0.1", "--port", "0", "--desktop-child"]);
+            .args(["--host", host, "--port", "0", "--desktop-child"]);
+        if also_loopback {
+            launch.arg("--also-loopback");
+        }
         if matches!(mode, Mode::NoRune) {
             launch.arg("--no-rune");
         }
@@ -124,7 +131,7 @@ impl Daemon {
         let (_, address) = line
             .split_once(" listening on ")
             .context("saturnd did not bind")?;
-        ensure!(address.starts_with("127.0.0.1:"));
+        ensure!(address.starts_with(&format!("{host}:")));
         let token = fs::read_to_string(paths.state.join("token"))?
             .trim()
             .to_owned();
@@ -207,6 +214,73 @@ fn session(ui: &Workspace, machine: &Machine, kind: &str) -> Target {
     let id = sessions.next().expect("session").id.clone();
     assert!(sessions.next().is_none());
     machine.session(id)
+}
+
+// Linux routes all of 127/8 locally. Simulate a phone interface without
+// exposing this test daemon to the LAN, or relying on a VPN being present.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn phone_and_local_daemon_share_a_chat_only_with_the_owner_token() -> Result<()> {
+    let mut daemon = Daemon::start_on(Mode::Missing, "127.0.0.2", true).await?;
+    let phone_url = daemon.ctx.url.clone().unwrap();
+    let desktop_url = phone_url.replace("127.0.0.2", "127.0.0.1");
+    for url in [&phone_url, &desktop_url] {
+        let denied = SaturnClient::new(url, Some("wrong-token"), false)?;
+        assert!(denied.connect().await.is_err());
+    }
+    daemon.ctx.url = Some(desktop_url.clone());
+    daemon.cli(&["add", "-n", "demo"]).await?;
+    daemon.cli(&["new", "-a", "fake", "initial"]).await?;
+    let desktop = daemon.client().await?;
+    let expected = session(&desktop, &desktop.direct(), "agent");
+    daemon.ctx.url = Some(phone_url.clone());
+    let phone = daemon.client().await?;
+    let actual = session(&phone, &phone.direct(), "agent");
+    assert_eq!(expected, actual);
+    phone.close();
+    desktop.close();
+    daemon.stop().await?;
+    for url in [&phone_url, &desktop_url] {
+        assert!(
+            tokio::net::TcpStream::connect(url.trim_start_matches("ws://"))
+                .await
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn additional_listener_is_opt_in_and_startup_is_atomic() -> Result<()> {
+    use saturn_daemon::server::{BindOptions, bind_daemon};
+    use tokio::net::TcpListener;
+
+    let home = tempfile::tempdir()?;
+    let paths = Paths {
+        config: home.path().join("config"),
+        state: home.path().join("state"),
+        data: home.path().join("data"),
+    };
+    saturn_base::paths::ensure_dirs(&paths)?;
+    let reserved = TcpListener::bind("127.0.0.1:0").await?;
+    let port = reserved.local_addr()?.port();
+    let options = BindOptions {
+        disable_rune: true,
+        also_loopback: true,
+    };
+    let failed = bind_daemon(paths.clone(), "127.0.0.2", port, options).await;
+    let message = failed
+        .err()
+        .context("Should fail on occupied loopback")?
+        .to_string();
+    assert!(message.contains(&format!("127.0.0.1:{port}")));
+    // A failed attempt must release its first address. Without the flag,
+    // a daemon on the other address needs no access to the reserved port.
+    let server =
+        saturn_daemon::server::start_daemon_with_options(paths, "127.0.0.2", port, true).await?;
+    server.close().await;
+    Ok(())
 }
 
 async fn baseline(mode: Mode) -> Result<()> {
