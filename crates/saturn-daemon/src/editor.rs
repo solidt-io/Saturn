@@ -113,8 +113,9 @@ pub fn list(cwd: &str, relative: &str) -> Result<Value> {
     ))
 }
 
-/// Search the working copy, including untracked files. Git's NUL separators
-/// keep colons in paths unambiguous. Limit both output and time per keystroke.
+/// Search the working copy using ripgrep (`rg`) when available (works inside
+/// and outside Git repositories while respecting `.gitignore`), falling back
+/// to `git grep`. NUL separators keep colons in paths unambiguous.
 pub async fn search(cwd: &str, query: &str) -> Result<Value> {
     use std::{process::Stdio, time::Duration};
     use tokio::io::AsyncReadExt;
@@ -122,31 +123,62 @@ pub async fn search(cwd: &str, query: &str) -> Result<Value> {
         !query.trim().is_empty() && query.len() <= 1024 && !query.contains(['\n', '\r', '\0']),
         "Enter one line of search text"
     );
-    let mut child = tokio::process::Command::new("git")
+
+    let rg_spawn = tokio::process::Command::new("rg")
         .current_dir(cwd)
         .args([
-            "--no-lazy-fetch",
-            "grep",
+            "--no-heading",
+            "--with-filename",
+            "--line-number",
+            "--null",
+            "--fixed-strings",
+            "--ignore-case",
+            "--color=never",
+            "--max-filesize=2M",
+            "--max-count=50",
             "--threads=2",
-            "-I",
-            "-n",
-            "-z",
-            "-F",
-            "-i",
-            "--no-color",
-            "--no-textconv",
-            "--untracked",
-            "--exclude-standard",
-            "-e",
-            query,
             "--",
+            query,
             ".",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .spawn()?;
+        .spawn();
+
+    let (mut child, is_rg) = match rg_spawn {
+        Ok(child) => (child, true),
+        Err(_) => (
+            tokio::process::Command::new("git")
+                .current_dir(cwd)
+                .args([
+                    "--no-lazy-fetch",
+                    "grep",
+                    "--threads=2",
+                    "-I",
+                    "-n",
+                    "-z",
+                    "-F",
+                    "-i",
+                    "--no-color",
+                    "--no-textconv",
+                    "--untracked",
+                    "--exclude-standard",
+                    "-e",
+                    query,
+                    "--",
+                    ".",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()?,
+            false,
+        ),
+    };
+
     let mut bytes = Vec::new();
     tokio::time::timeout(Duration::from_secs(8), async {
         child
@@ -159,29 +191,51 @@ pub async fn search(cwd: &str, query: &str) -> Result<Value> {
         if bytes.len() == LIMIT {
             let _ = child.kill().await;
         } else {
+            let code = child.wait().await?.code();
             ensure!(
-                matches!(child.wait().await?.code(), Some(0 | 1)),
-                "Search requires a Git working copy"
+                matches!(code, Some(0 | 1)),
+                if is_rg {
+                    "Search failed"
+                } else {
+                    "Search requires ripgrep or a Git working copy"
+                }
             );
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
     .map_err(|_| anyhow::anyhow!("Search timed out"))??;
+
     let mut matches = Vec::new();
     for row in bytes.split(|&b| b == b'\n') {
         let Ok(line) = std::str::from_utf8(row) else {
             continue;
         };
-        let mut fields = line.splitn(3, '\0');
-        let (Some(path), Some(number), Some(text)) = (fields.next(), fields.next(), fields.next())
-        else {
+        let (path, number, text) = if is_rg {
+            let Some((raw_path, rest)) = line.split_once('\0') else {
+                continue;
+            };
+            let Some((num, text)) = rest.split_once(':') else {
+                continue;
+            };
+            (raw_path.strip_prefix("./").unwrap_or(raw_path), num, text)
+        } else {
+            let mut fields = line.splitn(3, '\0');
+            let (Some(path), Some(number), Some(text)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                continue;
+            };
+            (path.strip_prefix("./").unwrap_or(path), number, text)
+        };
+        let Ok(line_no) = number.parse::<usize>() else {
             continue;
         };
-        let Ok(line) = number.parse::<usize>() else {
-            continue;
-        };
-        matches.push(json!({"path":path,"line":line,"text":text.trim().chars().take(240).collect::<String>()}));
+        matches.push(json!({
+            "path": path,
+            "line": line_no,
+            "text": text.trim().chars().take(240).collect::<String>()
+        }));
         if matches.len() >= 150 {
             break;
         }
@@ -190,16 +244,17 @@ pub async fn search(cwd: &str, query: &str) -> Result<Value> {
 }
 
 /// Offer the immediate directory even outside Git. For basename searches,
-/// include tracked and non-ignored nested files without reading their content.
+/// include tracked and non-ignored nested files via `git ls-files` or `fd`
+/// without reading their content.
 pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {
-    use std::process::{Command, Stdio};
     let mut result = list(cwd, relative)?;
     if !relative.is_empty() {
         return Ok(result);
     }
-    let Ok(mut child) = Command::new("git")
-        .current_dir(cwd)
-        .args([
+    let bytes = collect_nul_paths(
+        cwd,
+        "git",
+        &[
             "--no-lazy-fetch",
             "ls-files",
             "-z",
@@ -208,14 +263,55 @@ pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {
             "--exclude-standard",
             "--",
             ".",
-        ])
+        ],
+    )
+    .or_else(|| {
+        collect_nul_paths(
+            cwd,
+            "fd",
+            &[
+                "--type",
+                "f",
+                "--print0",
+                "--color=never",
+                "--max-results=25000",
+            ],
+        )
+    });
+    let Some(bytes) = bytes else {
+        return Ok(result);
+    };
+    let Some(end) = bytes.iter().rposition(|b| *b == 0) else {
+        return Ok(result);
+    };
+    let entries = result.as_array_mut().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for path in bytes[..end].split(|b| *b == 0) {
+        let Ok(raw) = std::str::from_utf8(path) else {
+            continue;
+        };
+        let name = raw.strip_prefix("./").unwrap_or(raw);
+        if !name.contains('/') || name.contains(['\n', '\r']) || !seen.insert(name) {
+            continue;
+        }
+        entries.push(json!({"name":name,"directory":false}));
+        if seen.len() == 25000 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+fn collect_nul_paths(cwd: &str, program: &str, args: &[&str]) -> Option<Vec<u8>> {
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(program)
+        .current_dir(cwd)
+        .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-    else {
-        return Ok(result);
-    };
+        .ok()?;
     let mut bytes = Vec::new();
     let limit = 2 * 1024 * 1024;
     let read = child
@@ -227,25 +323,11 @@ pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {
     if read.is_err() || bytes.len() as u64 == limit {
         let _ = child.kill();
     }
-    let _ = child.wait();
-    let Some(end) = bytes.iter().rposition(|b| *b == 0) else {
-        return Ok(result);
-    };
-    let entries = result.as_array_mut().unwrap();
-    let mut seen = std::collections::HashSet::new();
-    for path in bytes[..end].split(|b| *b == 0) {
-        let Ok(name) = std::str::from_utf8(path) else {
-            continue;
-        };
-        if !name.contains('/') || name.contains(['\n', '\r']) || !seen.insert(name) {
-            continue;
-        }
-        entries.push(json!({"name":name,"directory":false}));
-        if seen.len() == 25000 {
-            break;
-        }
+    let status = child.wait().ok()?;
+    if !status.success() && bytes.is_empty() {
+        return None;
     }
-    Ok(result)
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 #[cfg(test)]
@@ -296,5 +378,25 @@ mod tests {
         std::fs::write(root.path().join("notes"), "ok").unwrap();
         assert_eq!(super::list(cwd, "").unwrap()[0]["name"], "notes");
         assert!(super::list(cwd, "..").is_err());
+    }
+
+    #[tokio::test]
+    async fn search_and_suggestions_work_outside_git_with_rg_and_fd() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("src");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("hello.rs"), "fn greet() {\n    println!(\"hej saturn\");\n}\n").unwrap();
+        let cwd = root.path().to_str().unwrap();
+        if std::process::Command::new("rg").arg("--version").output().is_ok() {
+            let hits = super::search(cwd, "hej saturn").await.unwrap();
+            let list = hits.as_array().unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0]["path"], "src/hello.rs");
+            assert_eq!(list[0]["line"], 2);
+        }
+        if std::process::Command::new("fd").arg("--version").output().is_ok() {
+            let files = super::suggestions(cwd, "").unwrap();
+            assert!(files.as_array().unwrap().iter().any(|e| e["name"] == "src/hello.rs"));
+        }
     }
 }

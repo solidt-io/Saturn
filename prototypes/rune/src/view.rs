@@ -808,7 +808,7 @@ fn shade(h: f32) -> El {
 }
 
 pub fn overlay_open(s: &State) -> bool {
-    recent::opened(s) || chat::prompt::visible(s) || s.chat.markdown.visible() || chat::picture_open(s) || chat::rewind::visible(s) || chat::handoff::visible(s) || chat::links::visible(s) || sidebar::modal_open(s) || s.ui.menu.is_some() || s.ui.dialog.visible() || s.ui.palette.open || environments::visible(s) || s.media.overlay_open() || browser::overlay(s) || inspector::workers::visible(s)
+    recent::opened(s) || editor::picker_open(s) || chat::prompt::visible(s) || s.chat.markdown.visible() || chat::picture_open(s) || chat::rewind::visible(s) || chat::handoff::visible(s) || chat::links::visible(s) || sidebar::modal_open(s) || s.ui.menu.is_some() || s.ui.dialog.visible() || s.ui.palette.open || environments::visible(s) || s.media.overlay_open() || browser::overlay(s) || inspector::workers::visible(s)
 }
 
 pub(crate) fn dismiss_custom(s:&mut State,key:&KeyEvent,tx:&mut Tx)->bool{
@@ -934,6 +934,9 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         root = root.child(popup);
     }
     if let Some(popup) = media::overlay(s, frame.cx) {
+        root = root.child(popup);
+    }
+    if let Some(popup) = editor::picker_modal(s, frame.cx) {
         root = root.child(popup);
     }
     if let Some(problem) = s.diagnostic.as_ref().or(s.error.as_ref()) {

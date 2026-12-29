@@ -265,7 +265,7 @@ pub(crate) fn prefix(s:&mut State,direction:&str,action:&str,tx:&mut Tx){
 }
 
 impl Workspace{
-    pub(super) fn editor_open(&self)->bool{self.panes.panes.iter().any(|p|p==EDITOR)}
+    pub(crate) fn editor_open(&self)->bool{self.panes.panes.iter().any(|p|p==EDITOR)}
 
     pub(super) fn focus(&mut self,key:&str){
         if self.panes.active!=key && self.panes.panes.iter().any(|p|p==key) {

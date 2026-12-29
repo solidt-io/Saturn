@@ -14,6 +14,7 @@ pub struct Settings {
     plugins: plugins::Catalog,
     packages: packages::Manager,
     sdk: TextEdit,
+    terminal_external: TextEdit,
     help_query: TextEdit,
     shortcut:Option<shortcuts::Edit>,
     worktrees: worktrees::Manager,
@@ -111,6 +112,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("environments", "Environments", "laptop"),
     ("worktrees", "Worktrees", "branch"),
     ("phone", "Phone", "phone"),
+    ("terminal", "Terminal", "terminal"),
     ("browser", "Browser", "globe"),
     ("device", "Emulator", "device"),
     ("snapshots", "Snapshots", "camera"),
@@ -173,6 +175,11 @@ pub fn open(s: &mut State, tab: &str, tx: &mut Tx) {
         "providers"|"thread" => fetch_providers(s, tx,false),
         "worktrees" => worktrees::open(s, String::new(), tx),
         "browser" => browser::setup(s),
+        "terminal" => {
+            s.settings.terminal_external = TextEdit::new(
+                s.preference("terminal_external").to_owned(),
+            );
+        }
         "device" => s.settings.sdk = TextEdit::new(s.preference("device_sdk").to_owned()),
         _ => {}
     }
@@ -280,6 +287,7 @@ pub fn render(s: &State, cx: &Cx<State>) -> El {
     }
     let body = match ui.tab.as_str() {
         "thread" => controls::thread(s),
+        "terminal" => controls::terminal(s),
         "browser" => browser::settings(s),
         "device" => controls::device(s),
         "snapshots" => controls::snapshots(s),

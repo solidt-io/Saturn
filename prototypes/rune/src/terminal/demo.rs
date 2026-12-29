@@ -1,6 +1,6 @@
 //! A small local command line for the sample. It has no filesystem,
 //! environment, process execution, or network access.
-use super::{Devices, Parser};
+use super::engine::TerminalEngine;
 
 #[derive(Default)]
 pub(super) struct Shell {
@@ -13,12 +13,12 @@ pub(super) struct Shell {
 const PROMPT: &str = "\x1b[1;32msaturn\x1b[0m \x1b[34m~/saturn\x1b[0m $ ";
 
 impl Shell {
-    pub fn start(&mut self, parser: &mut Parser<Devices>) {
-        parser.process(b"Saturn sample terminal. Type help for local commands.\r\n");
-        parser.process(PROMPT.as_bytes());
+    pub fn start(&mut self, engine: &mut dyn TerminalEngine) {
+        engine.feed(b"Saturn sample terminal. Type help for local commands.\r\n");
+        engine.feed(PROMPT.as_bytes());
     }
 
-    fn execute(&mut self, parser: &mut Parser<Devices>) {
+    fn execute(&mut self, engine: &mut dyn TerminalEngine) {
         let command = self.line.iter().collect::<String>();
         self.line.clear();
         self.cursor = 0;
@@ -26,7 +26,7 @@ impl Shell {
             self.history.push(command.clone());
         }
         self.index = self.history.len();
-        parser.process(b"\r\n");
+        engine.feed(b"\r\n");
         let text = command.trim();
         let reply = match text {
             "" | "echo" => String::new(),
@@ -35,30 +35,30 @@ impl Shell {
             "ls" => "Cargo.toml  README.md  crates  packages  prototypes".into(),
             "history" => self.history.join("\r\n"),
             "clear" => {
-                parser.process(b"\x1b[2J\x1b[H");
+                engine.feed(b"\x1b[2J\x1b[H");
                 String::new()
             }
             _ if text.starts_with("echo ") => text[5..].to_string(),
             _ => "Sample only. Type help for available commands.".into(),
         };
         if !reply.is_empty() {
-            parser.process(reply.as_bytes());
-            parser.process(b"\r\n");
+            engine.feed(reply.as_bytes());
+            engine.feed(b"\r\n");
         }
-        parser.process(PROMPT.as_bytes());
+        engine.feed(PROMPT.as_bytes());
     }
 
-    fn redraw(&self, parser: &mut Parser<Devices>) {
-        parser.process(b"\r\x1b[2K");
-        parser.process(PROMPT.as_bytes());
-        parser.process(self.line.iter().collect::<String>().as_bytes());
+    fn redraw(&self, engine: &mut dyn TerminalEngine) {
+        engine.feed(b"\r\x1b[2K");
+        engine.feed(PROMPT.as_bytes());
+        engine.feed(self.line.iter().collect::<String>().as_bytes());
         let back = self.line.len() - self.cursor;
         if back > 0 {
-            parser.process(format!("\x1b[{back}D").as_bytes());
+            engine.feed(format!("\x1b[{back}D").as_bytes());
         }
     }
 
-    pub fn input(&mut self, parser: &mut Parser<Devices>, text: &str) {
+    pub fn input(&mut self, engine: &mut dyn TerminalEngine, text: &str) {
         match text {
             "\x1b[A" | "\x1b[B" => {
                 self.index = if text.ends_with('A') {
@@ -85,8 +85,8 @@ impl Shell {
                 for ch in text.chars() {
                     match ch {
                         '\r' | '\n' => {
-                            self.redraw(parser);
-                            self.execute(parser);
+                            self.redraw(engine);
+                            self.execute(engine);
                         }
                         '\x7f' | '\x08' if self.cursor > 0 => {
                             self.cursor -= 1;
@@ -96,10 +96,10 @@ impl Shell {
                             self.line.clear();
                             self.cursor = 0;
                             if ch == '\x03' {
-                                parser.process(b"^C\r\n");
+                                engine.feed(b"^C\r\n");
                             }
                         }
-                        '\x0c' => parser.process(b"\x1b[2J\x1b[H"),
+                        '\x0c' => engine.feed(b"\x1b[2J\x1b[H"),
                         _ if !ch.is_control() => {
                             self.line.insert(self.cursor, ch);
                             self.cursor += 1;
@@ -109,6 +109,6 @@ impl Shell {
                 }
             }
         }
-        self.redraw(parser);
+        self.redraw(engine);
     }
 }

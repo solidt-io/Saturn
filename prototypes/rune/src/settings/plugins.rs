@@ -87,6 +87,7 @@ pub(super) fn retheme(s: &mut State) {
     }
     s.theme = current.clone();
     s.apply_width();
+    crate::terminal::reconfigure(s);
 }
 
 pub(crate) fn changed(s: &mut State, data: Value) {

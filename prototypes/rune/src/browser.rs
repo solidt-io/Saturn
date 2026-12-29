@@ -21,8 +21,12 @@ use std::collections::{BTreeMap, VecDeque};
 
 pub(crate) use input::key;
 pub(crate) use panel::{dock, width};
-pub(crate) fn terminal_link(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
-    address::terminal(screen, row, col)
+pub(crate) fn terminal_link(
+    engine: &dyn crate::terminal::engine::TerminalEngine,
+    row: u16,
+    col: u16,
+) -> Option<String> {
+    address::terminal(engine, row, col)
 }
 pub(crate) use settings::{settings, setup};
 pub(crate) use static_html::preview;

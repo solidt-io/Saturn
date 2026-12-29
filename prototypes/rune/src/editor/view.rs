@@ -663,8 +663,5 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(guide) = vim::guide(p, t) {
         root = root.child(guide);
     }
-    if let Some(query) = &p.picker {
-        root = root.child(picker::dialog(query, p.width, t));
-    }
     root
 }

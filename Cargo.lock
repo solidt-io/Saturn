@@ -3330,6 +3330,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "saturn-ghostty-vt"
+version = "0.1.0"
+
+[[package]]
 name = "saturn-hub"
 version = "0.1.0"
 dependencies = [

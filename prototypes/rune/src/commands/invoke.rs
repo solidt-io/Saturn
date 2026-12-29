@@ -108,6 +108,10 @@ pub fn dispatch(s:&mut State,action:&str,tx:&mut Tx)->bool{
         "prefix"|"windows"|"windows.quick"|"leader"=>modes::start(s,action,tx),
         "session.view"=>s.dispatch(if s.active().is_some_and(|x|x.view==SessionView::Chat){"terminal_view"}else{"chat_view"},tx),
         "terminal.copy"|"terminal.paste"=>terminal::clipboard(s,action,tx),
+        "terminal.external"=>terminal::open_external(s),
+        "terminal.reload"=>{terminal::reconfigure(s);s.notice=Some("Reloaded terminal configuration.".into());}
+        "find.file"=>editor::open_finder(s, false, tx),
+        "find.grep"=>editor::open_finder(s, true, tx),
         "threads"=>sidebar::history::open(s,tx),
         name if name.starts_with("thread.jump.")=>sidebar::jump(s,&name[12..],tx),
         name if name.starts_with("config.")=>config(s,&name[7..],tx),

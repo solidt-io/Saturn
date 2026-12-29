@@ -155,6 +155,183 @@ pub(super) fn device(s: &State) -> El {
         .child(link(t, "Show emulator panel", "device", "device"))
 }
 
+pub(super) fn terminal(s: &State) -> El {
+    let t = &s.theme;
+    let active_engine = crate::terminal::active_engine_name(s);
+    let version = saturn_ghostty_vt::version()
+        .map(|v| format!("libghostty-vt {v}"))
+        .unwrap_or_else(|| "libghostty-vt unavailable in this build".into());
+    let kitty = if saturn_ghostty_vt::kitty_graphics_supported() {
+        "Kitty graphics enabled"
+    } else {
+        "Kitty graphics unavailable"
+    };
+    let ghostty_status = match &s.terminal_config.ghostty_loaded {
+        Some(path) => format!("Imported Ghostty config from {}", path.display()),
+        None if s.flag("terminal_import_ghostty") => {
+            "No ~/.config/ghostty/config found — using Saturn theme defaults.".into()
+        }
+        None => "Ghostty config import is off — using Saturn theme and [terminal] config.".into(),
+    };
+    let status = format!("Active backend: {active_engine} · {version} · {kitty}");
+
+    let import_on = s.flag("terminal_import_ghostty");
+    let import_row = row()
+        .w_full()
+        .gap(6.)
+        .center_y()
+        .flex_wrap()
+        .child(
+            pill(t, "settings-terminal-import-on", "Import Ghostty config", import_on).on_press(
+                |s: &mut State, tx: &mut Tx| patch(s, "terminal_import_ghostty", json!(true), tx),
+            ),
+        )
+        .child(
+            pill(t, "settings-terminal-import-off", "Saturn defaults only", !import_on).on_press(
+                |s: &mut State, tx: &mut Tx| patch(s, "terminal_import_ghostty", json!(false), tx),
+            ),
+        )
+        .child(
+            pill(t, "settings-terminal-reload", "Reload config", false).on_press(
+                |s: &mut State, _tx: &mut Tx| {
+                    crate::terminal::reconfigure(s);
+                    s.notice = Some("Reloaded terminal configuration.".into());
+                },
+            ),
+        );
+
+    let active_font = s.number_preference("terminal_font_size", 0);
+    let mut sizes = row().w_full().gap(6.).center_y().flex_wrap();
+    for &(sz, name) in &[
+        (0, "Auto"),
+        (12, "12"),
+        (13, "13"),
+        (14, "14"),
+        (15, "15"),
+        (16, "16"),
+        (18, "18"),
+        (20, "20"),
+    ] {
+        sizes = sizes.child(
+            pill(t, &format!("settings-terminal-font-{sz}"), name, sz == active_font).on_press(
+                move |s: &mut State, tx: &mut Tx| patch(s, "terminal_font_size", json!(sz), tx),
+            ),
+        );
+    }
+
+    let ext_field = text_input(&s.settings.terminal_external, TextStyle::new(13., 400.))
+        .key("settings-terminal-external")
+        .label("External terminal command")
+        .single_line()
+        .placeholder(
+            "Auto-detect (ghostty, kitty, alacritty…) or e.g. ghostty --working-directory={cwd}",
+            c(t.dim),
+        )
+        .color(c(t.text))
+        .on_edit(|s: &mut State| &mut s.settings.terminal_external)
+        .h(35.)
+        .w(0.)
+        .grow(1.)
+        .min_w(0.)
+        .px(10.)
+        .fill(c(t.side))
+        .radius(7.)
+        .border(1., c(t.divider));
+
+    col()
+        .w_full()
+        .gap(10.)
+        .child(
+            group(t)
+                .child(section(t, "Terminal engine", &status))
+                .child(label(ghostty_status, 12.5, 400., t.dim).wrap()),
+        )
+        .child(choice(
+            s,
+            "terminal_engine",
+            "Emulation backend",
+            "Ghostty (libghostty-vt) adds reflow, Kitty graphics images, OSC 8 hyperlinks, and Kitty keyboard protocol. Switch to VT100 any time without stopping running PTYs.",
+            &[
+                ("auto", "Auto (Ghostty)"),
+                ("ghostty", "Ghostty"),
+                ("vt100", "VT100 (built-in)"),
+            ],
+        ))
+        .child(
+            group(t)
+                .child(section(
+                    t,
+                    "Ghostty configuration",
+                    "Automatically inherits colors, palette, font size, cursor style, and padding from ~/.config/ghostty/config. Keys in Saturn's [terminal] section override imported values.",
+                ))
+                .child(import_row),
+        )
+        .child(choice(
+            s,
+            "terminal_cursor_style",
+            "Cursor style",
+            "Auto uses your Ghostty config or program DECSCUSR escapes.",
+            &[
+                ("auto", "Auto"),
+                ("block", "Block"),
+                ("bar", "Bar"),
+                ("underline", "Underline"),
+            ],
+        ))
+        .child(
+            group(t)
+                .child(section(
+                    t,
+                    "Terminal font size",
+                    "Auto uses Ghostty's font-size or Saturn's code font size.",
+                ))
+                .child(sizes),
+        )
+        .child(
+            group(t)
+                .child(section(
+                    t,
+                    "External terminal",
+                    "Open the current checkout in your own terminal emulator (Ctrl+Alt+X). Supports {cwd} and {session} placeholders. Leave empty to auto-detect.",
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.)
+                        .center_y()
+                        .child(ext_field)
+                        .child(
+                            pill(t, "settings-apply-terminal-external", "Apply", true).on_press(
+                                |s: &mut State, tx: &mut Tx| {
+                                    patch(
+                                        s,
+                                        "terminal_external",
+                                        json!(s.settings.terminal_external.text.trim()),
+                                        tx,
+                                    )
+                                },
+                            ),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .gap(8.)
+                        .child(
+                            pill(t, "settings-launch-external-terminal", "Open external terminal", false)
+                                .on_press(|s: &mut State, _tx: &mut Tx| crate::terminal::open_external(s)),
+                        ),
+                ),
+        )
+        .child(
+            group(t).child(section(
+                t,
+                "Shipped CLI tools",
+                "Saturn bundles ripgrep (rg), fd, fzf, and bat on a fallback PATH suffix. Tools you install yourself always take precedence, and you can replace the terminal pane itself in ui.rn.",
+            )),
+        )
+}
+
 pub(super) fn snapshots(s: &State) -> El {
     let t = &s.theme;
     let number = |key: &'static str, title: &str, description: &str, default, values: &[(u64, &str)]| {

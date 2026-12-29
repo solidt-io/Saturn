@@ -146,25 +146,34 @@ mod tests {
     }
 }
 
-/// Locate the URL under a terminal cell, including terminal-wrapped lines.
+/// Locate the URL under a terminal cell, checking OSC 8 hyperlinks first and
+/// falling back to scanning terminal-wrapped lines.
 /// Use cell coordinates, since UTF-8 byte ranges and wide cells need not match.
-pub(super) fn terminal(screen: &vt100::Screen, row: u16, col: u16) -> Option<String> {
-    let (rows, cols) = screen.size();
+pub(super) fn terminal(
+    engine: &dyn crate::terminal::engine::TerminalEngine,
+    row: u16,
+    col: u16,
+) -> Option<String> {
+    if let Some(uri) = engine.hyperlink_at(row, col)
+        && let Ok(valid) = web(&uri)
+    {
+        return Some(valid.to_string());
+    }
+    let (rows, cols) = engine.size();
     let mut first = row;
     let mut last = row;
-    while first > 0 && row - first < 64 && screen.row_wrapped(first - 1) {
+    while first > 0 && row - first < 64 && engine.row_wrapped(first - 1) {
         first -= 1;
     }
-    while last + 1 < rows && last - row < 64 && screen.row_wrapped(last) {
+    while last + 1 < rows && last - row < 64 && engine.row_wrapped(last) {
         last += 1;
     }
     let mut word = String::new();
     let mut hit = false;
     'scan: for y in first..=last {
         for x in 0..cols {
-            let cell = screen.cell(y, x)?;
-            let text = cell.contents();
-            if text.is_empty() && cell.is_wide_continuation() {
+            let (text, is_cont) = engine.cell_contents(y, x)?;
+            if text.is_empty() && is_cont {
                 continue;
             }
             if text.is_empty()
@@ -200,11 +209,11 @@ pub(super) fn terminal(screen: &vt100::Screen, row: u16, col: u16) -> Option<Str
 
 #[test]
 fn terminal_click_handles_wrapping_and_ignores_shell_text() {
-    let mut parser = vt100::Parser::new(8, 18, 0);
-    parser.process(b"See (http://127.0.0.1:8000/a). Then run ls");
+    let mut engine = crate::terminal::engine::create_vt100(8, 18);
+    engine.feed(b"See (http://127.0.0.1:8000/a). Then run ls");
     assert_eq!(
-        terminal(parser.screen(), 1, 4).as_deref(),
+        terminal(&*engine, 1, 4).as_deref(),
         Some("http://127.0.0.1:8000/a")
     );
-    assert_eq!(terminal(parser.screen(), 0, 1), None);
+    assert_eq!(terminal(&*engine, 0, 1), None);
 }

@@ -1,27 +1,15 @@
 use super::*;
-use rune_ui::{Color, GridRow, Span, TextStyle};
+use config::ResolvedStyle;
+use engine::ImageLayer;
+use rune_ui::{SurfaceFit, TextStyle, el};
+use saturn_ghostty_vt::CursorStyle;
 use std::rc::Rc;
-use vt100::Color as Ansi;
-
-fn color(value: Ansi, fallback: u32, palette: &[u32; 16]) -> u32 {
-    match value {
-        Ansi::Default => fallback,
-        Ansi::Rgb(r, g, b) => u32::from_be_bytes([0, r, g, b]),
-        Ansi::Idx(v @ 0..=15) => palette[v as usize],
-        Ansi::Idx(v @ 16..=231) => {
-            let v = v - 16;
-            let step = |i: u8| if i == 0 { 0 } else { 55 + 40 * i };
-            u32::from_be_bytes([0, step(v / 36), step(v / 6 % 6), step(v % 6)])
-        }
-        Ansi::Idx(v) => u32::from(8 + 10 * (v - 232)) * 0x010101,
-    }
-}
 
 #[derive(Clone, Copy)]
-pub(super) struct Metrics {
+pub struct Metrics {
     pub w: f32,
     pub h: f32,
-    style: TextStyle,
+    pub style: TextStyle,
 }
 
 impl Metrics {
@@ -47,117 +35,21 @@ impl Metrics {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Ink {
-    fg: u32,
-    bg: u32,
-    bold: bool,
-    dim: bool,
-    italic: bool,
-    underline: bool,
+fn image_el(layer: &ImageLayer, m: Metrics) -> El {
+    let x = layer.viewport_col as f32 * m.w + layer.x_offset as f32;
+    let y = layer.viewport_row as f32 * m.h + layer.y_offset as f32;
+    el().key(layer.key.clone())
+        .absolute(x, y)
+        .size(layer.pixel_width as f32, layer.pixel_height as f32)
+        .pixels_fit(&layer.pixels, SurfaceFit::Fill)
 }
 
-impl Ink {
-    fn new(cell: &vt100::Cell, theme: &Appearance) -> Self {
-        let mut fg = color(cell.fgcolor(), theme.term_foreground, &theme.ansi);
-        let mut bg = color(cell.bgcolor(), theme.term_background, &theme.ansi);
-        if cell.inverse() {
-            std::mem::swap(&mut fg, &mut bg);
-        }
-        Self {
-            fg,
-            bg,
-            bold: cell.bold(),
-            dim: cell.dim(),
-            italic: cell.italic(),
-            underline: cell.underline(),
-        }
-    }
-    fn color(self) -> Color {
-        c(self.fg).alpha(if self.dim { 0.62 } else { 1. })
-    }
-    fn span(self, start: usize, end: usize) -> Span {
-        let mut span = Span::new(start, end).color(self.color());
-        if self.bold {
-            span = span.weight(700.);
-        }
-        if self.italic {
-            span = span.italic();
-        }
-        if self.underline {
-            span = span.underline(self.color());
-        }
-        span
-    }
-}
-
-// Shape the regular mono row at once. Pin non-ASCII clusters to their
-// terminal cell so fallback faces cannot move subsequent columns.
-pub(super) fn line(screen: &vt100::Screen, y: u16, m: Metrics, theme: &Appearance) -> GridRow {
-    let fg = theme.term_foreground;
-    let (_, cols) = screen.size();
-    let mut plain = String::with_capacity(cols as usize);
-    let mut runs = Vec::<(u16, u16, Ink)>::new();
-    let mut wide = vec![];
-    for x in 0..cols {
-        let Some(cell) = screen.cell(y, x) else {
-            break;
-        };
-        let raw = cell.contents();
-        let ink = Ink::new(cell, theme);
-        if raw.is_empty() || cell.is_wide_continuation() {
-            plain.push(' ');
-        } else if raw.len() == 1 {
-            plain.push_str(raw);
-        } else {
-            plain.push(' ');
-            wide.push((x, if cell.is_wide() { 2 } else { 1 }, raw, ink));
-        }
-        if let Some((_, end, prev)) = runs.last_mut()
-            && *prev == ink
-        {
-            *end = x + 1;
-        } else {
-            runs.push((x, x + 1, ink));
-        }
-    }
-    let spans = runs
-        .iter()
-        .filter(|&&(_, _, ink)| ink.fg != fg || ink.bold || ink.dim || ink.italic || ink.underline)
-        .map(|&(start, end, ink)| ink.span(start as usize, end as usize))
-        .collect();
-    let mut row = GridRow::new(plain, spans, m.style)
-        .color(c(fg))
-        .wraps(screen.row_wrapped(y))
-        .byte_order(true);
-    for (a, b, ink) in runs {
-        if ink.bg != theme.term_background {
-            row = row.fill(a, b, c(ink.bg));
-        }
-    }
-    if !wide.is_empty() {
-        row = row.reading_line(screen.contents_between(y, 0, y, cols));
-    }
-    for (x, w, raw, ink) in wide {
-        row = row.cell_rich(
-            x,
-            w,
-            raw.to_owned(),
-            vec![ink.span(0, raw.len())],
-            m.style,
-            ink.color(),
-        );
-    }
-    row
-}
-
-pub(super) fn render(s: &State,term:&Terminal,m: Metrics) -> El {
-    let token=term.token;
-    let screen = term.parser.screen();
-    let (rows, cols) = screen.size();
+pub(super) fn render(_s: &State, term: &Terminal, m: Metrics, style: &ResolvedStyle) -> El {
+    let token = term.token;
+    let (rows, cols) = term.engine.size();
     let mut lines = Vec::with_capacity(rows as usize);
     for y in 0..rows {
-        let mut row = line(screen, y, m, &s.theme);
+        let mut row = term.engine.render_row(y, m, style);
         if let Some((a, b)) = term.selection
             && y >= a.0
             && y <= b.0
@@ -165,7 +57,7 @@ pub(super) fn render(s: &State,term:&Terminal,m: Metrics) -> El {
             row = row.fill(
                 if y == a.0 { a.1 } else { 0 },
                 if y == b.0 { b.1 } else { cols },
-                c(s.theme.term_selection).alpha(0.33),
+                c(style.selection_bg).alpha(0.33),
             );
         }
         lines.push(Rc::new(row));
@@ -176,35 +68,102 @@ pub(super) fn render(s: &State,term:&Terminal,m: Metrics) -> El {
         .focusable(true)
         .ime_cursor()
         .ime_option_as_alt(true)
-        .on_focus_change(move|s: &mut State, focused, _|pool::with(s,token,|s|s.terminal.focused=focused))
-        .on_key(move|s:&mut State,ev:&KeyEvent,tx:&mut Tx|pool::with(s,token,|s|input::key(s,ev,tx)))
-        .on_paste(move|s:&mut State,text:&str,tx:&mut Tx|pool::with(s,token,|s|input::paste(s,text,tx)))
-        .on_drag(move |s: &mut State, d, tx|pool::with(s,token,|s|input::drag(s, d, m, tx)))
-        .on_wheel(move |s: &mut State, e, tx|pool::with(s,token,|s|input::wheel(s, e, m, tx)));
-    if screen.scrollback() == 0
-        && !screen.hide_cursor()
-        && matches!(term.phase, Phase::Ready | Phase::Demo(_))
-    {
-        let (y, x) = screen.cursor_position();
+        .on_focus_change(move |s: &mut State, focused, _| {
+            pool::with(s, token, |s| s.terminal.focused = focused)
+        })
+        .on_key(move |s: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            pool::with(s, token, |s| input::key(s, ev, tx))
+        })
+        .on_paste(move |s: &mut State, text: &str, tx: &mut Tx| {
+            pool::with(s, token, |s| input::paste(s, text, tx))
+        })
+        .on_drag(move |s: &mut State, d, tx| {
+            pool::with(s, token, |s| input::drag(s, d, m, tx))
+        })
+        .on_wheel(move |s: &mut State, e, tx| {
+            pool::with(s, token, |s| input::wheel(s, e, m, tx))
+        });
+
+    let cursor = term.engine.cursor();
+    let show_cursor =
+        cursor.visible && matches!(term.phase, Phase::Ready | Phase::Demo(_)) && cols > 0;
+    let mut custom_cursor = None;
+    if show_cursor {
+        let cx = cursor.col.min(cols.saturating_sub(1));
+        let cy = cursor.row.min(rows.saturating_sub(1));
         let alpha = if term.focused { 1. } else { 0.44 };
-        grid = grid
-            .grid_caret(x.min(cols - 1), y)
-            .grid_caret_color(c(s.theme.term_cursor).alpha(alpha));
+        grid = grid.grid_caret(cx, cy);
+        let eff_style = if !term.focused && cursor.style == CursorStyle::Block {
+            CursorStyle::Hollow
+        } else {
+            cursor.style
+        };
+        match eff_style {
+            CursorStyle::Block => {
+                grid = grid.grid_caret_color(c(style.cursor).alpha(alpha));
+            }
+            CursorStyle::Bar => {
+                custom_cursor = Some(
+                    el().key("terminal-cursor-bar")
+                        .absolute(f32::from(cx) * m.w, f32::from(cy) * m.h)
+                        .size(2., m.h)
+                        .fill(c(style.cursor).alpha(alpha)),
+                );
+            }
+            CursorStyle::Underline => {
+                custom_cursor = Some(
+                    el().key("terminal-cursor-underline")
+                        .absolute(f32::from(cx) * m.w, f32::from(cy) * m.h + (m.h - 2.).max(0.))
+                        .size(m.w, 2.)
+                        .fill(c(style.cursor).alpha(alpha)),
+                );
+            }
+            CursorStyle::Hollow => {
+                custom_cursor = Some(
+                    el().key("terminal-cursor-hollow")
+                        .absolute(f32::from(cx) * m.w, f32::from(cy) * m.h)
+                        .size(m.w, m.h)
+                        .border(1.5, c(style.cursor).alpha(alpha)),
+                );
+            }
+        }
     }
-    grid
+
+    let images = term.engine.images();
+    if images.is_empty() && custom_cursor.is_none() {
+        return grid;
+    }
+
+    let total_w = f32::from(cols) * m.w;
+    let total_h = f32::from(rows) * m.h;
+    let mut stack = el().size(total_w, total_h);
+    for img in images.iter().filter(|i| i.z_index < 0) {
+        stack = stack.child(image_el(img, m));
+    }
+    stack = stack.child(grid);
+    for img in images.iter().filter(|i| i.z_index >= 0) {
+        stack = stack.child(image_el(img, m));
+    }
+    if let Some(cur) = custom_cursor {
+        stack = stack.child(cur);
+    }
+    stack
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::Appearance;
+    use crate::terminal::engine::vt100_engine_color_test;
+    use vt100::Color as Ansi;
+
     #[test]
     fn ansi_cube_and_rgb() {
         let palette = Appearance::default().ansi;
-        let color = |v, fallback| color(v, fallback, &palette);
+        let color = |v, fallback| vt100_engine_color_test(v, fallback, &palette);
         assert_eq!(color(Ansi::Idx(16), 0), 0);
         assert_eq!(color(Ansi::Idx(196), 0), 0xff0000);
         assert_eq!(color(Ansi::Idx(231), 0), 0xffffff);
-        assert_eq!(color(Ansi::Idx(255), 0), 0xeeeeee);
+        assert_eq!(color(Ansi::Idx(255), 0x0), 0xeeeeee);
         assert_eq!(color(Ansi::Rgb(1, 2, 3), 0), 0x010203);
     }
 }

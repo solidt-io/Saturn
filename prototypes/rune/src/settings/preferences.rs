@@ -19,7 +19,9 @@ pub(super) fn defaults() -> &'static Value {
         "sync_to":[],"sync_auto":false,"snap_after":"attach","snap_delay":0,"snap_fps":30,
         "speech_language":"auto","snap_limit":5,"snap_pen":"medium","snap_color":"#ff3b30",
         "browser_links":"local","browser_home":"","browser_search":"duckduckgo","browser_zoom":100,
-        "device_sdk":""
+        "device_sdk":"",
+        "terminal_engine":"auto","terminal_import_ghostty":true,"terminal_font_size":0,
+        "terminal_cursor_style":"auto","terminal_external":""
     }))
 }
 
@@ -39,6 +41,8 @@ fn valid(name: &str, value: &Value) -> bool {
         "snap_pen" => &["thin", "medium", "thick"],
         "browser_links" => &["local", "all", "system"],
         "browser_search" => &["duckduckgo", "google", "kagi", "startpage"],
+        "terminal_engine" => &["auto", "ghostty", "vt100"],
+        "terminal_cursor_style" => &["auto", "block", "bar", "underline"],
         _ => {
             return match &defaults()[name] {
                 Value::String(_) => value.is_string(),
@@ -149,6 +153,7 @@ fn refresh(s: &mut State) {
     } else {
         s.apply_width();
     }
+    crate::terminal::reconfigure(s);
 }
 
 pub(crate) fn apply(s: &mut State, data: &Value) {

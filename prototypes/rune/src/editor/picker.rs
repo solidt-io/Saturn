@@ -20,6 +20,9 @@ impl Pick {
             Self::Menu(title) => title,
         }
     }
+    fn has_preview(self) -> bool {
+        matches!(self, Self::Files | Self::Buffers | Self::Recent | Self::Grep)
+    }
 }
 
 struct Hit {
@@ -27,6 +30,12 @@ struct Hit {
     path: String,
     line: Option<usize>,
     choice: Option<usize>,
+}
+
+struct Preview {
+    path: String,
+    lines: Vec<String>,
+    error: Option<String>,
 }
 
 pub(super) struct Picker {
@@ -38,37 +47,165 @@ pub(super) struct Picker {
     hits: Vec<Hit>,
     hint: String,
     due: Option<f64>,
+    preview_due: Option<f64>,
+    preview_requested: Option<String>,
+    preview: Option<Preview>,
+}
+
+/// Fuzzy subsequence scorer inspired by fzf/fzy:
+/// - Whitespace splits into independent terms (all must match).
+/// - Prefers word boundaries (`/`, `_`, `-`, `.`, camelCase), consecutive
+///   matches, basename matches, and shorter paths.
+pub(crate) fn fuzzy_score(candidate: &str, query: &str) -> Option<i32> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Some(0);
+    }
+    let cand_chars: Vec<char> = candidate.chars().collect();
+    let cand_lower: Vec<char> = cand_chars
+        .iter()
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let basename_start = cand_chars
+        .iter()
+        .rposition(|&c| c == '/')
+        .map_or(0, |i| i + 1);
+
+    let mut total = 0i32;
+    for term in query.split_whitespace() {
+        let needle: Vec<char> = term.chars().map(|c| c.to_ascii_lowercase()).collect();
+        if needle.is_empty() {
+            continue;
+        }
+        total += score_term(&cand_chars, &cand_lower, basename_start, &needle)?;
+    }
+    // Gentle preference for shorter paths on ties.
+    total -= (cand_chars.len().min(200) as i32) / 4;
+    Some(total)
+}
+
+fn score_term(
+    cand: &[char],
+    lower: &[char],
+    basename_start: usize,
+    needle: &[char],
+) -> Option<i32> {
+    // Fast-path: check subsequence existence and try starting from basename
+    // first so `main.rs` ranks above `a/m/a/i/n/x.rs`.
+    let best_full = greedy_score(cand, lower, basename_start, needle, 0)?;
+    if basename_start > 0
+        && let Some(base) = greedy_score(cand, lower, basename_start, needle, basename_start)
+    {
+        return Some(best_full.max(base + 24));
+    }
+    Some(best_full)
+}
+
+fn greedy_score(
+    cand: &[char],
+    lower: &[char],
+    basename_start: usize,
+    needle: &[char],
+    start: usize,
+) -> Option<i32> {
+    let mut qi = 0usize;
+    let mut score = 0i32;
+    let mut prev: Option<usize> = None;
+    let mut streak = 0i32;
+    for i in start..lower.len() {
+        if lower[i] == needle[qi] {
+            let mut bonus = 10;
+            if i == start || i == basename_start {
+                bonus += 28;
+            } else if i > 0 {
+                let before = cand[i - 1];
+                if matches!(before, '/' | '_' | '-' | '.' | ' ' | ':') {
+                    bonus += 24;
+                } else if before.is_ascii_lowercase() && cand[i].is_ascii_uppercase() {
+                    bonus += 18;
+                }
+            }
+            if i >= basename_start {
+                bonus += 8;
+            }
+            if let Some(p) = prev {
+                if i == p + 1 {
+                    streak += 1;
+                    bonus += 16 + streak.min(6) * 4;
+                } else {
+                    streak = 0;
+                    let gap = (i - p - 1).min(24) as i32;
+                    bonus -= gap * 2;
+                }
+            }
+            score += bonus;
+            prev = Some(i);
+            qi += 1;
+            if qi == needle.len() {
+                return Some(score);
+            }
+        }
+    }
+    None
 }
 
 impl Picker {
+    fn schedule_preview(&mut self, tx: &mut Tx) {
+        if !self.mode.has_preview() {
+            self.preview_due = None;
+            return;
+        }
+        let Some(hit) = self.hits.get(self.index) else {
+            self.preview_due = None;
+            self.preview = None;
+            self.preview_requested = None;
+            return;
+        };
+        if self.preview.as_ref().is_some_and(|p| p.path == hit.path)
+            || self.preview_requested.as_deref() == Some(hit.path.as_str())
+        {
+            self.preview_due = None;
+            return;
+        }
+        let at = tx.clock() + 0.06;
+        self.preview_due = Some(at);
+        tx.wake_at(at);
+    }
+
     fn filter(&mut self, path: &str, tx: &mut Tx) {
         self.index = 0;
         tx.scroll_to_instant("editor-results", 0., 0.);
-        let query = self.input.text.to_lowercase();
+        let query = self.input.text.clone();
         if self.mode == Pick::Grep {
             self.hits.clear();
             self.due = None;
+            self.preview_due = None;
             if query.trim().is_empty() {
                 self.hint = "Type to search the working copy".into();
+                self.preview = None;
+                self.preview_requested = None;
                 return;
             }
             self.hint = "Searching…".into();
-            let at = tx.clock() + 0.16;
+            let at = tx.clock() + 0.14;
             self.due = Some(at);
             tx.wake_at(at);
             return;
         }
-        let words: Vec<_> = query.split_whitespace().collect();
-        self.hits = self
+        let mut ranked: Vec<(i32, usize, &String)> = self
             .source
             .iter()
             .enumerate()
-            .filter_map(|(i, name)| {
-                let key = name.to_lowercase();
-                if !words.iter().all(|word| key.contains(word)) {
-                    return None;
-                }
-                Some(if self.mode == Pick::Lines {
+            .filter_map(|(i, name)| Some((fuzzy_score(name, &query)?, i, name)))
+            .collect();
+        if !query.trim().is_empty() {
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.len().cmp(&b.2.len())).then_with(|| a.1.cmp(&b.1)));
+        }
+        self.hits = ranked
+            .into_iter()
+            .take(150)
+            .map(|(_, i, name)| {
+                if self.mode == Pick::Lines {
                     Hit {
                         label: format!("{} · {name}", i + 1),
                         path: path.to_owned(),
@@ -82,10 +219,10 @@ impl Picker {
                         line: None,
                         choice: matches!(self.mode, Pick::Menu(_)).then_some(i),
                     }
-                })
+                }
             })
-            .take(150)
             .collect();
+        self.schedule_preview(tx);
     }
 }
 
@@ -126,6 +263,9 @@ pub(super) fn show(s: &mut State, mode: Pick, initial: &str, tx: &mut Tx) {
         hits: vec![],
         hint: "No matches".into(),
         due: None,
+        preview_due: None,
+        preview_requested: None,
+        preview: None,
     });
     tx.focus(FIND, false);
     if mode == Pick::Files {
@@ -171,66 +311,144 @@ fn filter(s: &mut State, tx: &mut Tx) {
     }
 }
 
-/// Debounce remote grep and reject late results from an old query or picker.
-pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let Some(picker) = s.editor.pane.picker.as_mut() else {
-        return false;
-    };
-    let Some(due) = picker.due else {
-        return false;
-    };
-    if now < due {
-        tx.wake_at(due);
-        return false;
+fn load_preview(s: &mut State, id: u64, path: String, tx: &mut Tx) {
+    if let Some(tab) = s.editor.pane.tabs.iter().find(|t| t.path == path) {
+        let lines = tab
+            .text
+            .text
+            .lines()
+            .take(400)
+            .map(String::from)
+            .collect();
+        if let Some(picker) = s.editor.pane.picker.as_mut().filter(|p| p.input.model_id() == id) {
+            picker.preview_requested = None;
+            picker.preview = Some(Preview {
+                path,
+                lines,
+                error: None,
+            });
+        }
+        return;
     }
-    picker.due = None;
-    let id = picker.input.model_id();
-    let revision = picker.input.content_revision();
-    let query = picker.input.text.clone();
+    if let Some(picker) = s.editor.pane.picker.as_mut() {
+        picker.preview_requested = Some(path.clone());
+    }
+    let wanted = path.clone();
     request(
         s,
-        "editor.search",
-        json!({"query":query}),
+        "editor.read",
+        json!({"path": path}),
         tx,
-        move |p, result, _, _| {
-            let Some(picker) = p
+        move |pane, result, _, _| {
+            let Some(picker) = pane
                 .picker
                 .as_mut()
-                .filter(|p| p.input.model_id() == id && p.input.content_revision() == revision)
+                .filter(|p| p.input.model_id() == id && p.preview_requested.as_deref() == Some(wanted.as_str()))
             else {
                 return;
             };
-            match result {
-                Err(error) => picker.hint = error,
+            picker.preview_requested = None;
+            picker.preview = Some(match result {
                 Ok(data) => {
-                    picker.hint = "No matches".into();
-                    picker.hits = data
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|hit| {
-                            let path = hit["path"].as_str()?.to_owned();
-                            let line = hit["line"].as_u64()? as usize;
-                            let label = format!("{path}:{line}   {}", hit["text"].as_str()?);
-                            Some(Hit {
-                                label,
-                                path,
-                                line: Some(line),
-                                choice: None,
-                            })
-                        })
-                        .take(150)
-                        .collect();
+                    let text = data["text"].as_str().unwrap_or_default();
+                    Preview {
+                        path: wanted,
+                        lines: text.lines().take(400).map(String::from).collect(),
+                        error: None,
+                    }
                 }
-            }
+                Err(err) => Preview {
+                    path: wanted,
+                    lines: vec![],
+                    error: Some(err),
+                },
+            });
         },
     );
-    true
+}
+
+/// Debounce remote grep and file preview fetches, rejecting late replies.
+pub fn tick(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let mut dirty = false;
+    let grep_job = s.editor.pane.picker.as_mut().and_then(|picker| {
+        let due = picker.due?;
+        if now < due {
+            tx.wake_at(due);
+            return None;
+        }
+        picker.due = None;
+        Some((
+            picker.input.model_id(),
+            picker.input.content_revision(),
+            picker.input.text.clone(),
+        ))
+    });
+    if let Some((id, revision, query)) = grep_job {
+        dirty = true;
+        request(
+            s,
+            "editor.search",
+            json!({"query":query}),
+            tx,
+            move |p, result, _, tx| {
+                let Some(picker) = p
+                    .picker
+                    .as_mut()
+                    .filter(|p| p.input.model_id() == id && p.input.content_revision() == revision)
+                else {
+                    return;
+                };
+                match result {
+                    Err(error) => picker.hint = error,
+                    Ok(data) => {
+                        picker.hint = "No matches".into();
+                        picker.hits = data
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|hit| {
+                                let path = hit["path"].as_str()?.to_owned();
+                                let line = hit["line"].as_u64()? as usize;
+                                let label = format!("{path}:{line}   {}", hit["text"].as_str()?);
+                                Some(Hit {
+                                    label,
+                                    path,
+                                    line: Some(line),
+                                    choice: None,
+                                })
+                            })
+                            .take(150)
+                            .collect();
+                        picker.index = 0;
+                        picker.schedule_preview(tx);
+                    }
+                }
+            },
+        );
+    }
+
+    let preview_job = s.editor.pane.picker.as_mut().and_then(|picker| {
+        let due = picker.preview_due?;
+        if now < due {
+            tx.wake_at(due);
+            return None;
+        }
+        picker.preview_due = None;
+        let hit = picker.hits.get(picker.index)?;
+        Some((picker.input.model_id(), hit.path.clone()))
+    });
+    if let Some((id, path)) = preview_job {
+        dirty = true;
+        load_preview(s, id, path, tx);
+    }
+    dirty
 }
 
 fn dismiss(s: &mut State, tx: &mut Tx) {
     s.editor.pane.picker = None;
-    s.editor.pane.focus(tx);
+    if s.ui.editor_open() {
+        s.editor.pane.focus(tx);
+    }
 }
 
 fn choose(s: &mut State, index: usize, tx: &mut Tx) {
@@ -256,7 +474,10 @@ fn choose(s: &mut State, index: usize, tx: &mut Tx) {
         return;
     }
     let (path, line) = (hit.path.clone(), hit.line);
-    dismiss(s, tx);
+    s.editor.pane.picker = None;
+    if !s.ui.editor_open() {
+        s.dispatch("open_editor", tx);
+    }
     open_file(s, path, line, true, tx);
 }
 
@@ -275,6 +496,7 @@ fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
             } else {
                 (i + 1) % len
             };
+            picker.schedule_preview(tx);
             tx.scroll_into_view(format!("editor-hit-{}", picker.index));
         }
         _ => return false,
@@ -282,10 +504,89 @@ fn key(s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
+fn preview_pane(picker: &Picker, t: &Appearance) -> El {
+    let active_hit = picker.hits.get(picker.index);
+    let mut box_el = col()
+        .key("editor-preview")
+        .w(0.)
+        .grow(1.1)
+        .shrink()
+        .min_w(0.)
+        .max_h(430.)
+        .fill(c(t.code))
+        .radius(8.)
+        .border(1., c(t.divider))
+        .clip_soft(8.);
+
+    let Some(hit) = active_hit else {
+        return box_el.child(label("No file selected", 12., 400., t.dim).padding(12.));
+    };
+
+    box_el = box_el.child(
+        row()
+            .w_full()
+            .h(28.)
+            .px(10.)
+            .center_y()
+            .fill(c(t.side))
+            .border_sides([0., 0., 1., 0.], c(t.divider))
+            .child(mono(&hit.path, 12., t.muted).shrink().ellipsis("…")),
+    );
+
+    let Some(preview) = picker.preview.as_ref().filter(|p| p.path == hit.path) else {
+        return box_el.child(label("Loading preview…", 12., 400., t.dim).padding(12.));
+    };
+
+    if let Some(err) = &preview.error {
+        return box_el.child(label(err, 12., 400., t.dim).padding(12.).wrap());
+    }
+
+    let focus_line = hit.line.unwrap_or(1).max(1);
+    let total = preview.lines.len();
+    let window = 26usize;
+    let start = if focus_line > window / 2 {
+        (focus_line - window / 2).min(total.saturating_sub(1))
+    } else {
+        0
+    };
+    let end = (start + window).min(total);
+    let mut body = col()
+        .w_full()
+        .grow(1.)
+        .min_h(0.)
+        .padding(6.)
+        .gap(1.)
+        .scroll(ScrollSpec { stick_bottom: false });
+    for idx in start..end {
+        let line_no = idx + 1;
+        let is_target = hit.line == Some(line_no);
+        let text = preview.lines[idx].as_str();
+        let mut line_row = row()
+            .w_full()
+            .px(6.)
+            .py(1.)
+            .gap(8.)
+            .radius(4.)
+            .child(mono(format!("{line_no:>4}"), 11.5, t.dim))
+            .child(
+                mono(text, 12., if is_target { t.text } else { t.muted })
+                    .shrink()
+                    .ellipsis("…"),
+            );
+        if is_target {
+            line_row = line_row.fill(c(t.selected));
+        }
+        body = body.child(line_row);
+    }
+    box_el.child(body)
+}
+
 pub(super) fn dialog(picker: &Picker, width: f32, t: &Appearance) -> El {
+    let show_preview = picker.mode.has_preview() && width >= 680.;
     let mut list = col()
         .key("editor-results")
         .role("listbox")
+        .w(if show_preview { 0. } else { width })
         .w_full()
         .max_h(430.)
         .shrink()
@@ -293,6 +594,9 @@ pub(super) fn dialog(picker: &Picker, width: f32, t: &Appearance) -> El {
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
+    if show_preview {
+        list = list.w(0.).grow(0.95).min_w(0.);
+    }
     if picker.hits.is_empty() {
         list = list.child(label(&picker.hint, 12., 400., t.dim).padding(10.).wrap());
     }
@@ -324,13 +628,24 @@ pub(super) fn dialog(picker: &Picker, width: f32, t: &Appearance) -> El {
     let input = field(&picker.input, FIND, title, &format!("{title}…"), t)
         .on_edit_opt(|s: &mut State| s.editor.pane.picker.as_mut().map(|p| &mut p.input))
         .on_input_change(filter);
+    let body = if show_preview {
+        row()
+            .w_full()
+            .gap(8.)
+            .min_h(0.)
+            .child(list)
+            .child(preview_pane(picker, t))
+    } else {
+        list
+    };
+    let max_w = if show_preview { 960. } else { 600. };
     let dialog = col()
         .key("editor-picker")
         .label(title)
         .role("dialog")
         .modal_tx(true, dismiss)
         .on_key_preview(key)
-        .w((width - 32.).clamp(200., 600.))
+        .w((width - 32.).clamp(240., max_w))
         .padding(8.)
         .gap(6.)
         .shrink()
@@ -339,7 +654,7 @@ pub(super) fn dialog(picker: &Picker, width: f32, t: &Appearance) -> El {
         .border(1., c(t.border))
         .radius(14.)
         .child(row().w_full().child(input))
-        .child(list);
+        .child(body);
     col()
         .key("editor-picker-shade")
         .pin(Some(0.), Some(0.), Some(0.), Some(0.))
@@ -348,4 +663,18 @@ pub(super) fn dialog(picker: &Picker, width: f32, t: &Appearance) -> El {
         .pb(30.)
         .fill(c(0x000000).alpha(0.64))
         .child(dialog)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fuzzy_score;
+
+    #[test]
+    fn fuzzy_ranks_basename_and_word_boundaries_higher() {
+        let direct = fuzzy_score("prototypes/rune/src/terminal.rs", "termrs").unwrap();
+        let noisy = fuzzy_score("docs/archive/t_e_r_m_notes/readme.rs", "termrs").unwrap();
+        assert!(direct > noisy, "expected {direct} > {noisy}");
+        assert!(fuzzy_score("src/terminal/config.rs", "term cfg").is_some());
+        assert!(fuzzy_score("src/terminal/config.rs", "xyz").is_none());
+    }
 }

@@ -161,6 +161,7 @@ struct State {
     pages: pages::Pages,
     terminal: terminal::Terminal,
     other_terminals:Vec<terminal::Terminal>,
+    terminal_config: terminal::config::TerminalConfig,
     page: String,
     error: Option<String>,
     ui: view::Workspace,
@@ -241,6 +242,11 @@ impl State {
             pages: pages::Pages::default(),
             terminal: terminal::Terminal::default(),
             other_terminals:Vec::new(),
+            terminal_config: if options.live {
+                terminal::config::TerminalConfig::load_live(&paths::paths().config, None)
+            } else {
+                terminal::config::TerminalConfig::default()
+            },
             page: String::new(),
             error: None,
             ui: view::Workspace::default(),

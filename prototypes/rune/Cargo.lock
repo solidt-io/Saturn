@@ -2484,6 +2484,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "saturn-ghostty-vt"
+version = "0.1.0"
+
+[[package]]
 name = "saturn-rune"
 version = "0.1.0"
 dependencies = [
@@ -2522,6 +2526,7 @@ dependencies = [
  "saturn-client",
  "saturn-design",
  "saturn-distribution",
+ "saturn-ghostty-vt",
  "saturn-rune",
  "saturn-tools",
  "semver",

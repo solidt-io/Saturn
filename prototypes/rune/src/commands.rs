@@ -127,6 +127,7 @@ impl Registry {
                 "windows.quick" => !tx.text_focused() && tx.text_selection().is_none() && !matches!(scope,"terminal"|"editor"),
                 "prefix" => !tx.text_focused() && tx.text_selection().is_none() && !matches!(scope,"terminal"|"editor"),
                 "chat.find" => scope=="chat" || (scope=="workspace" && !tx.text_focused()),
+                "find.file" => scope != "terminal",
                 "terminal.copy"|"terminal.paste" => scope=="terminal",
                 _=>true,
             }).map(|b|b.action.as_str())

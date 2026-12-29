@@ -24,8 +24,8 @@
         root = ./.;
         fileset = pkgs.lib.fileset.unions (coreFiles ++ extra);
       };
-      nativeTools = pkgs: with pkgs; [ git grim slurp wf-recorder ffmpeg-headless pulseaudio whisper-cpp ];
-      nativeLibs = pkgs: with pkgs; [ libxkbcommon wayland vulkan-loader libGL fontconfig dbus libx11 libxcb ];
+      nativeTools = pkgs: with pkgs; [ git ripgrep fd fzf bat grim slurp wf-recorder ffmpeg-headless pulseaudio whisper-cpp ];
+      nativeLibs = pkgs: with pkgs; [ libghostty-vt libxkbcommon wayland vulkan-loader libGL fontconfig dbus libx11 libxcb ];
       nativeNotices = ''
         fonts="$src/prototypes/rune/assets/fonts"
         notices="$out/share/licenses/saturn"
@@ -152,11 +152,13 @@
           };
           cargoBuildFlags = [ "--locked" "--bin" "saturn-rune-demo" ];
           nativeBuildInputs = [ pkgs.pkg-config pkgs.makeWrapper ];
-          buildInputs = [ pkgs.sqlite ];
+          buildInputs = [ pkgs.sqlite pkgs.libghostty-vt ];
           postInstall = nativeNotices + ''
             mv "$out/bin/saturn-rune-demo" "$out/bin/saturn-rune"
             cp ${saturn-headless}/bin/{saturn,saturnd} "$out/bin/"
             ln -s ${saturn-spaces-native}/bin/saturn-spaces-desktop "$out/bin/"
+            wrapProgram "$out/bin/saturnd" \
+              --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git pkgs.ripgrep pkgs.fd ]}
             wrapProgram "$out/bin/saturn-rune" \
               --suffix PATH : ${pkgs.lib.makeBinPath (nativeTools pkgs)} \
               --suffix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath (nativeLibs pkgs)}
@@ -177,6 +179,7 @@
             (python3.withPackages (p: [ p.websockets p.pillow ] ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isLinux p.python-xlib))
           ] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux
             ([ xvfb-run xwininfo xdotool imagemagick dbus ] ++ nativeTools pkgs);
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.libghostty-vt pkgs.sqlite ];
           shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
             export LD_LIBRARY_PATH=${pkgs.lib.makeLibraryPath (nativeLibs pkgs)}:''${LD_LIBRARY_PATH:-}
           '';

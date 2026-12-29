@@ -374,6 +374,25 @@ impl Pane {
     }
 }
 
+pub fn open_finder(s: &mut State, grep: bool, tx: &mut Tx) {
+    if s.active.is_none() {
+        s.notice = Some("Open a thread to search files.".into());
+        return;
+    }
+    open(s, tx);
+    picker::show(s, if grep { Pick::Grep } else { Pick::Files }, "", tx);
+}
+
+pub fn picker_open(s: &State) -> bool {
+    s.editor.pane.picker.is_some()
+}
+
+pub fn picker_modal(s: &State, cx: &Cx<State>) -> Option<El> {
+    let query = s.editor.pane.picker.as_ref()?;
+    let (w, _) = cx.window_size();
+    Some(picker::dialog(query, w, &s.theme))
+}
+
 /// Switch the active model. In-flight RPCs keep their originating key, so a
 /// late save can only acknowledge the snapshot in the checkout that sent it.
 pub fn open(s: &mut State, tx: &mut Tx) {
