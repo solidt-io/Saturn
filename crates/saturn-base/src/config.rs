@@ -72,9 +72,11 @@ pub struct Config {
     pub host: String,
     pub port: u16,
     pub machine: String,
+    pub rune_enabled: bool,
     pub shell: String,
     pub editor: String,
     pub agents: Vec<AgentDef>,
+    pub disabled_agents: Vec<String>,
     pub wiki: WikiConfig,
     pub settle_run: Option<String>,
     pub forge: ForgeConfig,
@@ -92,6 +94,7 @@ fn def(
     resume: Option<&str>,
 ) -> AgentDef {
     AgentDef {
+        provider: None,
         name: name.into(),
         run: run.into(),
         models: models.iter().map(|s| s.to_string()).collect(),
@@ -272,7 +275,7 @@ pub fn parse_config(raw: &Table) -> Config {
             _ => d.as_ref().map(|d| d.models.clone()).unwrap_or_default(),
         };
         let chat = match t.get("chat") {
-            Some(Value::String(s)) if ChatDriver::parse(s).is_some() => ChatDriver::parse(s),
+            Some(Value::String(s)) if ChatDriver::parse(s).is_some_and(|d| d != ChatDriver::Provider) => ChatDriver::parse(s),
             Some(Value::Boolean(false)) => None,
             _ => d.as_ref().and_then(|d| d.chat),
         };
@@ -285,6 +288,7 @@ pub fn parse_config(raw: &Table) -> Config {
         let resume = str_of(t, "resume").or_else(|| d.as_ref().and_then(|d| d.resume.clone()));
         let is_acp = chat == Some(ChatDriver::Acp);
         let a = AgentDef {
+            provider: None,
             name: name.clone(),
             run,
             models,
@@ -310,6 +314,7 @@ pub fn parse_config(raw: &Table) -> Config {
             .and_then(|p| u16::try_from(p).ok())
             .unwrap_or(DEFAULT_PORT),
         machine: str_of(daemon, "name").unwrap_or_else(hostname),
+        rune_enabled: table(raw, "rune").get("enabled").and_then(Value::as_bool) == Some(true),
         shell: str_of(daemon, "shell")
             .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
             .unwrap_or_else(|| "/bin/sh".into()),
@@ -318,6 +323,7 @@ pub fn parse_config(raw: &Table) -> Config {
             .into_iter()
             .filter(|a| !disabled.contains(&a.name))
             .collect(),
+        disabled_agents: disabled,
         wiki: WikiConfig {
             path: str_of(wiki, "path").map(|p| expand_home(&p)),
             remote: str_of(sync, "remote"),

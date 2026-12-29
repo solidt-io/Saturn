@@ -23,6 +23,10 @@ Keyboard shortcuts and mouse controls both work. App shortcuts use Ctrl+Shift or
 
 Saturn is not on a general-release download page yet. The current path is a source checkout.
 
+### Rune desktop
+
+Run `./scripts/saturn-rune.sh --sample` to try the [native Rune desktop](prototypes/rune/README.md) with an isolated conversation and editor. Run `./scripts/saturn-rune.sh --live` to connect to a running `saturnd`. Anomaly Rune UI owns the window. Edit [ui.rn](prototypes/rune/ui.rn) while the sample runs to change the layout with rune-rs. The launcher builds the Rust client on first use and accepts `--build` after Rust changes.
+
 ### Build from source
 
 Building needs Rust (`cargo`), WebKitGTK 4.1 and libsoup 3 for the native Linux host, and [Bun](https://bun.sh) 1.4 or newer for the UI. Nothing needs Bun at runtime.
@@ -65,7 +69,12 @@ The rest of the manual lives in [`docs/`](docs/README.md):
 - [Packaging and updates](docs/packaging.md) — AppImage, DMG, Windows installer, release channels
 - [Remote daemons](docs/remote.md) — servers, extra machines, settings sync
 - [Phone app](docs/mobile.md) — pairing, Android updates, notifications
+- [Provider plugins and Mistral Vibe](docs/rune-providers.md) — use a subscription model or ship a new chat driver without rebuilding Saturn
 - [Agents, chat and bots](docs/agents.md) — command templates, chat/terminal switching, delegation, orchestrator
+- [Rune UI plugins](docs/rune-plugins.md) — inspect installed packages, [change a component](docs/rune-layout.md) or [replace Tasks](docs/rune-packages.md)
+- [Desktop migration](docs/rune-migration.md) — check classic extensions and switch clients without changing their source
+- [Personal Rune commands](docs/rune.md) — experimental live reload, session commands and test hooks
+- [Rune desktop](prototypes/rune/README.md) — change Saturn’s Anomaly Rune UI layout, theme and key bindings with live Rune scripts
 - [Projects, tests, commands and services](docs/projects.md) — worktrees, detection, `saturn.toml`, Docker Compose
 - [Workspace, sessions and capture](docs/workspace.md) — panes, editor, snapshots, browser, emulator, voice
 - [Tasks and wiki](docs/tasks.md) — local boards, markdown tasks, shared wiki and skills
@@ -86,7 +95,7 @@ Saturn has two main parts:
 - **`saturnd`** is a small headless Rust daemon. It owns PTYs, git worktrees, test runs, usage polling and the wiki schedule. Clients talk to it over WebSocket.
 - **Saturn desktop** is a Solid + xterm.js client. The Linux service install uses a native Rust host. The AppImage, macOS DMG and Windows installer use Electron with the same renderer. The `saturn` CLI uses the same daemon API.
 
-The daemon, CLI and native Linux host are Rust. The UI is TypeScript. `packages/mobile` is the Expo phone app. Details: [docs/architecture.md](docs/architecture.md).
+The daemon, CLI and [new native clients](docs/rune-plan.md) use Rust. The existing desktop uses TypeScript and `packages/mobile` contains the Expo app. See [the architecture guide](docs/architecture.md) and the [migration inventory](docs/rune-inventory.md).
 
 ## License
 

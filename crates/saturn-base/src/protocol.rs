@@ -87,6 +87,7 @@ pub enum ChatDriver {
     Codex,
     Pi,
     Acp,
+    Provider,
 }
 
 impl ChatDriver {
@@ -96,6 +97,7 @@ impl ChatDriver {
             Self::Codex => "codex",
             Self::Pi => "pi",
             Self::Acp => "acp",
+            Self::Provider => "provider",
         }
     }
     pub fn parse(s: &str) -> Option<Self> {
@@ -104,6 +106,7 @@ impl ChatDriver {
             "codex" => Some(Self::Codex),
             "pi" => Some(Self::Pi),
             "acp" => Some(Self::Acp),
+            "provider" => Some(Self::Provider),
             _ => None,
         }
     }
@@ -152,7 +155,7 @@ impl Effort {
 
     pub fn validate(self, driver: Option<ChatDriver>) -> anyhow::Result<()> {
         match driver {
-            Some(ChatDriver::Codex) => Ok(()),
+            Some(ChatDriver::Codex | ChatDriver::Provider) => Ok(()),
             Some(ChatDriver::Claude | ChatDriver::Pi)
                 if !matches!(self, Self::Ultra | Self::Persistent) =>
             {
@@ -268,6 +271,45 @@ pub struct Session {
     pub parent_id: Option<String>,
 }
 
+/// The settings the user saw when a prompt was queued. The enclosing request
+/// carries the session ID. Do not compare volatile fields such as last activity,
+/// the reported model label or the provider's lazily allocated resume token.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatTarget {
+    pub created_at: i64,
+    pub cwd: String,
+    pub driver: Option<ChatDriver>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<Effort>,
+    pub access: Access,
+}
+
+impl From<&Session> for ChatTarget {
+    fn from(row: &Session) -> Self {
+        Self {
+            created_at: row.created_at,
+            cwd: row.cwd.clone(),
+            driver: row.driver,
+            agent: row.agent.clone(),
+            model: row.model.clone(),
+            effort: row.effort,
+            access: row.access,
+        }
+    }
+}
+
+impl ChatTarget {
+    pub fn check(&self, row: &Session) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !row.archived && row.view == SessionView::Chat && self == &Self::from(row),
+            "Chat settings changed. Check the workspace, model and access, then edit the queued message before sending again."
+        );
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolStatus {
@@ -291,6 +333,14 @@ pub struct ToolTime {
     pub started_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
+}
+
+/// Daemon instructions prepended only for a planning turn. Keep them out of
+/// user-visible conversation history and recalled drafts.
+pub const PLAN_INSTRUCTION: &str = "Plan only. Inspect without editing files or running commands. Ask for clarification if needed. Return a proposed Markdown plan with a title, implementation steps and tests. Wait for explicit approval before implementing.\n\n";
+
+pub fn visible_prompt(text: &str) -> &str {
+    text.strip_prefix(PLAN_INSTRUCTION).unwrap_or(text)
 }
 
 /// images are ids in saturnd's image store; the client fetches them with images.get.
@@ -533,7 +583,32 @@ pub struct TestDef {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ProviderInfo {
+    /// Opaque fingerprint of the installed translator and the reviewed program.
+    #[serde(default)]
+    pub revision: String,
+    pub label: String,
+    pub version: String,
+    pub capabilities: Vec<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default,skip_serializing_if="BTreeMap::is_empty")]
+    pub labels: BTreeMap<String,String>,
+    /// Overrides for models with narrower capabilities than their agent.
+    #[serde(default, skip_serializing_if="BTreeMap::is_empty")]
+    pub images: BTreeMap<String,bool>,
+}
+
+impl ProviderInfo {
+    pub fn has(&self, capability:&str)->bool {
+        self.capabilities.iter().any(|c|c==capability)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AgentDef {
+    #[serde(default, skip_serializing_if="Option::is_none")]
+    pub provider: Option<ProviderInfo>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub efforts: BTreeMap<String, Vec<Effort>>,
     pub name: String,
@@ -641,6 +716,13 @@ pub struct UsageWindow {
 pub struct PlanUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
+    /// True or false only when the provider explicitly reported its billing mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overage_enabled: Option<bool>,
+    /// Complete budget published by a session provider. Older polling
+    /// adapters may only expose individual windows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub provider_snapshot: bool,
     pub provider: String,
     pub label: String,
     pub source: String,
@@ -867,6 +949,9 @@ pub struct PluginState {
     pub plugins: Vec<PluginInfo>,
     /// The code the app runs, theme first, then each active plugin in [plugins] enabled order.
     pub code: Vec<PluginCode>,
+    /// Optional local theme styles for the picker. Never part of the active code list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_previews: Option<BTreeMap<String, String>>,
 }
 
 /// A markdown file in the wiki, by its path inside it.
@@ -1127,6 +1212,12 @@ pub struct KeyConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Hello {
+    /// Additive capabilities. Missing keys mean the client must discover an older peer's behavior.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub capabilities: std::collections::BTreeMap<String, u32>,
+    /// Personal Rune API version, absent on older or disabled daemons.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rune: Option<u32>,
     pub protocol: u32,
     pub version: String,
     pub machine: String,
@@ -1135,6 +1226,17 @@ pub struct Hello {
     /// The commit of an installed build; absent when saturnd runs from a checkout or is older.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub commit: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuneRun {
+    /// Allows returning presentation effects to this caller only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop: bool,
+    pub id: String,
+    pub session_id: String,
+    pub revision: Option<u64>,
 }
 
 /// An installed build of Saturn, from the app.json scripts/install.sh writes.

@@ -123,6 +123,8 @@ Use ↑ and ↓ to select a session in search, Enter to open it and Escape to re
 
 **Thread history** (Ctrl+Shift+S, or `saturn search <words>`) searches every session, live, archived or settled, by title, prompt and settle summary. A settled session has **Continue**, which opens the composer on the same project, branch and agent with the summary attached.
 
+Preview the destination with `saturn settle --dry-run`. [Settling sessions and moving history](rune-history.md) explains how to preserve earlier notes, configure the optional command and restore a backup.
+
 ### Moving from T3 Code
 
 ```sh

@@ -8,6 +8,7 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+saturn-client = { path = "crates/saturn-client" }
 saturn-base = { path = "crates/saturn-base" }
 saturn-chat = { path = "crates/saturn-chat" }
 saturn-forge = { path = "crates/saturn-forge" }

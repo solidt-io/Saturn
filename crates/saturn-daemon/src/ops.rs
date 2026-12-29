@@ -641,7 +641,14 @@ impl Core {
             }
             anyhow::bail!("{}", cfg.errors.join("\n"));
         };
-        let run_id = id();
+        self.start_test(s, def, id())
+    }
+
+    /// The caller resolves the test by name and verifies its definition just
+    /// before dispatch. Workflow IDs are reserved durably before any effect.
+    pub(crate) fn start_test(&self, s: Session, def: TestDef, run_id: String) -> R<TestRun> {
+        let sid = s.id.as_str();
+        let name = def.name.as_str();
         let report_file = def.report.clone().or_else(|| {
             def.reporter.as_ref().map(|_| {
                 join(
@@ -692,6 +699,8 @@ impl Core {
         self.emit("test.changed", &run);
         let me = self.me();
         let (dir, keep, report) = (def.dir.clone(), def.report.is_some(), report_file.clone());
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let notified = AtomicBool::new(false);
         let update = Box::new(move |r: &TestRun| {
             let Some(c) = me.upgrade() else { return };
             let mut done = r.clone();
@@ -702,6 +711,17 @@ impl Core {
             }
             c.store.save_run(&done);
             c.emit("test.changed", &done);
+            if r.status != TestStatus::Running
+                && let Some(host) = &c.rune
+                && !notified.swap(true, Ordering::Relaxed)
+            {
+                host.finished(saturn_rune::Test {
+                    id: r.id.clone(),
+                    session_id: r.session_id.clone(),
+                    name: r.name.clone(),
+                    status: r.status.as_str().into(),
+                });
+            }
             if r.status != TestStatus::Running
                 && !keep
                 && let Some(rf) = &report

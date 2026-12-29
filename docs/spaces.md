@@ -14,21 +14,24 @@ Extract the Linux x86-64 server archive, open a terminal in the extracted direct
 
 Copy the key printed by the second command. Open <http://127.0.0.1:7490> and paste the key. The server uses the local directory `spaces-data` and listens on loopback by default. Stop it with Ctrl+C and run the last command again to resume. To keep the data somewhere else, pass the same `--data /path/to/private-directory` before each command.
 
-The optional Spaces desktop app only needs the server address and member key. On Linux, make the AppImage executable and launch it. On NixOS use `appimage-run ./Saturn-Spaces-*.AppImage`. The app remembers the server address and theme. The member key stays in memory until sign-out or window close. Sign out on shared devices. The preview has no automatic updater.
+The optional [Rune desktop app](../clients/spaces/README.md) runs as `saturn-spaces-desktop` or `saturn-spaces-desktop.exe`. Enter the server origin and your member key. It remembers the server address, theme and board layout. The member key stays in memory. Sign out on shared devices. The preview has no automatic updater.
+
+For the legacy Linux app, make the AppImage executable and launch it. On NixOS use `appimage-run ./Saturn-Spaces-*.AppImage`.
 
 ## Docker Compose
 
-From the repository root, build and initialize the server once.
+From the repository root, build and initialize a new server once. Use the same Compose file and project name for each command. For the Rune web client select `compose.rune.yaml`. The legacy build uses `compose.yaml`.
 
 ```sh
 cd packaging/spaces
+export COMPOSE_FILE=compose.rune.yaml
 docker compose build
 docker compose run --rm spaces init "My team"
 docker compose run --rm spaces invite "Alice"
 docker compose up -d
 ```
 
-Compose publishes port 7490 on the host's loopback interface. The container runs as UID 10001 and stores the database in a named volume mounted at `/data`. Check the server with `curl --fail http://127.0.0.1:7490/health`. Use `docker compose down` to stop it. Removing the volume also deletes the workspace.
+Compose publishes port 7490 on the host's loopback interface. The container runs as UID 10001 and stores the database in a named volume mounted at `/data`. Check the server with `curl --fail http://127.0.0.1:7490/health`. Use `docker compose down` to stop it. Removing the volume also deletes the workspace. Both builds use the same named volume under the same Compose project. To switch clients, stop the existing deployment and back up the data first. Select the other Compose file and run `docker compose up -d --build`. Existing teams keep their memberships and database. Skip initialization and new invitations.
 
 For team use, put a TLS reverse proxy in front of this listener. Give Spaces its own HTTPS origin at the root path. Forward the Authorization header. An example Caddy configuration for a proxy running on the host follows.
 
@@ -74,6 +77,12 @@ This preview supports versioned edits. There is no live co-editing, per-page acc
 
 ## Build from source
 
+For the native desktop and WebAssembly app, follow the [Rust and Rune build instructions](../clients/spaces/README.md#build-from-the-repository-root). The server embeds the Rune web folder when built with `SATURN_SPACES_RUNE_UI`. Set only one web folder variable per build. With neither variable, Cargo builds an API-only server.
+
+The manual **Spaces downloads** workflow builds the standalone native desktop archives and Linux x86-64 server with the Rune browser client. It also retains the legacy archives and tests both server variants against one temporary database.
+
+### Legacy client for rollback
+
 From the repository root, install Bun and Rust, then run the following commands.
 
 ```sh
@@ -83,7 +92,7 @@ SATURN_SPACES_UI="$PWD/packages/desktop/dist-spaces" cargo build --release --loc
 ./target/release/saturn-spaces --help
 ```
 
-Without the UI environment variable Cargo builds an API-only binary. The desktop client is packaged separately after the web build.
+The legacy desktop client is packaged separately after the web build.
 
 ```sh
 cd packaging/desktop
@@ -91,4 +100,4 @@ npm ci --ignore-scripts
 npx electron-builder --config spaces-builder.cjs --publish never
 ```
 
-The manual **Spaces downloads** GitHub Actions workflow produces Linux AppImage, macOS universal DMG, Windows installer and Linux x86-64 server artifacts. It does not publish to the Saturn stable or nightly channels. Preview builds are unsigned on Windows and ad-hoc signed on macOS.
+The legacy workflow jobs produce Linux AppImage, macOS universal DMG, Windows installer and Linux x86-64 server artifacts. These downloads are separate from the Saturn stable and nightly channels. Preview builds are unsigned on Windows and ad-hoc signed on macOS.

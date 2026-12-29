@@ -1,3 +1,5 @@
+pub mod migration;
+
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -30,6 +32,18 @@ const BUILTIN: &[Builtin] = &[
         css: include_str!("../plugins/paper/style.css"),
     },
 ];
+
+/// Colors for a theme card before the user activates it. A folder with the
+/// same ID always takes precedence over the copy shipped with the client.
+pub fn bundled_theme_css(plugin: &PluginInfo) -> Option<&'static str> {
+    if !plugin.builtin || plugin.kind != PluginKind::Theme {
+        return None;
+    }
+    BUILTIN
+        .iter()
+        .find(|item| item.id == plugin.id)
+        .map(|item| item.css)
+}
 
 pub fn plugins_dir(config: &Path) -> PathBuf {
     config.join("plugins")
@@ -188,7 +202,64 @@ pub fn state(config: &Path, cfg: &PluginsConfig) -> PluginState {
         theme: cfg.theme.clone(),
         plugins,
         code: code.into_iter().map(|(_, c)| c).collect(),
+        theme_previews: None,
     }
+}
+
+/// Opt in when opening the theme picker. Ordinary clients, activation and
+/// change broadcasts retain the active-only payload. Only read fixed CSS
+/// files belonging to themes discovered under this computer's config.
+pub fn with_theme_previews(config: &Path, mut state: PluginState) -> PluginState {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    const LIMIT: usize = 64 * 1024;
+    let mut budget = 512 * 1024;
+    let mut previews = BTreeMap::new();
+    let dir = plugins_dir(config);
+    for entry in &state.plugins {
+        if entry.builtin
+            || !entry.css
+            || entry.error.is_some()
+            || entry.kind != PluginKind::Theme
+            || !valid_id(&entry.id)
+        {
+            continue;
+        }
+        let folder = dir.join(&entry.id);
+        let path = folder.join(CSS);
+        if !folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+            || !path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= LIMIT.min(budget) as u64)
+        {
+            continue;
+        }
+        let Ok(file) = std::fs::File::options()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(&path)
+        else {
+            continue;
+        };
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let mut css = String::new();
+        if file
+            .take((LIMIT.min(budget) + 1) as u64)
+            .read_to_string(&mut css)
+            .is_ok()
+            && !css.is_empty()
+            && css.len() <= LIMIT.min(budget)
+        {
+            budget -= css.len();
+            previews.insert(entry.id.clone(), css);
+        }
+    }
+    state.theme_previews = Some(previews);
+    state
 }
 
 const PLUGIN_JS: &str = r#"// Saturn runs this module when the plugin is turned on, and again on "Reload plugins".
@@ -231,26 +302,19 @@ pub fn create(config: &Path, id: &str, kind: PluginKind) -> anyhow::Result<PathB
     if !valid_id(id) {
         anyhow::bail!("a plugin id is lowercase letters, digits, - and _");
     }
-    let dir = plugins_dir(config).join(id);
-    if dir.exists() {
-        anyhow::bail!("{} already exists", dir.display());
-    }
-    std::fs::create_dir_all(&dir)?;
-    let kind_name = match kind {
-        PluginKind::Theme => "theme",
-        PluginKind::Plugin => "plugin",
+    let (kind_name, entry, source) = match kind {
+        PluginKind::Theme => ("theme", CSS, THEME_CSS),
+        PluginKind::Plugin => ("plugin", JS, PLUGIN_JS),
     };
-    std::fs::write(
-        dir.join(MANIFEST),
-        format!(
-            "name = \"{id}\"\ndescription = \"\"\nversion = \"0.1.0\"\nkind = \"{kind_name}\"\n"
-        ),
-    )?;
-    match kind {
-        PluginKind::Theme => std::fs::write(dir.join(CSS), THEME_CSS)?,
-        PluginKind::Plugin => std::fs::write(dir.join(JS), PLUGIN_JS)?,
-    }
-    Ok(dir)
+    let manifest = format!(
+        "name = \"{id}\"\ndescription = \"\"\nversion = \"0.1.0\"\nkind = \"{kind_name}\"\n"
+    );
+    crate::starter::write_new(
+        config,
+        "plugins",
+        id,
+        vec![(entry, source.to_string()), (MANIFEST, manifest)],
+    )
 }
 
 #[cfg(test)]
@@ -301,6 +365,35 @@ mod tests {
 
         assert!(create(d.path(), "zen", PluginKind::Plugin).is_err());
         assert!(create(d.path(), "../x", PluginKind::Plugin).is_err());
+    }
+
+    #[test]
+    fn picker_reads_only_small_local_theme_styles_without_activation() -> anyhow::Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path();
+        let cfg = cfg(&[], None);
+        let theme = create(root, "dusk", PluginKind::Theme)?;
+        std::fs::write(theme.join(JS), "unused")?;
+        let regular = create(root, "other", PluginKind::Plugin)?;
+        std::fs::write(regular.join(CSS), "unused")?;
+        let large = create(root, "large", PluginKind::Theme)?;
+        std::fs::write(large.join(CSS), "x".repeat(65537))?;
+        let linked = create(root, "link", PluginKind::Theme)?;
+        std::fs::remove_file(linked.join(CSS))?;
+        std::os::unix::fs::symlink(regular.join(CSS), linked.join(CSS))?;
+        let normal = state(root, &cfg);
+        assert!(
+            serde_json::to_value(&normal)?
+                .get("themePreviews")
+                .is_none()
+        );
+        let picker = with_theme_previews(root, normal);
+        assert!(picker.code.is_empty() && picker.theme.is_none());
+        assert!(!picker.plugins.iter().any(|e| e.active));
+        let previews = picker.theme_previews.unwrap();
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews["dusk"], THEME_CSS);
+        Ok(())
     }
 
     #[test]

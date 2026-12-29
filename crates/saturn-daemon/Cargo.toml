@@ -12,6 +12,9 @@ saturn-chat.workspace = true
 saturn-cli.workspace = true
 saturn-forge.workspace = true
 saturn-repo.workspace = true
+saturn-distribution = { path = "../saturn-distribution", features = ["daemon"] }
+saturn-rune = { path = "../saturn-rune" }
+saturn-plugin-store = { path = "../saturn-plugin-store" }
 saturn-tools.workspace = true
 aes-gcm.workspace = true
 anyhow.workspace = true
@@ -30,6 +33,7 @@ reqwest = { workspace = true, features = ["http2"] }
 prost = "0.14"
 jpeg-encoder = "0.6"
 rusqlite.workspace = true
+rustix = { version = "1", features = ["fs"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -46,3 +50,5 @@ path = "src/main.rs"
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http2"] }
+saturn-client.workspace = true
+tokio-tungstenite.workspace = true

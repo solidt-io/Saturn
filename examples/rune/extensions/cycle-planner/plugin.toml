@@ -1,0 +1,31 @@
+api = 1
+id = "cycle-planner"
+version = "1.0.0"
+name = "Cycle Planner"
+description = "Plan cycles in a private, per-project database. Move cards without changing any Markdown files."
+grants = ["commands.publish", "storage.sqlite", "ui.views"]
+views = ["cycles"]
+renderers = ["desktop"]
+
+[entry]
+actions = "actions.rn"
+ui = "ui.rn"
+
+[[databases]]
+name = "planner"
+scope = "workspace"
+migrations = ["migrations/001.sql"]
+
+[[databases.formats]]
+name = "plans.cycles"
+version = 1
+export = "SELECT id, name FROM cycles ORDER BY id"
+table = "cycles"
+fields = { id = "id", name = "name" }
+
+[[databases.formats]]
+name = "plans.cards"
+version = 1
+export = "SELECT id, cycle_id, title, position FROM cards ORDER BY id"
+table = "cards"
+fields = { id = "id", cycle_id = "cycle_id", title = "title", position = "position" }

@@ -156,17 +156,32 @@ impl ImageStore {
 
 /// A picture an agent points at in its text, for the client to show.
 pub fn read_picture(path: &Path) -> anyhow::Result<ImageUpload> {
+    let mut options = std::fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    read_picture_file(options.open(path)?, path)
+}
+
+pub fn read_picture_file(file: std::fs::File, path: &Path) -> anyhow::Result<ImageUpload> {
+    use std::io::Read;
     let media_type = path
         .extension()
         .and_then(|e| type_for(&e.to_string_lossy().to_lowercase()))
         .ok_or_else(|| anyhow::anyhow!("{} is not a picture", path.display()))?;
-    let meta = std::fs::metadata(path)?;
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > MAX_SHOWN_BYTES {
         anyhow::bail!("{} is not a picture that can be shown", path.display());
     }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_SHOWN_BYTES + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() as u64 <= MAX_SHOWN_BYTES, "Picture exceeds the preview limit");
     Ok(ImageUpload {
         media_type: media_type.into(),
-        data: encode_b64(&std::fs::read(path)?),
+        data: encode_b64(&bytes),
     })
 }
 

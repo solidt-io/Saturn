@@ -9,6 +9,7 @@ pub mod hub;
 pub mod log;
 pub mod models;
 pub mod pi;
+pub mod provider;
 
 pub use driver::{AgentOpts, Driver, DriverHooks, DriverOpts, McpServer, Prompt};
 pub use hub::{ChatHub, HubHost, resume_argv};

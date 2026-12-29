@@ -66,6 +66,7 @@ pub struct Loc {
 pub struct Mutable {
     pub usage: Option<(Usage, i64)>,
     live_limits: HashMap<(String, String), (UsageWindow, i64)>,
+    provider_limits: BTreeMap<String, PlanUsage>,
     pub forge: ForgeState,
     pub svc_busy: HashMap<String, String>,
     pub svc_error: HashMap<String, String>,
@@ -81,6 +82,9 @@ pub struct Mutable {
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
 
 pub struct Core {
+    pub(crate) packages: crate::packages::Packages,
+    pub(crate) mcp: crate::handlers::mcp::Runtime,
+    pub(crate) rune: Option<saturn_rune::Host>,
     pub(crate) turns: crate::turns::Turns,
     pub(crate) bots_lock: Mutex<()>,
     pub(crate) workers: crate::workers::Workers,
@@ -95,6 +99,8 @@ pub struct Core {
     pub push: Arc<crate::push::Push>,
     /// Chat starts, sends and view changes wait for any effort change to finish stopping the driver.
     pub(crate) chat_lifecycle: tokio::sync::Mutex<()>,
+    pub(crate) importing: Mutex<()>,
+    pub(crate) archive_lifecycle: tokio::sync::Mutex<()>,
     pub images: ImageStore,
     pub devices: crate::device::Devices,
     pub paths: Paths,
@@ -105,27 +111,8 @@ pub struct Core {
     me: Weak<Core>,
 }
 
-impl Mutable {
-    fn overlay_limits(&mut self, usage: &mut Usage, at: i64) {
-        self.live_limits
-            .retain(|_, (w, t)| at - *t < 300_000 && w.resets_at.is_none_or(|reset| reset > at));
-        for ((provider, label), (window, seen)) in &self.live_limits {
-            let Some(plan) = usage.plans.iter_mut().find(|p| p.provider == *provider) else {
-                continue;
-            };
-            if let Some(old) = plan.windows.iter_mut().find(|w| w.label == *label) {
-                *old = window.clone();
-            } else {
-                plan.windows.push(window.clone());
-            }
-            if plan.error.take().is_some() {
-                plan.fetched_at = *seen;
-            }
-            plan.source = "Last CLI update".into();
-            plan.fetched_at = plan.fetched_at.max(*seen);
-        }
-    }
-}
+mod meter;
+mod settlement;
 
 struct PtyHooks(Weak<Core>);
 
@@ -165,7 +152,41 @@ impl PtyEvents for PtyHooks {
 }
 
 impl Core {
+    pub(crate) fn capabilities(&self) -> BTreeMap<String, u32> {
+        let mut versions: BTreeMap<String, u32> = [
+            ("chat", 1),
+            ("chat.rewindBranch", 1),
+            ("chat.expectedTarget", 1),
+            ("chat.fresh", 1),
+            ("images.workspace", 1),
+            ("pty", 1),
+            ("sessions", 1),
+            ("hub", 1),
+            ("approvals", 1),
+        ]
+        .into_iter()
+        .map(|(key, v)| (key.to_string(), v))
+        .collect();
+        versions.insert("packages".into(), 1);
+        if self.packages.accepts_providers(){versions.insert("providers".into(),1);}
+        versions.insert("mcp.profiles".into(), 1);
+        versions.insert("keys".into(), 1);
+        if self.rune.is_some() {
+            versions.insert("rune".into(), 1);
+            versions.insert("rune.actions".into(), 1);
+        }
+        versions
+    }
+
     pub fn new(paths: Paths, emitter: Arc<Emitter>) -> R<Arc<Self>> {
+        Self::with_options(paths, emitter, false)
+    }
+
+    pub(crate) fn with_options(
+        paths: Paths,
+        emitter: Arc<Emitter>,
+        disable_rune: bool,
+    ) -> R<Arc<Self>> {
         let store = Store::open(&paths.state.join("saturn.db"))?;
         let pty = PtyManager::new(paths.state.join("scrollback"));
         let images = ImageStore::new(paths.data.join("images"));
@@ -179,10 +200,24 @@ impl Core {
         let hub = Arc::new(Mutex::new(saturn_hub::issues::Hub::open(
             &dir.join("issues.db"),
         )?));
+        let rune = if !disable_rune && load_config(&paths.config).is_ok_and(|cfg| cfg.rune_enabled)
+        {
+            let events = emitter.clone();
+            saturn_rune::Host::start(paths.config.join("init.rn"), move |revision| {
+                events.emit("rune.changed", &serde_json::json!({ "revision": revision }));
+            })
+            .map_err(|e| eprintln!("saturnd: failed to start Rune: {e}"))
+            .ok()
+        } else {
+            None
+        };
         let core = Arc::new_cyclic(|me: &Weak<Core>| {
             let chat = crate::chat::hub(me.clone(), images.clone(), paths.data.join("chats"));
             let push = crate::push::Push::open(paths.state.join("push.json"), me.clone());
             Core {
+                packages: crate::packages::Packages::open(&paths, disable_rune),
+                mcp: Default::default(),
+                rune,
                 store,
                 bots_lock: Mutex::new(()),
                 turns: Default::default(),
@@ -196,6 +231,8 @@ impl Core {
                 orchestrator: Default::default(),
                 push,
                 chat_lifecycle: tokio::sync::Mutex::new(()),
+                importing: Mutex::new(()),
+                archive_lifecycle: tokio::sync::Mutex::new(()),
                 images,
                 devices: Default::default(),
                 paths,
@@ -206,6 +243,8 @@ impl Core {
                 me: me.clone(),
             }
         });
+        core.start_mcp()?;
+        core.start_package_watch();
         crate::workers::start_queue(&core)?;
         let hooks: Arc<dyn PtyEvents> = Arc::new(PtyHooks(Arc::downgrade(&core)));
         core.pty.set_events(Arc::downgrade(&hooks));
@@ -258,8 +297,12 @@ impl Core {
                     return;
                 }
                 tokio::task::block_in_place(|| c.clean_worktrees_when_due());
-                c.schedule().await;
-                tokio::task::block_in_place(|| crate::handlers::bots::tick(&c));
+                if c.has_provider("wiki.maintain") || c.has_provider("wiki.sync") {
+                    c.schedule().await;
+                }
+                if c.has_provider("bots.run") {
+                    tokio::task::block_in_place(|| crate::handlers::bots::tick(&c));
+                }
                 crate::resume::tick(&c).await;
             }
         });
@@ -289,11 +332,12 @@ impl Core {
                 if c.is_closed() {
                     return;
                 }
-                tokio::task::block_in_place(|| c.detect(None));
+                let _ = tokio::task::spawn_blocking(move || c.detect(None)).await;
             }
         });
         core.start_update_checks();
         core.refresh_remotes();
+        core.start_workflows();
         Ok(core)
     }
 
@@ -343,10 +387,12 @@ impl Core {
     }
 
     pub fn config(&self) -> Config {
-        load_config(&self.paths.config).unwrap_or_else(|e| {
+        let mut cfg = load_config(&self.paths.config).unwrap_or_else(|e| {
             eprintln!("saturnd: config.toml: {e}");
             saturn_base::config::parse_config(&toml::Table::new())
-        })
+        });
+        self.packages.add_agents(&mut cfg);
+        cfg
     }
 
     pub fn listening(&self, host: &str, port: u16) {
@@ -556,6 +602,10 @@ impl Core {
                 .find(|d| &d.name == a)
                 .and_then(|d| d.chat)
         });
+        if driver==Some(ChatDriver::Provider) {
+            anyhow::ensure!(view==SessionView::Chat,"A packaged agent is available in chat only");
+            self.provider_by_name(input.agent.as_deref().unwrap_or_default())?.validate(input.access.unwrap_or(DEFAULT_ACCESS),input.effort,false)?;
+        }
         let s = Session {
             id: input.id.unwrap_or_else(id),
             project_id: project.id.clone(),
@@ -587,6 +637,7 @@ impl Core {
             parent_id: input.parent_id,
             model_label: None,
         };
+        if driver==Some(ChatDriver::Provider) { self.chat_provider(&s)?; }
         self.store.save_session(&s);
         self.store.index(&s, None);
         if view == SessionView::Terminal {
@@ -681,8 +732,22 @@ impl Core {
     }
 
     pub async fn send_chat(&self, sid: &str, prompt: saturn_chat::driver::Prompt) -> R<()> {
+        self.send_chat_matching(sid, prompt, None, false).await
+    }
+
+    pub(crate) async fn send_chat_matching(
+        &self,
+        sid: &str,
+        prompt: saturn_chat::driver::Prompt,
+        expected: Option<&ChatTarget>,
+        user_wrote: bool,
+    ) -> R<()> {
         let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
+        if let Some(target) = expected {
+            target.check(&s)?;
+        }
+        anyhow::ensure!(!s.archived, "The session was archived before this message could be sent");
         let key = format!("planning:{sid}");
         if prompt.plan {
             anyhow::ensure!(
@@ -704,6 +769,9 @@ impl Core {
             } else {
                 self.store.del(&key);
             }
+        }
+        if user_wrote {
+            self.orchestrator.user_wrote(sid);
         }
         self.send_chat_now(&s, prompt).await
     }
@@ -750,17 +818,28 @@ impl Core {
     }
 
     /// The hub cannot report a bad agent command itself, so it is checked here first.
-    pub(crate) async fn send_chat_now(&self, s: &Session, prompt: saturn_chat::driver::Prompt) -> R<()> {
+    pub(crate) async fn send_chat_now(
+        &self,
+        s: &Session,
+        prompt: saturn_chat::driver::Prompt,
+    ) -> R<()> {
         if s.view != SessionView::Chat {
             anyhow::bail!("this session is shown as a terminal");
         }
-        self.chat_command(s)?;
+        if s.driver==Some(ChatDriver::Provider) {
+            let provider=self.chat_provider(s)?;
+            provider.validate(s.access,s.effort,!prompt.images.is_empty())?;
+            self.chat.reconcile_provider(&s.id,&provider.info.revision).await;
+        } else {
+            self.chat_command(s)?;
+        }
         self.chat.prepare_send(s).await?;
         let mut prompt = prompt;
         let planning = self.store.get(&format!("planning:{}", s.id)).is_some();
         if planning {
             prompt.text = format!(
-                "Plan only. Inspect without editing files or running commands. Ask for clarification if needed. Return a proposed Markdown plan with a title, implementation steps and tests. Wait for explicit approval before implementing.\n\n{}",
+                "{}{}",
+                saturn_base::protocol::PLAN_INSTRUCTION,
                 prompt.text
             );
         }
@@ -800,6 +879,9 @@ impl Core {
         if s.access == Access::Readonly || access == Access::Readonly {
             anyhow::bail!("read-only chats cannot change access");
         }
+        if s.driver==Some(ChatDriver::Provider){
+            self.chat_provider(&s)?.validate(access,s.effort,false)?;
+        }
         if s.driver == Some(ChatDriver::Acp) && access == Access::Auto {
             anyhow::bail!("this provider does not support auto approval");
         }
@@ -817,10 +899,13 @@ impl Core {
     pub async fn set_chat_effort(&self, sid: &str, effort: Option<Effort>) -> R<Session> {
         let _guard = self.chat_lifecycle.lock().await;
         let s = self.session(sid)?;
+        if s.driver==Some(ChatDriver::Provider){
+            self.chat_provider(&s)?.validate(s.access,effort,false)?;
+        }
         if s.view != SessionView::Chat
             || !matches!(
                 s.driver,
-                Some(ChatDriver::Claude | ChatDriver::Codex | ChatDriver::Pi)
+                Some(ChatDriver::Claude | ChatDriver::Codex | ChatDriver::Pi | ChatDriver::Provider)
             )
         {
             anyhow::bail!("this chat has no effort setting");
@@ -909,6 +994,11 @@ impl Core {
                 ),
             "Read-only chat requires Codex, Claude or Pi"
         );
+        if driver==ChatDriver::Provider {
+            let provider=self.provider_by_name(agent)?;
+            provider.validate(s.access,None,false)?;
+            self.bind_provider(sid,&provider)?;
+        }
         let same = s.agent.as_deref() == Some(agent);
         let model = model.filter(|m| !m.is_empty());
         if same && model == s.model {
@@ -1053,6 +1143,10 @@ impl Core {
 
     /// Claude and Codex are run with their own flags; an ACP agent's server command is configured whole.
     pub fn chat_command(&self, s: &Session) -> R<(String, Vec<String>)> {
+        if s.driver==Some(ChatDriver::Provider) {
+            let provider=self.chat_provider(s)?;
+            return Ok((provider.program.executable.display().to_string(),provider.program.args.clone()));
+        }
         if s.driver != Some(ChatDriver::Acp) {
             return Ok((self.chat_binary(s), vec![]));
         }
@@ -1141,6 +1235,7 @@ impl Core {
             .into_iter()
             .find(|a| a.name == agent)
             .ok_or_else(|| anyhow::anyhow!("unknown agent {agent}"))?;
+        anyhow::ensure!(def.chat!=Some(ChatDriver::Provider),"A packaged agent is available in chat only");
         let full = Self::full_prompt(prompt, attachments);
         let argv = fill_template(
             &def.run,
@@ -1229,7 +1324,8 @@ impl Core {
         }
         let mut login = None;
         let all = saturn_chat::detect::session_procs(
-            ids.iter().filter_map(|id| self.pty.pid(id).map(|p| p as i32)),
+            ids.iter()
+                .filter_map(|id| self.pty.pid(id).map(|p| p as i32)),
         );
         let mut cfg: Option<Config> = None;
         for sid in ids {
@@ -1394,81 +1490,6 @@ impl Core {
             .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
         self.spawn(&next, &BTreeMap::new())?;
         Ok(next)
-    }
-
-    pub(crate) fn update_limits(&self, provider: &str, windows: Vec<UsageWindow>) {
-        if windows.is_empty() {
-            return;
-        }
-        let mut state = self.m();
-        let at = now();
-        for window in windows {
-            state
-                .live_limits
-                .insert((provider.into(), window.label.clone()), (window, at));
-        }
-        let Some((mut usage, polled)) = state.usage.clone() else {
-            return;
-        };
-        state.overlay_limits(&mut usage, at);
-        state.usage = Some((usage.clone(), polled));
-        drop(state);
-        self.emit("usage.changed", &usage);
-    }
-
-    pub async fn usage(&self, refresh: bool) -> Usage {
-        let _poll = self.usage_poll.lock().await;
-        let live: Vec<Session> = self
-            .store
-            .sessions(false)
-            .into_iter()
-            .filter(|s| s.status != SessionStatus::Exited)
-            .collect();
-        let agents = live.iter().filter(|s| s.kind == SessionKind::Agent).count() as u32;
-        let mut m = saturn_forge::usage::machine(&self.config().machine, agents, live.len() as u32);
-        let sample = m.clone();
-        let data = self.paths.data.clone();
-        let chat = self.chat.clone();
-        let pty = self.pty.clone();
-        m.pressure = tokio::task::spawn_blocking(move || {
-            crate::pressure::sample(&sample, &data, || {
-                let mut roots = chat.running_pids();
-                roots.extend(pty.ids().into_iter().filter_map(|id| Some((id.clone(), pty.pid(&id)?))));
-                roots
-            })
-        }).await.unwrap_or_default();
-        if !refresh
-            && let Some((u, at)) = &self.m().usage
-            && now() - at < 60_000
-        {
-            return Usage {
-                plans: u.plans.clone(),
-                machine: m,
-            };
-        }
-        let started = now();
-        let homes: Vec<(String, String)> = self
-            .config()
-            .agents
-            .into_iter()
-            .filter_map(|a| Some((a.name, a.home?)))
-            .collect();
-        let plans = saturn_forge::usage::plans(&homes).await;
-        let mut u = Usage { plans, machine: m };
-        let mut state = self.m();
-        // Keep newer stream updates and fill in missing windows after a failed poll.
-        state.live_limits.retain(|(id, label), (_, at)| {
-            *at >= started
-                || !u
-                    .plans
-                    .iter()
-                    .any(|p| p.provider == *id && p.windows.iter().any(|w| w.label == *label))
-        });
-        state.overlay_limits(&mut u, now());
-        state.usage = Some((u.clone(), now()));
-        drop(state);
-        self.emit("usage.changed", &u);
-        u
     }
 
     pub fn slot_for(&self, cwd: &str, main: Option<&str>) -> u32 {
@@ -1653,16 +1674,23 @@ impl Core {
             return;
         };
         let st = self.wiki_status();
-        if saturn_tools::wiki::due_at(
-            w.maintainer.at.as_deref(),
-            st.maintainer.last_run,
-            chrono::Local::now(),
-        ) && w.maintainer.run.is_some()
+        if self.has_provider("wiki.maintain")
+            && saturn_tools::wiki::due_at(
+                w.maintainer.at.as_deref(),
+                st.maintainer.last_run,
+                chrono::Local::now(),
+            )
+            && w.maintainer.run.is_some()
         {
             let _ = self.maintain().await;
             return;
         }
-        if saturn_tools::wiki::due_at(w.sync_at.as_deref(), st.sync.last_run, chrono::Local::now())
+        if self.has_provider("wiki.sync")
+            && saturn_tools::wiki::due_at(
+                w.sync_at.as_deref(),
+                st.sync.last_run,
+                chrono::Local::now(),
+            )
         {
             let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M");
             self.run_sync(&path, &format!("wiki: sync {at}"));
@@ -1741,142 +1769,6 @@ impl Core {
         anyhow::bail!(
             "{repo} is not a project yet. Clone it from Forge first, or add your checkout as a project."
         )
-    }
-
-    pub fn settle(&self, sid: &str, notes: &str, dry_run: bool) -> R<SettleResult> {
-        use saturn_tools::settle;
-        let s = self.session(sid)?;
-        let project = self.project(&s.project_id)?;
-        let cfg = self.config();
-        let dir = settle::settle_dir(
-            &project,
-            cfg.wiki.path.as_deref(),
-            &self.paths.data.to_string_lossy(),
-        );
-        let at = now();
-        let path = settle::settle_file(&dir, &s, at);
-        let summarizer = cfg.settle_run.clone();
-        if dry_run {
-            return Ok(SettleResult {
-                session: s,
-                path,
-                summarizer,
-            });
-        }
-        let parts: Vec<&str> = [
-            notes.trim(),
-            if summarizer.is_some() {
-                settle::PENDING
-            } else {
-                ""
-            },
-        ]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect();
-        let summary = if parts.is_empty() {
-            "_No summary. Write notes when you settle, or set `[settle] run` in config.toml to have an agent write one._".to_string()
-        } else {
-            parts.join("\n\n")
-        };
-        let transcript = s
-            .ref_
-            .as_ref()
-            .map(|_| self.chat.text(&s))
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| settle::strip_ansi(&self.pty.scrollback(sid)));
-        let facts = settle::SettleFacts {
-            session: s.clone(),
-            project: project.clone(),
-            settled_at: at,
-            runs: self.store.runs(sid),
-            git: settle::git_facts(&s.cwd, s.created_at),
-            transcript,
-            summary,
-        };
-        std::fs::create_dir_all(dirname(&path))?;
-        let md = settle::settle_markdown(&facts);
-        std::fs::write(&path, &md)?;
-        self.pty.kill(sid);
-        self.chat.forget(sid);
-        self.store.del(&format!("context:{sid}"));
-        self.archive_tasks(sid);
-        let _ = saturn_tools::snapshots::clear(&self.paths.state, sid);
-        let p2 = path.clone();
-        let next = self
-            .patch(sid, |x| {
-                x.archived = true;
-                x.settled_at = Some(at);
-                x.summary_path = Some(p2);
-            })
-            .ok_or_else(|| anyhow::anyhow!("unknown session {sid}"))?;
-        self.store.index(&next, Some(&settle::search_body(&md)));
-
-        match summarizer.clone() {
-            Some(run) => {
-                let me = self.arc();
-                let cwd = if exists(&s.cwd) {
-                    s.cwd.clone()
-                } else {
-                    dirname(&path)
-                };
-                let prompt = settle::summary_prompt(&facts);
-                let shell = cfg.shell.clone();
-                let (sid, path) = (sid.to_string(), path.clone());
-                tokio::spawn(async move {
-                    let error = match settle::run_summarizer(
-                        &run,
-                        &prompt,
-                        &shell,
-                        &cwd,
-                        settle::SUMMARIZER_TIMEOUT,
-                    )
-                    .await
-                    {
-                        Ok(text) => {
-                            let _ = settle::fill_summary(&path, &text);
-                            None
-                        }
-                        Err(e) => {
-                            let _ =
-                                settle::fill_summary(&path, &format!("_Summarizer failed: {e}_"));
-                            Some(e.to_string())
-                        }
-                    };
-                    if me.is_closed() {
-                        return;
-                    }
-                    if let (Some(cur), Ok(text)) =
-                        (me.store.session(&sid), std::fs::read_to_string(&path))
-                    {
-                        me.store.index(&cur, Some(&settle::search_body(&text)));
-                    }
-                    me.emit(
-                        "session.settled",
-                        &SessionSettled {
-                            id: sid,
-                            path,
-                            summarized: error.is_none(),
-                            error,
-                        },
-                    );
-                });
-            }
-            None => self.emit(
-                "session.settled",
-                &SessionSettled {
-                    id: sid.into(),
-                    path: path.clone(),
-                    summarized: false,
-                    error: None,
-                },
-            ),
-        }
-        Ok(SettleResult {
-            session: next,
-            path,
-            summarizer,
-        })
     }
 
     /// Clones into dir (default: forge.clone_dir/<name>) unless a clone of the same repo is already there, then adds it as a project.

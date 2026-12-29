@@ -1,0 +1,22 @@
+// Install this as a desktop extension or copy either provider into layout().
+pub fn layout() {
+    ui::provide("browser.toolbar", ui::column([
+        ui::native(),
+        ui::style("bar", ui::row([
+            ui::button("Find", "browser.find"),
+            ui::button("Inspect", "browser.inspect"),
+            ui::button("Annotate", "browser.annotate"),
+            ui::button("Capture", "browser.screenshot"),
+        ])),
+    ]));
+    ui::provide("browser.status", ui::style("bar", ui::row([
+        ui::button("−", "browser.zoomOut"),
+        ui::style("accent", ui::read("browser.zoom")),
+        ui::button("+", "browser.zoomIn"),
+        ui::spacer(),
+        ui::when("browser.picking", ui::button("Cancel", "browser.cancel")),
+        ui::when("browser.picking", ui::button("Review", "browser.review")),
+        ui::button("Tools", "browser.devtools"),
+    ])));
+    ui::spacer()
+}

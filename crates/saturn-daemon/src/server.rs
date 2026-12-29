@@ -48,15 +48,24 @@ static NEXT: AtomicU64 = AtomicU64::new(1);
 fn in_order(method: &str) -> bool {
     matches!(
         method,
-        "pty.input" | "pty.resize" | "pty.attach" | "pty.detach"
+        "pty.input" | "pty.resize" | "pty.attach" | "pty.detach" | "mcp.open" | "mcp.close"
     )
 }
 
 pub async fn start_daemon(p: Paths, host: &str, port: u16) -> anyhow::Result<Daemon> {
+    start_daemon_with_options(p, host, port, false).await
+}
+
+pub async fn start_daemon_with_options(
+    p: Paths,
+    host: &str,
+    port: u16,
+    disable_rune: bool,
+) -> anyhow::Result<Daemon> {
     let token = ensure_token(&p)?;
     let listener = TcpListener::bind((host, port)).await?;
     let actual = listener.local_addr()?.port();
-    let core = Core::new(p, Arc::new(Emitter::default()))?;
+    let core = Core::with_options(p, Arc::new(Emitter::default()), disable_rune)?;
     core.listening(host, actual);
     core.sync_relay();
     let app = App {
@@ -206,6 +215,12 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
         let Ok(req) = serde_json::from_str::<RpcRequest>(&raw) else {
             continue;
         };
+        if core.mcp.bound(client.id)
+            && !matches!(req.method.as_str(), "mcp.request" | "mcp.changes" | "mcp.cancel" | "mcp.close")
+        {
+            let _ = client.tx.send(json!({"id": req.id, "error": {"message": "An MCP adapter cannot administer Saturn"}}).to_string());
+            continue;
+        }
         if req.method == "hub.pty" {
             let result = terminals
                 .call(&core, &client, req.params.unwrap_or_default())
@@ -222,6 +237,7 @@ async fn serve(core: Arc<Core>, socket: WebSocket) {
             tokio::spawn(async move { handle(&core, &client, req).await });
         }
     }
+    core.mcp.disconnect(client.id);
     core.emitter().remove(client.id);
     drop(client);
     writer.abort();
@@ -237,11 +253,12 @@ async fn handle(core: &Arc<Core>, c: &Arc<Client>, req: RpcRequest) {
     if req.method == "hub.environments" {
         c.relay.store(true, Ordering::Relaxed);
     }
-    let reply = match core
-        .clone()
-        .handle_client(&req.method, params, &c.uploads)
-        .await
-    {
+    let result = if req.method.starts_with("mcp.") {
+        core.clone().handle_mcp(c.id, &req.method, params).await
+    } else {
+        core.clone().handle_client(&req.method, params, &c.uploads).await
+    };
+    let reply = match result {
         Ok(result) => {
             if let Some(id) = id_param {
                 if req.method == "pty.attach" {

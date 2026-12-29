@@ -1,6 +1,6 @@
 use saturn_base::config::{Config, load_config};
 use saturn_base::paths::{Paths, ensure_dirs, paths};
-use saturn_daemon::server::start_daemon;
+use saturn_daemon::server::start_daemon_with_options;
 use saturn_daemon::shell_env;
 
 fn flag(name: &str) -> Option<String> {
@@ -43,7 +43,8 @@ async fn run(p: Paths, cfg: Config) {
         }
         None => cfg.port,
     };
-    let d = match start_daemon(p.clone(), &host, port).await {
+    let disable_rune = std::env::args_os().any(|a| a == "--no-rune");
+    let d = match start_daemon_with_options(p.clone(), &host, port, disable_rune).await {
         Ok(d) => d,
         Err(e) => {
             if e.downcast_ref::<std::io::Error>()

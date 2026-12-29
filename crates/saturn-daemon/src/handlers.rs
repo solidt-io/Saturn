@@ -1,4 +1,9 @@
 pub(crate) mod bots;
+pub(crate) mod providers;
+mod rune;
+mod images;
+mod workflows;
+pub(crate) mod mcp;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -37,92 +42,8 @@ struct Id {
 struct ImageFile {
     id: String,
     path: String,
-}
-
-#[derive(Deserialize)]
-struct BoardList {
-    project: Option<String>,
-    session: Option<String>,
-}
-
-/// `session` is set when an agent calls through its MCP tools: it gives the home project, the task it was sent for,
-/// and holds it back from marking anything done.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardGet {
-    #[serde(rename = "ref")]
-    ref_: Option<String>,
-    session: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardCreate {
-    #[serde(flatten)]
-    properties: crate::board::Properties,
-    project: Option<String>,
-    session: Option<String>,
-    title: String,
-    body: Option<String>,
-    status: Option<BoardStatus>,
-    blocked_by: Option<Vec<String>>,
-    #[serde(default)]
-    subtasks: Vec<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardUpdate {
-    #[serde(flatten)]
-    properties: crate::board::Properties,
-    #[serde(rename = "ref")]
-    ref_: Option<String>,
-    session: Option<String>,
-    title: Option<String>,
-    status: Option<BoardStatus>,
-    body: Option<String>,
-    blocked_by: Option<Vec<String>>,
-    #[serde(default)]
-    add_subtasks: Vec<String>,
-    pr: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardSubtask {
-    #[serde(rename = "ref")]
-    ref_: String,
-    index: usize,
-    text: Option<String>,
-    done: Option<bool>,
-    #[serde(default)]
-    remove: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardSend {
-    #[serde(rename = "ref")]
-    ref_: String,
-    index: usize,
-    agent: String,
-    model: Option<String>,
-    repo: Option<String>,
-    branch: Option<String>,
-    access: Option<Access>,
-}
-
-#[derive(Deserialize)]
-struct BoardReview {
-    session: String,
-    note: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BoardRef {
-    #[serde(rename = "ref")]
-    ref_: String,
+    #[serde(default, rename = "workspaceOnly")]
+    workspace_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -238,6 +159,8 @@ struct Input {
 
 #[derive(Deserialize)]
 struct ChatSend {
+    #[serde(rename = "expectedTarget")]
+    expected: Option<ChatTarget>,
     upload: Option<String>,
     id: String,
     text: String,
@@ -393,6 +316,14 @@ struct Refresh {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UsageRequest {
+    refresh: Option<bool>,
+    #[serde(default)]
+    cached_only: bool,
+}
+
+#[derive(Deserialize)]
 struct Since {
     #[serde(default, rename = "bySession")]
     by_session: bool,
@@ -402,6 +333,7 @@ struct Since {
 
 #[derive(Deserialize)]
 struct KeysSet {
+    expected:Option<KeyConfig>,
     #[serde(default)]
     bindings: Value,
     #[serde(default)]
@@ -472,97 +404,19 @@ struct AppSet {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PluginSet {
     id: String,
     active: bool,
+    // Optional expectations from clients that confirm code activation.
+    kind: Option<PluginKind>,
+    allow_js: Option<bool>,
 }
 
 #[derive(Deserialize)]
 struct PluginCreate {
     id: String,
     kind: PluginKind,
-}
-
-#[derive(Deserialize)]
-struct WikiPath {
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WikiWrite {
-    path: String,
-    text: String,
-    #[serde(default)]
-    updated_at: Option<i64>,
-}
-
-#[derive(Deserialize)]
-struct SkillName {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WikiSetup {
-    #[serde(default, deserialize_with = "double_option")]
-    maintainer_model: Option<Option<String>>,
-    pr_auto: Option<bool>,
-    path: String,
-    #[serde(default, deserialize_with = "double_option")]
-    remote: Option<Option<String>>,
-    #[serde(default, deserialize_with = "double_option")]
-    sync_at: Option<Option<String>>,
-    #[serde(default, deserialize_with = "double_option")]
-    maintainer_run: Option<Option<String>>,
-    #[serde(default, deserialize_with = "double_option")]
-    maintainer_at: Option<Option<String>>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServicesAction {
-    session_id: String,
-    action: ServiceAction,
-    service: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServicesLogs {
-    session_id: String,
-    service: String,
-    since: Option<String>,
-    tail: Option<f64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ServicesShell {
-    session_id: String,
-    service: String,
-}
-
-#[derive(Deserialize)]
-struct ForgeOpen {
-    forge: String,
-    repo: String,
-    number: u64,
-    mode: String,
-}
-
-#[derive(Deserialize)]
-struct ForgeRef {
-    forge: String,
-    repo: String,
-    number: u64,
-}
-
-#[derive(Deserialize)]
-struct ForgeClone {
-    forge: String,
-    repo: String,
-    dir: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -607,7 +461,78 @@ struct UpdateAgent {
 }
 
 impl Core {
+    /// Only internal dispatchers can reserve a receipt. A caller of
+    /// tasks.start cannot select or overwrite a session id.
+    fn start_delegated_task(&self, a: TasksStart, receipt: Option<String>) -> R<Task> {
+        let c = self;
+        if let Some(id) = &receipt {
+            anyhow::ensure!(c.store.session(id).is_none(), "This task was already submitted");
+        }
+        let parent = c.session(&a.parent)?;
+        if a.prompt.trim().is_empty() {
+            anyhow::bail!("the task needs a prompt");
+        }
+        let agents: Vec<AgentDef> = c
+            .config()
+            .agents
+            .into_iter()
+            .filter(|x| x.chat.is_some())
+            .collect();
+        if !agents.iter().any(|x| x.name == a.agent) {
+            let names: Vec<&str> = agents.iter().map(|x| x.name.as_str()).collect();
+            anyhow::bail!(
+                "{} cannot run as a task; these can: {}",
+                a.agent,
+                names.join(", ")
+            );
+        }
+        let mut depth = 0;
+        let mut up = parent.parent_id.clone();
+        while let Some(u) = up {
+            depth += 1;
+            up = c.store.session(&u).and_then(|s| s.parent_id);
+        }
+        if depth >= 2 {
+            anyhow::bail!("a task cannot start tasks more than two levels down");
+        }
+        let prompt = a.prompt.trim().to_string();
+        let (branch, cwd) = match a.branch.filter(|b| !b.is_empty()) {
+            Some(b) => (Some(b), None),
+            None => (None, Some(parent.cwd.clone())),
+        };
+        let s = c.start_chat(
+            &c.project(&parent.project_id)?,
+            StartInput {
+                id: receipt,
+                repo: Some(parent.repo.clone()),
+                branch,
+                cwd,
+                kind: Some(SessionKind::Agent),
+                title: a
+                    .title
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or_else(|| title_from(&a.prompt, 60)),
+                agent: Some(a.agent),
+                model: a.model.filter(|m| !m.is_empty()),
+                prompt: Some(prompt.clone()),
+                access: Some(parent.access),
+                parent_id: Some(parent.id.clone()),
+                ..Default::default()
+            },
+            saturn_chat::driver::Prompt {
+                plan: false,
+                text: prompt,
+                images: vec![],
+            },
+        )?;
+        Ok(c.task(&s))
+    }
+
     pub async fn handle(self: Arc<Self>, method: &str, params: Value) -> R<Value> {
+        if method.starts_with("mcp.") {
+            return self.handle_mcp(0, method, params).await;
+        }
         self.handle_client(method, params, &Default::default())
             .await
     }
@@ -623,6 +548,8 @@ impl Core {
             "hello" => {
                 let cfg = c.config();
                 ok(Hello {
+                    capabilities: c.capabilities(),
+                    rune: c.rune.as_ref().map(|_| 1),
                     protocol: PROTOCOL_VERSION,
                     version: VERSION.into(),
                     machine: cfg.machine,
@@ -632,6 +559,28 @@ impl Core {
                 })
             }
 
+            "workflows.list" | "workflows.reload" | "workflows.preview" | "workflows.run"
+            | "workflows.get" | "workflows.runs" | "workflows.cancel" | "workflows.resume"
+            | "workers.dispatch" | "workers.lookup" => c.handle_workflows(method, params).await,
+            "rune.status" | "rune.commands" | "rune.reload" | "rune.run" | "rune.check" | "rune.help" => {
+                c.handle_rune(method, params).await
+            }
+            "packages.run" => self.clone().run_package(params).await,
+            "packages.read" => self.clone().invoke_package(params,true,None).await,
+            "storage.export"
+            | "storage.import"
+            | "storage.previewImport"
+            | "storage.list"
+            | "storage.backup"
+            | "storage.restore"
+            | "storage.previewDelete"
+            | "storage.delete" => self.clone().handle_storage(method, params).await,
+            "packages.list"
+            | "packages.preview"
+            | "packages.apply"
+            | "packages.inspect"
+            | "packages.checkProvider"
+            | "workflows.previewUpgrade" => self.clone().handle_packages(method, params).await,
             "projects.list" => ok(c.store.projects()),
             "projects.add" | "projects.create" => {
                 use saturn_tools::settle::slug;
@@ -766,10 +715,6 @@ impl Core {
                 let a: Archived = p(params)?;
                 ok(c.store.sessions(a.archived.unwrap_or(false)))
             }
-            "design.history" | "design.read" | "design.save" | "design.propose"
-            | "design.proposals" | "design.preview" | "design.dismiss" => {
-                crate::design::handle(c, params, method)
-            }
             "sessions.shellHere" => {
                 let a: Id = p(params)?;
                 let source = c.session(&a.id)?;
@@ -830,6 +775,7 @@ impl Core {
             }
             "sessions.archive" => {
                 let a: Archive = p(params)?;
+                let _guard = c.archive_lifecycle.lock().await;
                 if a.archived {
                     c.workers.revoke(&a.id).await;
                     c.pty.kill(&a.id);
@@ -854,6 +800,7 @@ impl Core {
             }
             "sessions.restart" => {
                 let a: Id = p(params)?;
+                let _guard = c.archive_lifecycle.lock().await;
                 let s = c.session(&a.id)?;
                 if s.view == SessionView::Chat {
                     c.restore_session_worktree(&s)?;
@@ -886,11 +833,7 @@ impl Core {
             }
             "sessions.settle" => {
                 let a: Settle = p(params)?;
-                ok(c.settle(
-                    &a.id,
-                    a.notes.as_deref().unwrap_or(""),
-                    a.dry_run.unwrap_or(false),
-                )?)
+                ok(c.settle(a.id, a.notes.unwrap_or_default(), a.dry_run.unwrap_or(false)).await?)
             }
 
             "import.t3" => {
@@ -985,7 +928,7 @@ impl Core {
                     None
                 };
                 ok(
-                    json!({"active":c.worker_load().len(),"cpu":cpu,"freeMiB":free,"available":available}),
+                    json!({"active":c.worker_load().len(),"cpu":cpu,"freeMiB":free,"available":available,"dispatchReceipts":true}),
                 )
             }
             "chat.statuses" => ok(c.chat.statuses()),
@@ -1022,13 +965,25 @@ impl Core {
             }
             "chat.branch" => {
                 #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase")]
+                struct Fresh {
+                    expected_target: ChatTarget,
+                    title: String,
+                }
+                #[derive(Deserialize)]
                 struct Branch {
                     id: String,
                     message: String,
                     before: bool,
+                    fresh: Option<Fresh>,
                 }
                 let a: Branch = p(params)?;
-                ok(c.branch_chat(&a.id, &a.message, a.before).await?)
+                if let Some(fresh) = a.fresh {
+                    anyhow::ensure!(a.before, "A fresh chat starts before the first message");
+                    ok(c.fresh_chat(&a.id, &a.message, &fresh.expected_target, &fresh.title).await?)
+                } else {
+                    ok(c.branch_chat(&a.id, &a.message, a.before).await?)
+                }
             }
             "chat.access" => {
                 let a: ChatAccess = p(params)?;
@@ -1068,7 +1023,7 @@ impl Core {
             "chat.rewindFiles" => {
                 let request = p(params)?;
                 let _guard = c.chat_lifecycle.lock().await;
-                crate::turns::rewind(c, request)
+                crate::turns::rewind(c, request, &_guard)
             }
             "chat.restoreFile" => {
                 let request = p(params)?;
@@ -1099,6 +1054,12 @@ impl Core {
                 if s.view != SessionView::Chat {
                     anyhow::bail!("this session is shown as a terminal");
                 }
+                // Refuse stale model choices before consuming uploads, restoring a
+                // workspace or running setup. Recheck under the lifecycle lock
+                // after any setup work, since a second client may have switched.
+                if let Some(target) = &a.expected {
+                    target.check(&s)?;
+                }
                 let mut prompt = saturn_chat::driver::Prompt {
                     plan: method == "chat.plan",
                     text: a.text.trim().to_string(),
@@ -1110,12 +1071,15 @@ impl Core {
                     }
                 }
                 if s.archived {
-                    c.restore_session_worktree(&s)?;
-                    c.patch(&a.id, |x| x.archived = false);
+                    let _guard = c.archive_lifecycle.lock().await;
+                    let current = c.session(&a.id)?;
+                    if current.archived {
+                        c.restore_session_worktree(&current)?;
+                        c.patch(&a.id, |x| x.archived = false);
+                    }
                 }
                 c.chat_setup(&s).await;
-                c.orchestrator.user_wrote(&s.id);
-                c.send_chat(&s.id, prompt).await?;
+                c.send_chat_matching(&s.id, prompt, a.expected.as_ref(), true).await?;
                 Ok(Value::Null)
             }
             "images.get" => {
@@ -1125,6 +1089,9 @@ impl Core {
             "images.file" => {
                 let a: ImageFile = p(params)?;
                 let s = c.session(&a.id)?;
+                if a.workspace_only {
+                    return ok(images::read_workspace(&s.cwd, &a.path)?);
+                }
                 let path = if a.path.starts_with("~/") {
                     expand_home(&a.path)
                 } else {
@@ -1156,70 +1123,9 @@ impl Core {
 
             "workers.queue" | "workers.pending" | "workers.enqueue" | "workers.dismiss"
             | "workers.cancel" | "workers.resume" | "workers.start" | "workers.list"
-            | "workers.send" | "workers.jobs" | "workers.configure" | "workers.result" => {
-                c.workers.handle(c, method, params).await
-            }
-            "tasks.start" => {
-                let a: TasksStart = p(params)?;
-                let parent = c.session(&a.parent)?;
-                if a.prompt.trim().is_empty() {
-                    anyhow::bail!("the task needs a prompt");
-                }
-                let agents: Vec<AgentDef> = c
-                    .config()
-                    .agents
-                    .into_iter()
-                    .filter(|x| x.chat.is_some())
-                    .collect();
-                if !agents.iter().any(|x| x.name == a.agent) {
-                    let names: Vec<&str> = agents.iter().map(|x| x.name.as_str()).collect();
-                    anyhow::bail!(
-                        "{} cannot run as a task; these can: {}",
-                        a.agent,
-                        names.join(", ")
-                    );
-                }
-                let mut depth = 0;
-                let mut up = parent.parent_id.clone();
-                while let Some(u) = up {
-                    depth += 1;
-                    up = c.store.session(&u).and_then(|s| s.parent_id);
-                }
-                if depth >= 2 {
-                    anyhow::bail!("a task cannot start tasks more than two levels down");
-                }
-                let prompt = a.prompt.trim().to_string();
-                let (branch, cwd) = match a.branch.filter(|b| !b.is_empty()) {
-                    Some(b) => (Some(b), None),
-                    None => (None, Some(parent.cwd.clone())),
-                };
-                let s = c.start_chat(
-                    &c.project(&parent.project_id)?,
-                    StartInput {
-                        repo: Some(parent.repo.clone()),
-                        branch,
-                        cwd,
-                        kind: Some(SessionKind::Agent),
-                        title: a
-                            .title
-                            .map(|t| t.trim().to_string())
-                            .filter(|t| !t.is_empty())
-                            .unwrap_or_else(|| title_from(&a.prompt, 60)),
-                        agent: Some(a.agent),
-                        model: a.model.filter(|m| !m.is_empty()),
-                        prompt: Some(prompt.clone()),
-                        access: Some(parent.access),
-                        parent_id: Some(parent.id.clone()),
-                        ..Default::default()
-                    },
-                    saturn_chat::driver::Prompt {
-                        plan: false,
-                        text: prompt,
-                        images: vec![],
-                    },
-                )?;
-                ok(c.task(&s))
-            }
+            | "workers.send" | "workers.jobs" | "workers.configure" | "workers.result"
+            | "workers.reconcile" => c.workers.handle(c, method, params).await,
+            "tasks.start" => ok(c.start_delegated_task(p(params)?, None)?),
             "tasks.get" => {
                 let a: TasksGet = p(params)?;
                 let task = match a.wait.filter(|w| *w > 0.0) {
@@ -1278,121 +1184,6 @@ impl Core {
                 ok(c.task(&c.session(&a.id)?))
             }
 
-            "board.list" => {
-                let a: BoardList = p(params)?;
-                let home = c.board_home(a.session.as_deref())?.map(|h| h.id);
-                ok(c.board_list(a.project.as_deref().or(home.as_deref()))?)
-            }
-            "board.history" => {
-                let a: BoardGet = p(params)?;
-                let task = c.board_get(&a.ref_.unwrap_or_default(), None)?;
-                ok(c.board_history(&task.ref_))
-            }
-            "board.get" => {
-                let a: BoardGet = p(params)?;
-                let home = c.board_home(a.session.as_deref())?;
-                match (a.ref_.filter(|r| !r.trim().is_empty()), &a.session) {
-                    (Some(r), _) => ok(c.board_get(&r, home.as_ref())?),
-                    (None, Some(sid)) => match c.board_for_session(sid) {
-                        Some((t, _)) => ok(t),
-                        None => anyhow::bail!(
-                            "this conversation was not sent a task from the board; name one"
-                        ),
-                    },
-                    (None, None) => anyhow::bail!("which task?"),
-                }
-            }
-            "board.create" => {
-                let a: BoardCreate = p(params)?;
-                let project = match (
-                    a.project.filter(|x| !x.trim().is_empty()),
-                    c.board_home(a.session.as_deref())?,
-                ) {
-                    (Some(x), _) => c.find_project(&x)?,
-                    (None, Some(h)) => h,
-                    (None, None) => anyhow::bail!("which project?"),
-                };
-                ok(c.board_create(
-                    &project,
-                    &a.title,
-                    crate::board::Patch {
-                        properties: a.properties,
-                        status: a.status,
-                        body: a.body,
-                        blocked_by: a.blocked_by,
-                        add_subtasks: a.subtasks,
-                        ..Default::default()
-                    },
-                )?)
-            }
-            "board.update" => {
-                let a: BoardUpdate = p(params)?;
-                let home = c.board_home(a.session.as_deref())?;
-                let r = match (a.ref_.filter(|r| !r.trim().is_empty()), &a.session) {
-                    (Some(r), _) => r,
-                    (None, Some(sid)) => {
-                        c.board_for_session(sid)
-                            .map(|(t, _)| t.ref_)
-                            .ok_or_else(|| {
-                                anyhow::anyhow!(
-                                    "this conversation was not sent a task from the board; name one"
-                                )
-                            })?
-                    }
-                    (None, None) => anyhow::bail!("which task?"),
-                };
-                ok(c.board_update(
-                    &r,
-                    home.as_ref(),
-                    crate::board::Patch {
-                        properties: a.properties,
-                        title: a.title,
-                        status: a.status,
-                        body: a.body,
-                        blocked_by: a.blocked_by,
-                        add_subtasks: a.add_subtasks,
-                        pr: a.pr,
-                    },
-                    a.session.is_some(),
-                )?)
-            }
-            "board.subtask" => {
-                let a: BoardSubtask = p(params)?;
-                ok(c.board_subtask(
-                    &a.ref_,
-                    a.index,
-                    crate::board::SubtaskEdit {
-                        text: a.text,
-                        done: a.done,
-                        remove: a.remove,
-                    },
-                )?)
-            }
-            "board.send" => {
-                let a: BoardSend = p(params)?;
-                let (task, session) = c.board_send(
-                    &a.ref_,
-                    a.index,
-                    crate::board::Send {
-                        agent: a.agent,
-                        model: a.model,
-                        repo: a.repo,
-                        branch: a.branch,
-                        access: a.access,
-                    },
-                )?;
-                ok(json!({ "task": task, "session": session }))
-            }
-            "board.review" => {
-                let a: BoardReview = p(params)?;
-                ok(c.board_review(&a.session, a.note.as_deref().unwrap_or(""))?)
-            }
-            "board.remove" => {
-                let a: BoardRef = p(params)?;
-                c.board_remove(&a.ref_)?;
-                Ok(Value::Null)
-            }
-
             "config.repo" => {
                 let a: ConfigRepo = p(params)?;
                 let pr = c.project(&a.project_id)?;
@@ -1436,7 +1227,16 @@ impl Core {
 
             "agents.list" => {
                 let mut list = with_installed(&c.config().agents, None);
-                saturn_chat::models::fill_models(&mut list).await;
+                // add_agents appends packages after configured agents. A slow
+                // CLI should not add its entire timeout to that of another one.
+                let first=list.iter().position(|a|a.provider.is_some()).unwrap_or(list.len());
+                let (configured,packages)=list.split_at_mut(first);
+                if params["metadataOnly"]==true {
+                    c.packages.cached_agents(packages);
+                } else {
+                    tokio::join!(saturn_chat::models::fill_models(configured),
+                        c.packages.describe_agents(packages,params["refresh"]==true));
+                }
                 ok(list)
             }
             "compose.preview" => {
@@ -1465,9 +1265,6 @@ impl Core {
                 )?;
                 let shown = display(&argv);
                 ok(json!({ "argv": argv, "display": shown }))
-            }
-            "bots.list" | "bots.save" | "bots.run" | "bots.delete" => {
-                bots::handle(c, method, params)
             }
             m if m.starts_with("orchestrator.") => {
                 crate::orchestrator::handle(self.clone(), m, params).await
@@ -1683,8 +1480,12 @@ impl Core {
             }
 
             "usage.get" => {
-                let a: Refresh = p(params)?;
-                ok(c.usage(a.refresh.unwrap_or(false)).await)
+                let a: UsageRequest = p(params)?;
+                if a.cached_only {
+                    ok(c.cached_usage())
+                } else {
+                    ok(c.usage(a.refresh.unwrap_or(false)).await)
+                }
             }
             "usage.spend" => {
                 let a: Since = p(params)?;
@@ -1699,16 +1500,18 @@ impl Core {
             "keys.get" => ok(saturn_tools::keys::load_keys(&c.paths.config)),
             "keys.set" => {
                 let a: KeysSet = p(params)?;
-                let k = saturn_tools::keys::save_keys(&c.paths.config, &a.bindings, &a.custom)?;
+                let k = saturn_tools::keys::save_checked(&c.paths.config, &a.bindings, &a.custom,a.expected.as_ref())?;
                 c.emit("keys.changed", &k);
                 ok(k)
             }
 
             "worktrees.list" => {
                 let me = self.clone();
-                ok(tokio::task::spawn_blocking(move || me.worktrees()).await?)
+                let review = params["review"] == true;
+                tokio::task::spawn_blocking(move || me.worktrees_snapshot(review)).await?
             }
             "worktrees.set" => {
+                let review = params["review"] == true;
                 let a: WorktreesSet = p(params)?;
                 update_config(&c.paths.config, |raw| {
                     let t = sub_table(raw, &["worktrees"]);
@@ -1720,66 +1523,14 @@ impl Core {
                     }
                 })?;
                 let me = self.clone();
-                ok(tokio::task::spawn_blocking(move || me.worktrees()).await?)
+                tokio::task::spawn_blocking(move || me.worktrees_snapshot(review)).await?
             }
             "worktrees.clean" => {
                 let me = self.clone();
-                let removed = tokio::task::spawn_blocking(move || me.clean_worktrees(true)).await?;
+                let review = params.get("review").cloned().map(p::<Worktrees>).transpose()?;
+                let removed = tokio::task::spawn_blocking(move || me.clean_checked(true, review)).await??;
                 ok(json!({ "removed": removed }))
             }
-            "wiki.status" => ok(c.wiki_status()),
-            "wiki.setup" => {
-                let a: WikiSetup = p(params)?;
-                let abs = expand_home(&a.path);
-                saturn_tools::wiki::init_wiki(&abs, a.remote.flatten().as_deref())?;
-                update_config(&c.paths.config, |raw| {
-                    let h = home().to_string_lossy().into_owned();
-                    let shown = match abs.strip_prefix(&format!("{h}/")) {
-                        Some(rest) => format!("~/{rest}"),
-                        None => abs.clone(),
-                    };
-                    sub_table(raw, &["wiki"]).insert("path".into(), toml::Value::String(shown));
-                    if let Some(at) = a.sync_at {
-                        set_or_remove(sub_table(raw, &["wiki", "sync"]), "at", at);
-                    }
-                    if a.maintainer_model.is_some()
-                        || a.pr_auto.is_some()
-                        || a.maintainer_run.is_some()
-                        || a.maintainer_at.is_some()
-                    {
-                        let m = sub_table(raw, &["wiki", "maintainer"]);
-                        if let Some(model) = a.maintainer_model {
-                            set_or_remove(m, "model", model);
-                        } else if a.maintainer_run.as_ref().is_some_and(|run| {
-                            !run.as_ref().is_some_and(|cmd| cmd.contains("{model}"))
-                        }) {
-                            m.remove("model");
-                        }
-                        if let Some(enabled) = a.pr_auto {
-                            m.insert("pr_auto".into(), toml::Value::Boolean(enabled));
-                        }
-                        if let Some(run) = a.maintainer_run {
-                            set_or_remove(m, "run", run);
-                        }
-                        if let Some(at) = a.maintainer_at {
-                            set_or_remove(m, "at", at);
-                        }
-                    }
-                })?;
-                c.ensure_wiki_project(&abs);
-                let st = c.wiki_status();
-                c.emit("wiki.changed", &st);
-                ok(st)
-            }
-            "wiki.sync" => {
-                let Some(path) = c.config().wiki.path else {
-                    anyhow::bail!("set up the wiki first")
-                };
-                let at = chrono::Utc::now().format("%Y-%m-%dT%H:%M");
-                c.run_sync(&path, &format!("wiki: sync {at}"));
-                ok(c.wiki_status())
-            }
-            "wiki.maintain" => ok(c.maintain().await?),
             "chat.cacheIndex" => {
                 let loaded: std::collections::HashSet<_> =
                     c.chat.loaded_ids().into_iter().collect();
@@ -1793,6 +1544,7 @@ impl Core {
                         continue;
                     }
                     if loaded.contains(&s.id)
+                        || (saved && s.driver==Some(ChatDriver::Provider))
                         || (saved
                             && s.ref_.is_some()
                             && matches!(
@@ -1965,30 +1717,6 @@ impl Core {
                 ok(c.hub.lock().unwrap().join(&a.url, &a.token)?)
             }
             "hub.leave" => ok(c.hub.lock().unwrap().leave()?),
-            "board.docs" => {
-                #[derive(Deserialize)]
-                struct LocalDocs {
-                    project: String,
-                    request: saturn_hub::docs::Request,
-                }
-                let a: LocalDocs = p(params)?;
-                ok(c.hub
-                    .lock()
-                    .unwrap()
-                    .documents(Some(&a.project), a.request, None)?)
-            }
-            "hub.issues" | "hub.docs" => {
-                let joined = c.hub.lock().unwrap().joined()?;
-                if let Some((url, token)) = joined {
-                    return remote_hub(method, &url, &token, params).await;
-                }
-                let mut hub = c.hub.lock().unwrap();
-                if method == "hub.docs" {
-                    ok(hub.documents(None, p(params)?, None)?)
-                } else {
-                    ok(hub.board(p(params)?, None)?)
-                }
-            }
             "machines.list" => ok(resolve_machines(&c.config().machines)),
             "machines.add" => {
                 let a: MachineAdd = p(params)?;
@@ -2210,6 +1938,9 @@ impl Core {
                 };
                 ok(app)
             }
+            "plugins.get" if params["themePreviews"] == true => ok(
+                saturn_tools::plugins::with_theme_previews(&c.paths.config, c.plugins()),
+            ),
             "plugins.get" => ok(c.plugins()),
             "plugins.reload" => {
                 let st = c.plugins();
@@ -2218,19 +1949,30 @@ impl Core {
             }
             "plugins.set" => {
                 let a: PluginSet = p(params)?;
-                let Some(kind) = c
-                    .plugins()
-                    .plugins
-                    .into_iter()
-                    .find(|x| x.id == a.id)
-                    .map(|x| x.kind)
-                else {
-                    anyhow::bail!("no plugin named {:?}", a.id)
+                let state = c.plugins();
+                let kind = if !a.active
+                    && a.kind == Some(PluginKind::Theme)
+                    && state.theme.as_deref() == Some(&a.id)
+                {
+                    // A removed theme can still be selected in config.toml.
+                    PluginKind::Theme
+                } else {
+                    let Some(plugin) = state.plugins.iter().find(|x| x.id == a.id) else {
+                        anyhow::bail!("no plugin named {:?}", a.id)
+                    };
+                    anyhow::ensure!(
+                        a.kind.is_none_or(|kind| kind == plugin.kind)
+                            && !(a.active && plugin.js && a.allow_js == Some(false)),
+                        "Plugin changed. Refresh the list and review it again."
+                    );
+                    plugin.kind
                 };
                 update_config(&c.paths.config, |raw| {
                     let t = sub_table(raw, &["plugins"]);
                     if kind == PluginKind::Theme {
-                        set_or_remove(t, "theme", a.active.then(|| a.id.clone()));
+                        if a.active || t.get("theme").and_then(toml::Value::as_str) == Some(&a.id) {
+                            set_or_remove(t, "theme", a.active.then(|| a.id.clone()));
+                        }
                         return;
                     }
                     let mut on: Vec<String> = t
@@ -2259,115 +2001,7 @@ impl Core {
                 c.emit("plugins.changed", &st);
                 ok(st)
             }
-            "wiki.pages" => ok(saturn_tools::wiki::pages(&wiki_root(c)?)),
-            "wiki.read" => {
-                let a: WikiPath = p(params)?;
-                ok(saturn_tools::wiki::read_page(&wiki_root(c)?, &a.path)?)
-            }
-            "wiki.write" => {
-                let a: WikiWrite = p(params)?;
-                let f =
-                    saturn_tools::wiki::write_page(&wiki_root(c)?, &a.path, &a.text, a.updated_at)?;
-                c.emit("wiki.pages", &json!({ "path": f.path }));
-                ok(f)
-            }
-            "wiki.remove" => {
-                let a: WikiPath = p(params)?;
-                saturn_tools::wiki::remove_page(&wiki_root(c)?, &a.path)?;
-                c.emit("wiki.pages", &json!({ "path": a.path }));
-                ok(json!({}))
-            }
-            "wiki.guide" => ok(saturn_tools::wiki::guide(&wiki_root(c)?)),
-            "wiki.skill" => {
-                let a: SkillName = p(params)?;
-                let root = wiki_root(c)?;
-                let path = saturn_tools::wiki::skill_path(a.name.trim());
-                let f = saturn_tools::wiki::read_page(&root, &path)?;
-                if f.updated_at == 0 {
-                    anyhow::bail!("no skill named {:?} in the wiki", a.name);
-                }
-                ok(f)
-            }
-
-            "services.get" => {
-                let a: SessionOnly = p(params)?;
-                ok(c.services_get(&a.session_id).await?)
-            }
-            "services.action" => {
-                let a: ServicesAction = p(params)?;
-                ok(
-                    c.services_action(&a.session_id, a.action, a.service.as_deref())
-                        .await?,
-                )
-            }
-            "services.logs" => {
-                let a: ServicesLogs = p(params)?;
-                let lines = c
-                    .services_logs(
-                        &a.session_id,
-                        &a.service,
-                        a.since.as_deref(),
-                        a.tail.unwrap_or(500.0) as i64,
-                    )
-                    .await?;
-                ok(json!({ "lines": lines }))
-            }
-            "services.shell" => {
-                let a: ServicesShell = p(params)?;
-                ok(c.services_shell(&a.session_id, &a.service)?)
-            }
-
-            "forge.get" => {
-                let a: Refresh = p(params)?;
-                ok(c.forge_get(a.refresh.unwrap_or(false)))
-            }
-            "forge.detail" | "forge.patch" | "forge.workspace" => {
-                let a: ForgeRef = p(params)?;
-                if method == "forge.workspace" {
-                    c.review_workspace(&a.forge, &a.repo, a.number).await
-                } else {
-                    c.review_data(&a.forge, &a.repo, a.number, method == "forge.patch")
-                        .await
-                }
-            }
-            "forge.open" => {
-                let a: ForgeOpen = p(params)?;
-                ok(c.forge_open(&a.forge, &a.repo, a.number, &a.mode).await?)
-            }
-            "forge.reviewerCandidates" => {
-                let a: ForgeRef = p(params)?;
-                c.reviewer_candidates(&a.forge, &a.repo, a.number).await
-            }
-            "forge.setReviewers" => {
-                #[derive(Deserialize)]
-                struct Reviewers {
-                    #[serde(flatten)]
-                    item: ForgeRef,
-                    reviewers: Vec<crate::review::Reviewer>,
-                    requested: bool,
-                }
-                let a: Reviewers = p(params)?;
-                c.set_reviewers(
-                    &a.item.forge,
-                    &a.item.repo,
-                    a.item.number,
-                    a.requested,
-                    a.reviewers,
-                )
-                .await?;
-                ok(())
-            }
-            "forge.approve" => {
-                let a: ForgeRef = p(params)?;
-                c.forge_approve(&a.forge, &a.repo, a.number).await?;
-                Ok(Value::Null)
-            }
-            "forge.clone" => {
-                let a: ForgeClone = p(params)?;
-                ok(c.forge_clone(&a.forge, &a.repo, a.dir.as_deref()).await?)
-            }
-
-            _ => anyhow::bail!("unknown method {method}"),
+            _ => self.clone().dispatch_alias(method, params).await,
         }
     }
 }
@@ -2397,6 +2031,10 @@ fn compose_start(
         );
     }
     let access = a.access.unwrap_or(DEFAULT_ACCESS);
+    if def.chat==Some(ChatDriver::Provider) {
+        anyhow::ensure!(a.view!=Some(SessionView::Terminal),"A packaged agent is available in chat only");
+        c.provider_by_name(&a.agent)?.validate(access,a.effort,!a.images.is_empty())?;
+    }
     if access == Access::Readonly {
         anyhow::ensure!(
             a.view == Some(SessionView::Chat)

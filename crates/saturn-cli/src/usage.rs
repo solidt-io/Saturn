@@ -2,16 +2,10 @@
 use crate::client::SaturnClient;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, NaiveDate, Utc};
+use saturn_base::meter::{Totals, WindowState};
 use saturn_base::protocol::{Spend, Usage};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
-
-static RATES: LazyLock<BTreeMap<String, [f64; 4]>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../saturn-base/src/codex_rates.json"))
-        .expect("bundled model prices")
-});
 
 fn range(args: &[String], today: NaiveDate) -> Result<(NaiveDate, NaiveDate)> {
     let (mut since, mut until) = (None, None);
@@ -31,76 +25,52 @@ fn range(args: &[String], today: NaiveDate) -> Result<(NaiveDate, NaiveDate)> {
     Ok((start, end))
 }
 
-#[derive(Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Summary {
-    records: u64,
-    input: u64,
-    cache_read: u64,
-    cache_write: u64,
-    output: u64,
-    processed: u64,
-    unpriced_records: u64,
-    cost_usd: Option<f64>,
-    cache_savings_usd: Option<f64>,
-    cache_read_without_rates: u64,
+fn value(sum: &Totals, cost: bool) -> Value {
+    let [input, output, read, write] = sum.tokens;
+    let mut result = json!({"records":sum.turns,"input":input,"output":output,"cacheRead":read,"cacheWrite":write,
+        "processed":sum.processed(),"cacheHitRate":sum.hit().map(|n|n/100.)});
+    if cost {
+        result["unpricedRecords"] = json!(sum.unpriced);
+        result["costUsd"] = json!(sum.priced());
+        result["cacheSavingsUsd"] = json!(sum.saved());
+        result["cacheReadWithoutRates"] = json!(sum.missing);
+        let [input, output, read, write] = sum.estimated;
+        result["costBreakdown"] = json!({
+            "reported":{"records":sum.reported_records,"usd":sum.reported},
+            "estimated":{"records":sum.estimated_records,"inputUsd":input,"outputUsd":output,"cacheReadUsd":read,"cacheWriteUsd":write}
+        });
+    }
+    result
 }
 
-impl Summary {
-    fn add(&mut self, r: &Spend) {
-        self.records += u64::from(r.turns);
-        self.input += r.input;
-        self.output += r.output;
-        self.cache_read += r.cache_read;
-        self.cache_write += r.cache_write;
-        self.processed += r.input + r.output + r.cache_read + r.cache_write;
-        let rates = RATES.get(&r.model).filter(|_| r.agent == "codex");
-        if let Some([input, _, read, _]) = rates {
-            *self.cache_savings_usd.get_or_insert(0.) += r.cache_read as f64 * (input - read) / 1e6;
-        } else {
-            self.cache_read_without_rates += r.cache_read;
-        }
-        if let Some(cost) = r.cost {
-            *self.cost_usd.get_or_insert(0.) += cost;
-            self.unpriced_records += u64::from(r.unpriced);
-        } else if let Some([input, output, read, write]) = rates {
-            *self.cost_usd.get_or_insert(0.) += (input * r.input as f64
-                + output * r.output as f64
-                + read * r.cache_read as f64
-                + write * r.cache_write as f64)
-                / 1e6;
-        } else {
-            self.unpriced_records += u64::from(r.turns);
-        }
-    }
-
-    fn value(&self, cost: bool) -> Value {
-        let mut v = json!(self);
-        let all_input = self.input + self.cache_read + self.cache_write;
-        v["cacheHitRate"] =
-            json!((all_input > 0).then(|| self.cache_read as f64 / all_input as f64));
-        if self.cache_read == 0 {
-            v["cacheSavingsUsd"] = json!(0.0);
-        } else if self.cache_read_without_rates == self.cache_read {
-            v["cacheSavingsUsd"] = Value::Null;
-        }
-        if !cost {
-            for key in [
-                "costUsd",
-                "unpricedRecords",
-                "cacheSavingsUsd",
-                "cacheReadWithoutRates",
-            ] {
-                v.as_object_mut().unwrap().remove(key);
+fn limits(usage: &Usage, now: i64) -> Value {
+    let plans = usage
+        .plans
+        .iter()
+        .map(|plan| {
+            let mut item = json!(plan);
+            item["status"] = json!(plan.status_at(now));
+            for (window, row) in plan
+                .windows
+                .iter()
+                .zip(item["windows"].as_array_mut().unwrap())
+            {
+                row["status"] = json!(match window.state_at(now) {
+                    WindowState::Current => "available",
+                    WindowState::Expired => "expired",
+                    WindowState::Unavailable => "unavailable",
+                });
+                row["remaining"] = json!(window.remaining_at(now));
             }
-        }
-        v
-    }
+            item
+        })
+        .collect::<Vec<_>>();
+    json!({"machine":usage.machine.name,"plans":plans})
 }
 
 fn report(rows: Vec<Spend>, start: NaiveDate, end: NaiveDate, cost: bool) -> Result<Value> {
     let mut groups = BTreeMap::new();
-    let mut totals = Summary::default();
+    let mut totals = Totals::default();
     for row in rows {
         let day = DateTime::<Utc>::from_timestamp_millis(row.hour)
             .context("Invalid usage timestamp")?
@@ -108,16 +78,16 @@ fn report(rows: Vec<Spend>, start: NaiveDate, end: NaiveDate, cost: bool) -> Res
         if day < start || day > end {
             continue;
         }
-        totals.add(&row);
+        totals.add(&row, None);
         groups
             .entry((day, row.agent.clone(), row.model.clone()))
-            .or_insert_with(Summary::default)
-            .add(&row);
+            .or_insert_with(Totals::default)
+            .add(&row, None);
     }
     let daily: Vec<_> = groups
         .into_iter()
         .map(|((date, provider, model), sum)| {
-            let mut v = sum.value(cost);
+            let mut v = value(&sum, cost);
             v["date"] = json!(date.to_string());
             v["provider"] = json!(provider);
             v["model"] = json!(model);
@@ -125,7 +95,7 @@ fn report(rows: Vec<Spend>, start: NaiveDate, end: NaiveDate, cost: bool) -> Res
         })
         .collect();
     Ok(
-        json!({"since":start.to_string(),"until":end.to_string(),"timezone":"UTC","daily":daily,"total":totals.value(cost)}),
+        json!({"since":start.to_string(),"until":end.to_string(),"timezone":"UTC","daily":daily,"total":value(&totals,cost)}),
     )
 }
 
@@ -137,15 +107,7 @@ pub async fn query(c: &SaturnClient, args: &[String]) -> Result<Value> {
                 "usage limits reads the current cached limits"
             );
             let usage: Usage = c.call_as("usage.get", json!({"refresh":false})).await?;
-            let mut plans = json!(usage.plans);
-            for plan in plans.as_array_mut().unwrap() {
-                for window in plan["windows"].as_array_mut().unwrap() {
-                    if let Some(used) = window["used"].as_f64() {
-                        window["remaining"] = json!((100. - used).clamp(0., 100.));
-                    }
-                }
-            }
-            Ok(json!({"machine":usage.machine.name,"plans":plans}))
+            Ok(limits(&usage, Utc::now().timestamp_millis()))
         }
         Some(mode @ ("tokens" | "cost")) => {
             let (start, end) = range(&args[1..], Utc::now().date_naive())?;
@@ -232,4 +194,31 @@ mod tests {
             );
         }
     }
+}
+
+#[test]
+fn status_and_json_show_expiry_partial_billing_and_missing_limits_consistently() {
+    let usage:Usage=serde_json::from_value(json!({
+        "machine":{"name":"box","platform":"test","cpu":1.0,"memUsed":1,"memTotal":2,"load":[0.,0.,0.],"agents":0,"sessions":0,"uptime":0.},
+        "plans":[
+            {"label":"Vibe","provider":"mistral-vibe","error":"weekly data delayed","fetchedAt":1,"source":"fixture","overageEnabled":true,
+                "windows":[{"label":"month","used":24,"resetsAt":80_000},{"label":"week","used":98,"resetsAt":2}]},
+            {"label":"No data","provider":"none","source":"fixture","windows":[],"fetchedAt":1},
+            {"label":"Login","provider":"login","source":"fixture","windows":[],"fetchedAt":1,"error":"Credentials expired"}
+        ]
+    })).unwrap();
+    let report = limits(&usage, 2);
+    let plans = &report["plans"];
+    assert_eq!(plans[0]["status"], "partial");
+    assert_eq!(plans[0]["windows"][0]["remaining"], 76.);
+    assert_eq!(plans[0]["windows"][1]["status"], "expired");
+    assert!(plans[0]["windows"][1]["remaining"].is_null());
+    assert_eq!(plans[0]["overageEnabled"], true);
+    assert_eq!(plans[1]["status"], "empty");
+    assert_eq!(plans[2]["status"], "unavailable");
+    assert!(plans[2].get("overageEnabled").is_none());
+    let lines = crate::cli::usage_lines(&usage, 2).join("\n");
+    assert!(lines.contains("may be billed") && lines.contains("24%"));
+    assert!(lines.contains("window expired") && !lines.contains("98%"));
+    assert!(lines.contains("No usage reported") && lines.contains("Credentials expired"));
 }

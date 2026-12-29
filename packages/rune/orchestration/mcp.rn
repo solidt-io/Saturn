@@ -1,0 +1,159 @@
+pub fn setup() {
+    mcp::priority(100);
+    mcp::instructions("Saturn runs other coding agents as background tasks. Delegate starts one, and wait returns its answer. Use workflow_run to start an installed workflow with the user's approval.");
+
+    mcp::bind("delegate", "agents.delegate",
+        "Start another coding agent on a task in this project. It works in the background in a conversation of its own, which the user sees as a card in this chat. Returns a task id at once; call wait with it to get the agent's answer. Write the prompt as a full brief: the agent sees nothing of this conversation. Agents: @agents.",
+        #{
+            "type": "object",
+            "properties": #{
+                "agent": #{"type": "string", "enum": ["@agents"], "description": "Which agent does the work."},
+                "prompt": #{"type": "string", "description": "The whole task: goal, context, files, and what to report back."},
+                "model": #{"type": "string", "description": "A model of that agent. Leave out for its default."},
+                "title": #{"type": "string", "description": "A short title for the card."},
+                "branch": #{
+                    "type": "string",
+                    "description": "Work on this branch in a git worktree of its own. Leave out to share this session's folder.",
+                },
+            },
+            "required": ["agent", "prompt"],
+        });
+
+    mcp::bind("wait", "agents.wait",
+        "Wait for a task to finish and return the agent's answer. Returns early if the task needs the user to approve something.",
+        #{
+            "type": "object",
+            "properties": #{
+                "task": #{"type": "string", "description": "The task id that delegate returned."},
+                "timeout_seconds": #{"type": ["number", "string"], "description": "How long to wait, at most 3000. Default 600."},
+            },
+            "required": ["task"],
+        });
+
+    mcp::bind("status", "agents.status",
+        "Show where a task is without waiting, or every task this conversation started when no task is given.",
+        #{
+            "type": "object",
+            "properties": #{"task": #{"type": "string", "description": "The task id that delegate returned."}},
+        });
+
+    mcp::bind("send", "agents.send",
+        "Send a follow-up message to a task's agent, for instance to answer its question or ask for changes. Call wait afterwards.",
+        #{
+            "type": "object",
+            "properties": #{
+                "task": #{"type": "string", "description": "The task id that delegate returned."},
+                "message": #{"type": "string"},
+            },
+            "required": ["task", "message"],
+        });
+
+    mcp::bind("stop", "agents.stop",
+        "Stop a task's agent. Its conversation is kept, so the user can still read it.",
+        #{
+            "type": "object",
+            "properties": #{"task": #{"type": "string", "description": "The task id that delegate returned."}},
+            "required": ["task"],
+        });
+
+    mcp::bind("usage", "usage.plans",
+        "Show how much of every provider's plan is spent, per window, and when each resets. Check it before starting several delegates, so a nearly spent plan does not fail a task halfway.",
+        #{"type": "object", "properties": #{}});
+
+    mcp::bind("switch_agent", "agents.switch",
+        "Hand this conversation over to another agent. The conversation so far goes with it, and every agent keeps its own thread, so switching back resumes where that agent left off. Your process stops when the call lands, so make it the last thing you do. Agents: @agents.",
+        #{
+            "type": "object",
+            "properties": #{
+                "agent": #{"type": "string", "enum": ["@agents"], "description": "Which agent takes over."},
+                "model": #{"type": "string", "description": "A model of that agent. Leave out for its default."},
+            },
+            "required": ["agent"],
+        });
+
+    mcp::bind("workers", "workers.list",
+        "List remote machines, projects and agents the owner enabled for this chat. Only use remote workers when requested.",
+        #{"type": "object", "properties": #{}});
+
+    mcp::bind("worker_start", "workers.start",
+        "Delegate a self-contained brief to a personal worker approved for this chat. Starts a fresh worktree on the remote default branch in Ask mode. No local changes transfer. Omit machine to choose the approved machine with the lowest share of its chat limit in use. Optional wait is seconds to wait for capacity (0–60, default 0). Check worker_result with the returned job id. Set sameCommit to true to require this session’s current Git commit on the worker. No files are transferred.",
+        #{
+            "type": "object",
+            "properties": #{
+                "sameCommit": #{"type": "boolean"},
+                "machine": #{"type": "string"},
+                "prompt": #{"type": "string"},
+                "wait": #{"type": "integer", "minimum": 0, "maximum": 60},
+            },
+            "required": ["prompt"],
+        });
+
+    mcp::bind("worker_enqueue", "workers.enqueue",
+        "Queue one independent brief for a personal worker. Use only when the owner requests delegation. Returns a persistent job id immediately. Starts later in Ask mode on a new worktree from the remote default branch when capacity permits. Check worker_queue before resubmitting. Set sameCommit to true to require this session’s current Git commit on the worker. No files are transferred.",
+        #{
+            "type": "object",
+            "properties": #{"sameCommit": #{"type": "boolean"}, "machine": #{"type": "string"}, "prompt": #{"type": "string"}},
+            "required": ["prompt"],
+        });
+
+    mcp::bind("worker_queue", "workers.pending",
+        "List queued jobs for this grant. For launched jobs use worker_result. A check state means the launch outcome is uncertain. Never repeat it automatically.",
+        #{"type": "object", "properties": #{}});
+
+    mcp::bind("worker_jobs", "workers.jobs",
+        "Recover worker job ids, machines and session ids for this chat. Use worker_result for status and replies.",
+        #{"type": "object", "properties": #{}});
+
+    mcp::bind("worker_send", "workers.send",
+        "Send a follow-up to an idle worker in its existing worktree when the owner enabled follow-ups. Requires this chat’s job id. Never retry an uncertain delivery automatically. Read the reply with worker_result.",
+        #{
+            "type": "object",
+            "properties": #{"job": #{"type": "string"}, "prompt": #{"type": "string", "maxLength": 65536}},
+            "required": ["job", "prompt"],
+        });
+
+    mcp::bind("worker_result", "workers.result",
+        "Get the status or final answer from a worker job in this chat. Wait up to 60 seconds. Approvals are handled on the remote session. A finished task may include checkout.commit and checkout.dirty. A commit id alone does not include uncommitted changes or mean it was pushed.",
+        #{
+            "type": "object",
+            "properties": #{"job": #{"type": "string"}, "wait": #{"type": "integer", "minimum": 0, "maximum": 60}},
+            "required": ["job"],
+        });
+
+    mcp::bind("workflow_run", "workflows.run",
+        "Run an installed Saturn workflow by id after the owner reviews the plan. Returns a persistent run id. Use workflow_status to recover the result.",
+        #{
+            "type": "object",
+            "properties": #{
+                "id": #{"type": "string"},
+                "prompt": #{"type": "string"},
+                "worktree": #{"type": "boolean"},
+                "testRunId": #{"type": "string"},
+                "failureIndex": #{"type": "integer", "minimum": 0},
+            },
+            "required": ["id", "prompt"],
+            "additionalProperties": false,
+        });
+
+    mcp::bind("workflow_status", "workflows.status",
+        "Inspect a workflow started from this session by run id.",
+        #{
+            "type": "object",
+            "properties": #{"runId": #{"type": "string"}},
+            "required": ["runId"],
+            "additionalProperties": false,
+        });
+
+    mcp::format("delegate", started);
+    mcp::format("send", sent);
+}
+
+// The chat card recognizes the initial "Started task" phrase.
+fn started(ctx) {
+    let task = ctx.result;
+    mcp::reply(format!("Started task {} with {}. Call wait with task \"{}\" for its answer.", task.id, task.agent, task.id))
+}
+
+fn sent(ctx) {
+    mcp::reply(format!("Sent to task {}. Call wait for the answer.", ctx.result.id))
+}

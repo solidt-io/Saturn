@@ -1,0 +1,11 @@
+// Public default policy. Copy this registration into init.rn to replace it.
+pub fn setup() {
+    saturn::replace("test.first", first);
+}
+
+pub fn first(ctx) {
+    for name in ctx.suites {
+        return saturn::tests::run(name);
+    }
+    saturn::message("No tests configured for this checkout")
+}

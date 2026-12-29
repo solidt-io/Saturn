@@ -1,0 +1,44 @@
+{
+  "request": { "id": 41, "method": "chat.get", "params": { "id": "chat" } },
+  "answer": {
+    "id": 41,
+    "result": {
+      "sessionId": "chat", "busy": false, "ready": true,
+      "background": 0, "approvals": [],
+      "items": [{ "id": "u1", "kind": "user", "text": "Hvad sker der?" }]
+    }
+  },
+  "error": { "id": 42, "error": { "message": "Method unavailable through the mobile Hub" } },
+  "hello": {
+    "machine": "desk", "protocol": 1, "version": "0.1.0", "home": "/example", "editor": "saturn",
+    "capabilities": { "sessions": 1, "chat": 1, "pty": 1, "approvals": 1, "hub": 1, "future": 2 }
+  },
+  "legacy": { "machine": "desk", "protocol": 1, "version": "0.1.0", "home": "/example", "editor": "vi" },
+  "projects": [{ "id": "p", "name": "Saturn", "repos": [{ "name": "app", "path": "/example/app" }] }],
+  "sessions": [
+    { "id": "chat", "projectId": "p", "title": "Plan", "kind": "agent", "view": "chat",
+      "agent": "fake", "status": "running", "driver": "claude", "ref": "thread-1", "archived": false },
+    { "id": "shell", "projectId": "p", "title": "Shell", "kind": "shell", "view": "terminal",
+      "status": "running", "archived": false }
+  ],
+  "stream": [
+    { "event": "chat.item", "data": { "sessionId": "chat", "item": { "id": "a1", "kind": "assistant", "text": "" } } },
+    { "event": "chat.delta", "data": { "sessionId": "chat", "itemId": "a1", "text": "Ændrer " } },
+    { "event": "chat.delta", "data": { "sessionId": "chat", "itemId": "a1", "text": "filen 🪐" } },
+    { "event": "chat.item", "data": { "sessionId": "chat",
+      "item": { "id": "tool", "kind": "tool", "name": "test", "summary": "Check", "status": "running", "detail": "", "output": null } } },
+    { "event": "chat.delta", "data": { "sessionId": "chat", "itemId": "tool", "text": "passed" } },
+    { "event": "chat.status", "data": { "sessionId": "chat", "busy": true, "background": 1,
+      "approvals": [{ "id": "a", "title": "Write file", "detail": "demo.txt" }] } }
+  ],
+  "approved": { "sessionId": "chat", "busy": false, "approvals": [] },
+  "recovery": {
+    "disconnectAfter": { "method": "chat.send", "params": { "id": "chat", "text": "ikke to gange", "images": [] } },
+    "totalRequestsAfterReattach": { "hello": 2, "sessions.list": 2, "projects.list": 2, "chat.statuses": 2, "chat.get": 2, "pty.attach": 2, "chat.send": 1, "pty.input": 1, "chat.approve": 0 }
+  },
+  "terminal": { "scrollback": "ready\r\n" },
+  "output": { "event": "pty.data", "data": { "id": "shell", "data": "linje æøå\r\n" } },
+  "environment": { "name": "remote", "online": true },
+  "relay": { "event": "hub.event", "data": { "name": "remote", "event": "chat.delta",
+    "data": { "sessionId": "chat", "itemId": "a1", "text": " på en anden maskine" } } }
+}

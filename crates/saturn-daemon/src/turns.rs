@@ -444,12 +444,48 @@ pub struct Rewind {
     messages: Vec<String>,
     #[serde(default)]
     redo: bool,
+    #[serde(default, rename = "branchBefore")]
+    branch_before: Option<String>,
+}
+
+// Optional combined operation. Keep the chat lock through both changes
+// even when the requesting client disconnects. Older callers get the
+// original count response and retain the independent redo operation.
+pub fn rewind(c: &Core, request: Rewind, guard: &tokio::sync::MutexGuard<'_, ()>) -> Result<Value> {
+    let Rewind { id, messages, redo, branch_before } = request;
+    let Some(prompt) = branch_before else {
+        return rewind_files(c, id, messages, redo);
+    };
+    let s = c.session(&id)?;
+    ensure!(
+        !redo && !s.archived && s.driver.is_some() && s.parent_id.is_none()
+            && s.view == saturn_base::protocol::SessionView::Chat
+            && s.access != saturn_base::protocol::Access::Readonly,
+        "Choose a writable main chat"
+    );
+    let chat = c.chat.cached(&id).ok_or_else(|| anyhow::anyhow!("Open the conversation first"))?;
+    let records = history(c, &id);
+    ensure!(
+        chat.ready && !chat.busy && chat.approvals.is_empty()
+            && saturn_base::checkpoint::before(&chat.items, records.iter(), &prompt)
+                .is_some_and(|range| range.messages == messages),
+        "The selected turns changed. Review them again."
+    );
+    let count = rewind_files(c, id.clone(), messages.clone(), false)?;
+    match c.branch_chat_locked(&id, &prompt, true, guard) {
+        Ok(branch) => Ok(json!({"restored":count,"session":branch})),
+        Err(failure) => {
+            if let Err(rollback) = rewind_files(c, id, messages, true) {
+                anyhow::bail!("Could not branch ({failure}) or restore all files ({rollback}). Review this workspace before retrying.");
+            }
+            Err(failure)
+        }
+    }
 }
 
 // A range must still be the suffix that was shown at confirmation time.
 // Validate the entire revision chain before applying the first change.
-pub fn rewind(c: &Core, request: Rewind) -> Result<Value> {
-    let Rewind { id, messages, redo } = request;
+fn rewind_files(c: &Core, id: String, messages: Vec<String>, redo: bool) -> Result<Value> {
     let s = c.session(&id)?;
     let records = history(c, &id);
     ensure!(

@@ -78,7 +78,12 @@ pub fn with_installed(agents: &[AgentDef], path: Option<&str>) -> Vec<AgentDef> 
     agents
         .iter()
         .map(|a| {
-            let installed = agent_binary(&a.run).is_some_and(|b| on_path(&b, path));
+            let installed = if a.provider.is_some() {
+                // A reviewed executable is an absolute path, not a command template.
+                executable(Path::new(&a.run))
+            } else {
+                agent_binary(&a.run).is_some_and(|b| on_path(&b, path))
+            };
             AgentDef {
                 installed: Some(installed),
                 ..a.clone()
@@ -144,6 +149,7 @@ mod tests {
         assert!(!on_path("plain", Some(dir)));
         assert!(on_path(agent.to_str().unwrap(), Some("")));
         let def = |name: &str, run: &str| AgentDef {
+            provider: None,
             name: name.into(),
             run: run.into(),
             models: vec![],

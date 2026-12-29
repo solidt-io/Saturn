@@ -1,0 +1,43 @@
+// A complete workspace with a custom title bar and status line.
+// Saturn resolves each value from the active session as the window changes.
+fn title() {
+    ui::row([
+        ui::button("Search", "search"),
+        ui::value("project"),
+        ui::value("thread"),
+        ui::spacer(),
+        ui::button("New thread", "new_thread"),
+        ui::button("Layout", "settings:layout"),
+    ])
+}
+
+fn status() {
+    ui::row([
+        ui::value("connection"),
+        ui::value("machine"),
+        ui::value("branch"),
+        ui::spacer(),
+        ui::value("agent"),
+        ui::value("model"),
+        ui::value("access"),
+        ui::value("status"),
+    ])
+}
+
+pub fn layout() {
+    ui::size("split", 43);
+    ui::color("accent", 0x9fe5ca);
+    ui::color("panel", 0x172221);
+    ui::color("surface_start", 0x182422);
+    ui::bind("mod+shift+p", "search");
+    ui::bind("mod+shift+r", "reload");
+    ui::bind("mod+n", "new_thread");
+    ui::bind("mod+e", "editor");
+    ui::bind("mod+,", "settings");
+    ui::column([
+        title(),
+        ui::slot("tabs"),
+        ui::row([ui::slot("chat"), ui::slot("editor")]),
+        status(),
+    ])
+}

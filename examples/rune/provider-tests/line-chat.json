@@ -1,0 +1,18 @@
+[
+  {
+    "event": {"kind":"probe","cwd":"/sample","refresh":true},
+    "expect": [{"kind":"catalog","models":[{"id":"echo","label":"Offline echo"}]}]
+  },
+  {
+    "event": {"kind":"open","access":"ask","cwd":"/sample","model":"echo","effort":"default","session":"","mcp":null},
+    "expect": [{"kind":"ready","model":"Offline echo"}]
+  },
+  {
+    "event": {"kind":"send","id":"u","text":"hello","images":[]},
+    "expect": [{"kind":"write","message":{"text":"hello"}}]
+  },
+  {
+    "event": {"kind":"message","message":{"text":"hello"}},
+    "expect": [{"kind":"delta","id":"reply","text":"hello"},{"kind":"finish"}]
+  }
+]

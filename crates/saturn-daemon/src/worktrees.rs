@@ -1,6 +1,7 @@
 //! The worktrees saturnd makes for sessions: a fresh one per session, the cleanup that removes them once nothing
 //! needs them, and bringing one back when its archived session is opened again.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use saturn_base::git::{
@@ -26,6 +27,37 @@ fn modified(path: &str) -> i64 {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+// Evaluate eligibility on the owning daemon. The client's wall clock may
+// differ, especially after either machine wakes from sleep.
+fn eligible(mut snapshot: Worktrees, at: i64) -> Worktrees {
+    let idle = (snapshot.idle_days > 0).then(|| at - snapshot.idle_days as i64 * DAY_MS);
+    snapshot.list.retain(|w| {
+        w.sessions == 0 && !w.dirty && (w.merged || idle.is_some_and(|t| w.last_activity <= t))
+    });
+    snapshot
+}
+
+fn restrict(snapshot: &mut Worktrees, review: &Worktrees) -> R<()> {
+    anyhow::ensure!(
+        review.cleanup == snapshot.cleanup
+            && review.idle_days == snapshot.idle_days
+            && !review.list.is_empty()
+            && review.list.len() <= snapshot.list.len(),
+        "Worktree cleanup changed. Refresh and review again."
+    );
+    let mut rows: HashMap<_, _> = review.list.iter().map(|row| (&row.path, row)).collect();
+    // A worktree may have become eligible since the review. Never add it
+    // to the request or trust a client-supplied path for deletion.
+    snapshot
+        .list
+        .retain(|row| rows.remove(&row.path) == Some(row));
+    anyhow::ensure!(
+        rows.is_empty() && snapshot.list.len() == review.list.len(),
+        "A reviewed worktree changed. Refresh and review again."
+    );
+    Ok(())
 }
 
 impl Core {
@@ -107,24 +139,34 @@ impl Core {
         }
     }
 
+    pub(crate) fn worktrees_snapshot(&self, review: bool) -> R<serde_json::Value> {
+        let all = self.worktrees();
+        let mut data = serde_json::to_value(&all)?;
+        if review {
+            data["review"] = serde_json::to_value(eligible(all, now()))?;
+        }
+        Ok(data)
+    }
+
     /// Removes the worktrees nothing needs: no session in them is open, nothing is uncommitted, and the branch is
     /// merged or the folder has been idle for `idle_days`. The branch goes too only when it holds nothing of its own.
     /// `manual` runs the rules even with the automatic cleanup turned off.
     pub fn clean_worktrees(&self, manual: bool) -> Vec<String> {
-        let all = self.worktrees();
+        self.clean_checked(manual, None).unwrap_or_default()
+    }
+
+    pub(crate) fn clean_checked(&self, manual: bool, review: Option<Worktrees>) -> R<Vec<String>> {
+        let mut all = eligible(self.worktrees(), now());
         if !all.cleanup && !manual {
-            return vec![];
+            return Ok(vec![]);
         }
-        self.store.set(LAST_CLEAN, &now().to_string());
-        let idle = (all.idle_days > 0).then(|| now() - all.idle_days as i64 * DAY_MS);
+        if let Some(review) = &review {
+            restrict(&mut all, review)?;
+        } else {
+            self.store.set(LAST_CLEAN, &now().to_string());
+        }
         let mut removed = Vec::new();
         for w in all.list {
-            if w.sessions > 0 || w.dirty {
-                continue;
-            }
-            if !w.merged && idle.is_none_or(|t| w.last_activity > t) {
-                continue;
-            }
             let Some(repo) = self
                 .store
                 .project(&w.project_id)
@@ -137,12 +179,14 @@ impl Core {
                 Err(e) => eprintln!("saturnd: could not remove worktree {}: {e}", w.path),
             }
         }
-        for p in self.store.projects() {
-            for r in p.repos.iter().filter(|r| is_repo(&r.path)) {
-                let _ = try_git(&r.path, &["worktree", "prune"]);
+        if review.is_none() {
+            for p in self.store.projects() {
+                for r in p.repos.iter().filter(|r| is_repo(&r.path)) {
+                    let _ = try_git(&r.path, &["worktree", "prune"]);
+                }
             }
         }
-        removed
+        Ok(removed)
     }
 
     /// Runs the cleanup from the schedule, at most once an hour.
@@ -202,6 +246,98 @@ impl Core {
                 ),
             ],
             ..s.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tree(path: &str) -> WorktreeInfo {
+        WorktreeInfo {
+            project_id: "project".into(),
+            repo: "repo".into(),
+            path: path.into(),
+            branch: Some(path.into()),
+            dirty: false,
+            sessions: 0,
+            merged: true,
+            last_activity: DAY_MS,
+        }
+    }
+
+    #[test]
+    fn idle_age_is_inclusive_is_disabled_by_zero_and_never_overrides_dirty_or_active() {
+        let mut idle = tree("idle");
+        idle.merged = false;
+        let mut dirty = tree("dirty");
+        dirty.dirty = true;
+        let mut active = tree("active");
+        active.sessions = 1;
+        let mut all = Worktrees {
+            cleanup: false,
+            idle_days: 1,
+            list: vec![tree("merged"), dirty, active, idle.clone()],
+        };
+        assert_eq!(
+            eligible(all.clone(), 2 * DAY_MS).list,
+            vec![tree("merged"), idle]
+        );
+        assert_eq!(
+            eligible(all.clone(), 2 * DAY_MS - 1).list,
+            vec![tree("merged")]
+        );
+        all.idle_days = 0;
+        assert_eq!(eligible(all, 30 * DAY_MS).list, vec![tree("merged")]);
+    }
+
+    #[test]
+    fn a_review_never_adds_later_candidates_and_rejects_stale_or_duplicate_ones() {
+        let initial = Worktrees {
+            cleanup: false,
+            idle_days: 2,
+            list: vec![tree("a"), tree("b")],
+        };
+        let mut all = initial.clone();
+        all.list.push(tree("late"));
+        let mut actual = all.clone();
+        restrict(&mut actual, &initial).unwrap();
+        assert_eq!(actual, initial);
+        let mut duplicate = Worktrees {
+            list: vec![tree("a"), tree("a")],
+            ..initial.clone()
+        };
+        assert!(restrict(&mut duplicate, &initial).is_err());
+        for stale in [
+            Worktrees {
+                idle_days: 1,
+                ..initial.clone()
+            },
+            Worktrees {
+                cleanup: true,
+                ..initial.clone()
+            },
+            Worktrees {
+                list: vec![tree("b"), tree("b")],
+                ..initial.clone()
+            },
+            Worktrees {
+                list: vec![WorktreeInfo {
+                    merged: false,
+                    ..tree("a")
+                }],
+                ..initial.clone()
+            },
+            Worktrees {
+                list: vec![WorktreeInfo {
+                    project_id: "new".into(),
+                    ..tree("a")
+                }],
+                ..initial.clone()
+            },
+        ] {
+            assert!(restrict(&mut all.clone(), &stale).is_err());
         }
     }
 }

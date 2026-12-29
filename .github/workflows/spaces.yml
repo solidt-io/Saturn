@@ -63,3 +63,94 @@ jobs:
             packaging/desktop/release-spaces/*.AppImage
             packaging/desktop/release-spaces/*.dmg
             packaging/desktop/release-spaces/*.exe
+
+  rune-server:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the standalone Rust server and Rune WebAssembly client
+        run: |
+          docker compose -f packaging/spaces/compose.rune.yaml config --quiet
+          docker buildx build --output type=local,dest="$RUNNER_TEMP/spaces" \
+            -f packaging/spaces/Dockerfile.rune .
+          cp "$RUNNER_TEMP/spaces/saturn-spaces" .
+          ./saturn-spaces --help
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test two browser members against the packaged server
+        run: |
+          npm install --prefix "$RUNNER_TEMP/runner" --ignore-scripts --no-save playwright@1.64.1
+          export NODE_PATH="$RUNNER_TEMP/runner/node_modules"
+          SATURN_E2E_EXECUTABLE="$(command -v google-chrome)" SPACES_BINARY="$PWD/saturn-spaces" \
+            node --test clients/spaces/tests/web.mjs
+      - name: Archive the server and notices
+        run: |
+          tar -czf Spaces-Rune-server-linux-x86_64.tar.gz saturn-spaces docs/spaces.md \
+            docs/rune-spaces.md clients/spaces/README.md LICENSE LICENSE-T3 prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
+          sha256sum Spaces-Rune-server-linux-x86_64.tar.gz > Spaces-Rune-server-linux-x86_64.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spaces-Rune-server-linux-x86_64
+          path: |
+            Spaces-Rune-server-linux-x86_64.tar.gz
+            Spaces-Rune-server-linux-x86_64.sha256
+          if-no-files-found: error
+
+  rollback:
+    needs: [server, rune-server]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spaces-server-linux-x86_64
+          path: legacy
+      - uses: actions/download-artifact@v4
+        with:
+          name: Spaces-Rune-server-linux-x86_64
+          path: rune
+      - name: Reopen the same team with both packaged clients
+        run: |
+          tar -xzf legacy/Spaces-server-linux-x86_64.tar.gz -C legacy saturn-spaces
+          tar -xzf rune/Spaces-Rune-server-linux-x86_64.tar.gz -C rune saturn-spaces
+          python3 -B clients/spaces/tests/upgrade.py --legacy legacy/saturn-spaces --rune rune/saturn-spaces
+
+  rune-desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-latest, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/spaces
+      - name: Build the member-only desktop client
+        run: cargo build --release --locked --manifest-path clients/spaces/Cargo.toml --bin saturn-spaces-desktop
+      - name: Archive the desktop and notices
+        shell: bash
+        run: |
+          exe=saturn-spaces-desktop
+          if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
+          cp "clients/spaces/target/release/$exe" .
+          tar -czf Spaces-Rune-desktop.tar.gz "$exe" docs/spaces.md docs/rune-spaces.md \
+            clients/spaces/README.md LICENSE LICENSE-T3 prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Spaces-Rune-desktop-${{ runner.os }}-${{ runner.arch }}
+          path: Spaces-Rune-desktop.tar.gz
+          if-no-files-found: error

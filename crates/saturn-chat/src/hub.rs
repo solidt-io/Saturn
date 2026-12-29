@@ -67,6 +67,7 @@ pub fn resume_argv(s: &Session, bin: &str, template: Option<&str>) -> anyhow::Re
                 return fill_template(t, &vars(&[("ref", Some(r)), ("model", s.model.as_deref())]));
             }
         }
+        Some(ChatDriver::Provider) => anyhow::bail!("This package supplies chat only"),
         None => {}
     }
     anyhow::bail!(
@@ -164,9 +165,13 @@ impl ChatHub {
             anyhow::bail!("this agent has no chat view")
         };
         let log = self.log_in(st, &s.id);
-        let opts =
-            (self.inner.host.opts)(s).into_driver(s.ref_.clone(), self.inner.host.images.clone());
+        let mut agent = (self.inner.host.opts)(s);
+        let provider=agent.provider.take();
+        let opts=agent.into_driver(s.ref_.clone(),self.inner.host.images.clone());
         if let Ok(mut l) = log.lock() {
+            if kind==ChatDriver::Provider && !l.ready {
+                crate::provider::history::load(&self.inner.host.saved,s,&mut l);
+            }
             l.set_suggestions(opts.suggestions);
         }
         st.serial += 1;
@@ -216,6 +221,8 @@ impl ChatHub {
         let driver: Arc<dyn Driver> = match kind {
             ChatDriver::Claude => Arc::new(ClaudeDriver::new(opts, hooks)),
             ChatDriver::Acp => Arc::new(AcpDriver::new(opts, hooks)),
+            ChatDriver::Provider => Arc::new(crate::provider::ProviderDriver::start(
+                provider.ok_or_else(||anyhow::anyhow!("The agent package is unavailable or disabled"))?,opts,hooks,&self.inner.host.saved)?),
             ChatDriver::Codex => Arc::new(CodexDriver::new(opts, hooks)),
             ChatDriver::Pi => Arc::new(PiDriver::new(opts, hooks)?),
         };
@@ -227,6 +234,9 @@ impl ChatHub {
             },
         );
         st.used.insert(s.id.clone(), Instant::now());
+        // The provider connection records its own startup error exactly once,
+        // before closing the on-disk transcript.
+        if kind == ChatDriver::Provider {return Ok(driver);}
         let (ready, d) = (driver.ready(), driver.clone());
         tokio::spawn(async move {
             if let Some(Err(msg)) = ready.wait().await {
@@ -241,6 +251,14 @@ impl ChatHub {
             }
         });
         Ok(driver)
+    }
+
+    /// A turn keeps its translator during an upgrade. Only the next turn
+    /// opens a new connection, using the previously confirmed session ID.
+    pub async fn reconcile_provider(&self,sid:&str,revision:&str) {
+        let stale=self.lock().drivers.get(sid).is_some_and(|r|
+            !r.driver.alive() || !r.driver.reusable() || r.driver.provider_revision()!=Some(revision));
+        if stale && !self.busy(sid) { self.stop(sid).await; }
     }
 
     pub fn running_pids(&self) -> Vec<(String, u32)> {
@@ -273,6 +291,12 @@ impl ChatHub {
     pub fn snapshot(&self, s: &Session, include_saved: bool) -> Option<ChatState> {
         if !include_saved || self.lock().logs.contains_key(&s.id) {
             return self.cached(&s.id);
+        }
+        if s.driver == Some(ChatDriver::Provider) {
+            let state=self.provider_history(s).state();
+            // The chat may have started a new turn while reading the file.
+            return if self.lock().logs.contains_key(&s.id) {self.cached(&s.id)}
+            else {(!state.items.is_empty()).then_some(state)};
         }
         let r = s.ref_.as_deref()?;
         if r.is_empty()
@@ -308,7 +332,11 @@ impl ChatHub {
         let log = self.log_in(&mut st, &s.id);
         let ready = log.lock().map(|l| l.ready).unwrap_or(true);
         if !ready && !st.drivers.contains_key(&s.id) {
-            if matches!(
+            if s.driver==Some(ChatDriver::Provider) {
+                if let Ok(mut l)=log.lock(){
+                    crate::provider::history::load(&self.inner.host.saved,s,&mut l);
+                }
+            } else if matches!(
                 s.driver,
                 Some(ChatDriver::Codex | ChatDriver::Pi | ChatDriver::Acp)
             ) && s.ref_.is_some()
@@ -510,6 +538,7 @@ impl ChatHub {
         if let Some(t) = log.and_then(|l| l.lock().ok().filter(|l| l.ready).map(|l| l.text())) {
             return t;
         }
+        if s.driver==Some(ChatDriver::Provider) {return self.provider_history(s).text();}
         let own = s.ref_.as_deref().and_then(|r| match s.driver {
             Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir())
                 .map(|f| claude_history(&f, &s.cwd, Some(&self.inner.host.images))),
@@ -524,6 +553,14 @@ impl ChatHub {
         tmp.handoff = (self.inner.host.handoff)(&s.id);
         tmp.reset_history(items);
         tmp.text()
+    }
+
+    fn provider_history(&self,s:&Session)->ChatLog {
+        let mut tmp=ChatLog::detached(&s.id);
+        tmp.handoff=(self.inner.host.handoff)(&s.id);
+        if tmp.handoff.is_none(){tmp.prefix=self.saved(&s.id);}
+        crate::provider::history::load(&self.inner.host.saved,s,&mut tmp);
+        tmp
     }
 
     fn saved(&self, sid: &str) -> Vec<ChatItem> {

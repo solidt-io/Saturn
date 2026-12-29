@@ -81,6 +81,27 @@ fn clean(
     (b, c)
 }
 
+/// Count recognized entries without including personal prompts, paths,
+/// commands or parser diagnostics in the compatibility report.
+pub(crate) fn check_for_migration(source: &str) -> Value {
+    use serde_json::json;
+    let Ok(keys) = source.parse::<toml::Table>() else {
+        return json!({"status":"review"});
+    };
+    let Ok(raw) = serde_json::to_value(keys) else {return json!({"status":"review"});};
+    let bindings = raw.get("bindings");
+    let custom = raw.get("custom");
+    let pairs = bindings.and_then(Value::as_object);
+    let list = custom.and_then(Value::as_array);
+    let (b,c) = clean(pairs.unwrap_or(&Map::new()), list.map_or(&[][..], Vec::as_slice));
+    let valid = bindings.is_none_or(|v|v.as_object().is_some_and(|pairs|pairs.len() == b.len()))
+        && custom.is_none_or(|v|v.as_array().is_some_and(|items|items.len() == c.len()));
+    json!({
+        "status":if valid{"shared"}else{"review"},
+        "bindings":b.len(),"unbound":b.iter().filter(|(_,key)|key.is_empty()).count(),"custom":c.len()
+    })
+}
+
 pub fn load_keys(dir: &Path) -> KeyConfig {
     let path = keys_file(dir);
     let shown = path.to_string_lossy().into_owned();
@@ -122,17 +143,46 @@ pub fn load_keys(dir: &Path) -> KeyConfig {
 /// `bindings` is an object of action id to keys and `custom` an array of custom bindings, as a client sends them;
 /// anything else is treated as empty, and invalid entries are dropped.
 pub fn save_keys(dir: &Path, bindings: &Value, custom: &Value) -> anyhow::Result<KeyConfig> {
+    save_checked(dir,bindings,custom,None)
+}
+
+/// Saturn's key editor reads a complete snapshot before recording a chord.
+/// Reject a stale edit from another window and preserve the original file if
+/// an action is invalid. Legacy clients can still omit their base snapshot.
+pub fn save_checked(dir:&Path,bindings:&Value,custom:&Value,expected:Option<&KeyConfig>)->anyhow::Result<KeyConfig>{
+    use std::{fs,io::Write};
+    use anyhow::{Context as _,ensure};
+    fs::create_dir_all(dir)?;
+    let parent=fs::File::open(dir)?;
+    parent.try_lock().context("Another Saturn window is saving settings. Try again.")?;
+    let path=keys_file(dir);
+    let previous=match path.symlink_metadata(){
+        Ok(meta)=>{ensure!(meta.is_file(),"Expected a regular keys.toml file");Some(meta)},
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>None,
+        Err(e)=>return Err(e.into())
+    };
     let (b, c) = clean(
         &bindings.as_object().cloned().unwrap_or_default(),
         custom.as_array().map_or(&[][..], Vec::as_slice),
     );
-    std::fs::write(
-        keys_file(dir),
-        format!(
+    if let Some(old)=expected{
+        ensure!(old.error.is_none(),"Fix the invalid keys.toml before editing shortcuts");
+        ensure!(bindings.as_object().is_some_and(|v|v.len()==b.len()) && custom.as_array().is_some_and(|v|v.len()==c.len()),
+            "Invalid shortcut. Use Ctrl, Alt or Meta with a key, or F1 through F12.");
+    }
+    let text=format!(
             "# Saturn keybindings. Edit here or under Settings in the app.\n# bindings overrides built-in actions by id (\"\" unbinds one); custom adds your own.\n\n{}\n",
             stringify(&b, &c)
-        ),
-    )?;
+        );
+    let mut temp=tempfile::NamedTempFile::new_in(dir)?;
+    temp.write_all(text.as_bytes())?;
+    if let Some(meta)=&previous{temp.as_file().set_permissions(meta.permissions())?;}
+    temp.as_file().sync_all()?;
+    if let Some(old)=expected {
+        ensure!(&load_keys(dir)==old,"keys.toml changed in another editor. Reload the shortcuts and retry.");
+    }
+    if previous.is_some(){temp.persist(path)?;}else{temp.persist_noclobber(path)?;}
+    parent.sync_all()?;
     Ok(load_keys(dir))
 }
 
@@ -295,4 +345,26 @@ mod tests {
         assert!(k.error.unwrap().contains("keys.toml"));
         assert!(k.custom.is_empty());
     }
+}
+
+#[test]
+fn checked_save_rejects_stale_or_invalid_input_and_does_not_replace_a_symlink() -> anyhow::Result<()> {
+    let dir=tempfile::tempdir()?;
+    let path=dir.path();
+    let empty=load_keys(path);
+    let custom=serde_json::json!([]);
+    let first=save_checked(path,&serde_json::json!({"view.wiki":"Ctrl+Shift+F8"}),&custom,Some(&empty))?;
+    assert_eq!(first.bindings["view.wiki"],"Ctrl+Shift+F8");
+    assert!(save_checked(path,&serde_json::json!({}),&custom,Some(&empty)).is_err());
+    assert!(save_checked(path,&serde_json::json!({"pane.mode":"a"}),&custom,Some(&first)).is_err());
+    assert_eq!(load_keys(path),first);
+    #[cfg(unix)]{
+        let outside=path.join("saved");
+        std::fs::rename(keys_file(path),&outside)?;
+        std::os::unix::fs::symlink(&outside,keys_file(path))?;
+        assert!(save_checked(path,&serde_json::json!({}),&custom,Some(&first)).is_err());
+        assert_eq!(load_keys(path),first);
+        assert!(keys_file(path).is_symlink());
+    }
+    Ok(())
 }

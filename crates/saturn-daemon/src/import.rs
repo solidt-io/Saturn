@@ -1,24 +1,23 @@
 //! Brings the threads of T3 Code over as sessions. T3's own data is only read.
-use std::collections::HashMap;
+mod batch;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use rusqlite::{Connection, OpenFlags, Params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use saturn_base::git::current_branch;
 use saturn_base::images::ImageStore;
 use saturn_base::paths::home;
 use saturn_base::protocol::*;
 use saturn_chat::claude::{claude_transcript, projects_dir};
 use saturn_chat::detect::{codex_home, codex_rollout};
-use saturn_tools::settle;
 use serde_json::Value;
 
 use crate::core::{Core, R};
 use crate::util::{exists, id, now, title_from};
 
 struct Thread {
-    id: String,
-    project: String,
     title: String,
     agent: String,
     driver: Option<ChatDriver>,
@@ -34,9 +33,14 @@ struct Thread {
     items: Vec<ChatItem>,
 }
 
-struct T3 {
-    projects: HashMap<String, (String, String)>,
-    threads: Vec<Thread>,
+// Source identifiers become filesystem components (including native CLI history paths).
+// Leave room for the title prefix and extension in filesystems with a 255-byte limit.
+fn safe_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 192
+        && !matches!(id, "." | "..")
+        && !id.contains(['/', '\\', ':'])
+        && !id.contains(char::is_control)
 }
 
 fn text(v: &Value) -> Option<String> {
@@ -49,30 +53,38 @@ fn ms(v: &Value) -> Option<i64> {
         .map(|d| d.timestamp_millis())
 }
 
-fn json_rows(db: &Connection, sql: &str, args: impl Params) -> R<Vec<Value>> {
-    let mut st = db.prepare(sql)?;
-    let rows = st.query_map(args, |r| r.get::<_, String>(0))?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(serde_json::from_str(&row?)?);
-    }
-    Ok(out)
-}
-
 /// T3 names an attachment's file after its id and its kind.
 fn attached(a: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<String> {
-    let id = a["id"].as_str().filter(|_| a["type"] == "image")?;
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let store = store?;
+    let id = a["id"]
+        .as_str()
+        .filter(|id| a["type"] == "image" && safe_id(id))?;
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let parent = open(dir, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
     ["png", "jpg", "jpeg", "gif", "webp"]
         .iter()
-        .find_map(|ext| store?.file(&dir.join(format!("{id}.{ext}")).to_string_lossy()))
+        .find_map(|ext| {
+            let name = format!("{id}.{ext}");
+            let file = openat(&parent, name.as_str(), flags, Mode::empty()).ok()?;
+            let image =
+                saturn_base::images::read_picture_file(file.into(), Path::new(&name)).ok()?;
+            store.upload(&image).ok().map(|i| i.id)
+        })
 }
 
 fn item(m: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<ChatItem> {
     let id = m["id"].as_str()?.to_string();
+    let role = m["role"].as_str()?;
+    if !matches!(role, "user" | "assistant") {
+        return None;
+    }
     let mut parts: Vec<String> = text(&m["text"]).into_iter().collect();
     let mut images = Vec::new();
     for a in m["attachments"].as_array().into_iter().flatten() {
-        if let Some(id) = attached(a, dir, store) {
+        if role == "user"
+            && let Some(id) = attached(a, dir, store)
+        {
             images.push(id);
             continue;
         }
@@ -85,7 +97,7 @@ fn item(m: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<ChatItem> {
     if text.trim().is_empty() && images.is_empty() {
         return None;
     }
-    match m["role"].as_str()? {
+    match role {
         "user" => Some(ChatItem::User {
             id,
             text,
@@ -96,21 +108,23 @@ fn item(m: &Value, dir: &Path, store: Option<&ImageStore>) -> Option<ChatItem> {
     }
 }
 
-fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) -> R<Option<Thread>> {
-    if !t["deletedAt"].is_null() || t["lineage"]["relationshipToParent"] == "subagent" {
-        return Ok(None);
-    }
-    let (Some(id), Some(project)) = (text(&t["id"]), text(&t["projectId"])) else {
-        return Ok(None);
-    };
-    let run = json_rows(
-        db,
-        "select payload_json from orchestration_v2_projection_provider_threads where provider_thread_id = ?",
+fn thread(
+    db: &Connection,
+    t: &Value,
+    id: &str,
+    dir: &Path,
+    store: Option<&ImageStore>,
+) -> R<Option<Thread>> {
+    let provider: Option<String> = db.query_row(
+        "select payload_json from orchestration_v2_projection_provider_threads where provider_thread_id = ? limit 1",
         [t["activeProviderThreadId"].as_str().unwrap_or_default()],
-    )?
-    .into_iter()
-    .next()
-    .unwrap_or_default();
+        |r| r.get(0),
+    ).optional()?;
+    let run: Value = provider
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
     let instance = text(&t["modelSelection"]["instanceId"]).unwrap_or_default();
     let name = text(&run["driver"]).unwrap_or_else(|| instance.clone());
     let (agent, driver) = match name.as_str() {
@@ -118,11 +132,13 @@ fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) ->
         "codex" => ("codex".to_string(), Some(ChatDriver::Codex)),
         _ => (instance.trim_start_matches("acpRegistry_").into(), None),
     };
-    let ref_ = text(&run["nativeThreadRef"]["nativeId"]).filter(|r| match driver {
-        Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir()).is_some(),
-        Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).is_some(),
-        _ => false,
-    });
+    let ref_ = text(&run["nativeThreadRef"]["nativeId"])
+        .filter(|r| safe_id(r) && !r.starts_with('-'))
+        .filter(|r| match driver {
+            Some(ChatDriver::Claude) => claude_transcript(r, &projects_dir()).is_some(),
+            Some(ChatDriver::Codex) => codex_rollout(r, &codex_home()).is_some(),
+            _ => false,
+        });
     let effort = t["modelSelection"]["options"]
         .as_array()
         .into_iter()
@@ -130,14 +146,22 @@ fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) ->
         .find(|o| matches!(o["id"].as_str(), Some("effort" | "reasoningEffort")))
         .and_then(|o| Effort::parse(o["value"].as_str()?))
         .filter(|e| e.validate(driver).is_ok());
-    let items: Vec<ChatItem> = json_rows(
-        db,
+    let mut messages = db.prepare_cached(
         "select payload_json from orchestration_v2_projection_messages where thread_id = ? order by created_at, rowid",
-        [&id],
-    )?
-    .iter()
-    .filter_map(|m| item(m, dir, store))
-    .collect();
+    )?;
+    let mut rows = messages.query([id])?;
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    while let Some(row) = rows.next()? {
+        let m: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        if let Some(mid) = m["id"].as_str().filter(|s| !s.is_empty())
+            && !seen.contains(mid)
+            && let Some(message) = item(&m, dir, store)
+        {
+            seen.insert(mid.to_owned());
+            items.push(message);
+        }
+    }
     if items.is_empty() && ref_.is_none() {
         return Ok(None);
     }
@@ -149,8 +173,6 @@ fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) ->
             .then(|| ms(&t["settledAt"]).unwrap_or(updated_at))
     });
     Ok(Some(Thread {
-        id,
-        project,
         title: text(&t["title"]).unwrap_or_else(|| "Untitled".into()),
         agent,
         driver,
@@ -171,35 +193,13 @@ fn thread(db: &Connection, t: &Value, dir: &Path, store: Option<&ImageStore>) ->
     }))
 }
 
-fn read(file: &Path, store: Option<&ImageStore>) -> R<T3> {
+/// One SQLite snapshot for the entire import, even while the other application is running.
+fn open(file: &Path) -> R<Connection> {
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("cannot open {}", file.display()))?;
     db.busy_timeout(std::time::Duration::from_secs(10))?;
-    // One transaction, so a T3 that is still running cannot change what is read halfway.
-    db.execute_batch("begin")?;
-    let dir = file.with_file_name("attachments");
-    let load = || -> R<T3> {
-        let mut st =
-            db.prepare("select project_id, title, workspace_root from projection_projects")?;
-        let projects = st
-            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-            .collect::<Result<_, _>>()?;
-        let mut threads = Vec::new();
-        for t in json_rows(
-            &db,
-            "select payload_json from orchestration_v2_projection_threads order by created_at",
-            [],
-        )? {
-            threads.extend(thread(&db, &t, &dir, store)?);
-        }
-        Ok(T3 { projects, threads })
-    };
-    load().with_context(|| {
-        format!(
-            "{} is not a T3 Code database this version can read",
-            file.display()
-        )
-    })
+    db.execute_batch("pragma query_only = on; pragma trusted_schema = off; begin")?;
+    Ok(db)
 }
 
 fn conversation(items: &[ChatItem], agent: &str) -> String {
@@ -217,7 +217,44 @@ fn conversation(items: &[ChatItem], agent: &str) -> String {
 impl Core {
     /// Branch from a specific displayed message, never from a mutable turn number.
     pub async fn branch_chat(&self, source: &str, message: &str, before: bool) -> R<Session> {
-        let _guard = self.chat_lifecycle.lock().await;
+        let guard = self.chat_lifecycle.lock().await;
+        self.branch_chat_locked(source, message, before, &guard)
+    }
+
+    pub(crate) fn branch_chat_locked(
+        &self,
+        source: &str,
+        message: &str,
+        before: bool,
+        guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> R<Session> {
+        self.branch_history(source, message, before, None, guard)
+    }
+
+    /// Keep the workspace, never the history, including any assistant greeting
+    /// that preceded the first user message in the original conversation.
+    pub(crate) async fn fresh_chat(
+        &self,
+        source: &str,
+        first: &str,
+        expected: &ChatTarget,
+        title: &str,
+    ) -> R<Session> {
+        let guard = self.chat_lifecycle.lock().await;
+        expected.check(&self.session(source)?)?;
+        let title: String = title.trim().lines().next().unwrap_or("").chars().take(70).collect();
+        anyhow::ensure!(!title.is_empty(), "Give the new chat a title");
+        self.branch_history(source, first, true, Some(title), &guard)
+    }
+
+    fn branch_history(
+        &self,
+        source: &str,
+        message: &str,
+        before: bool,
+        fresh_title: Option<String>,
+        _guard: &tokio::sync::MutexGuard<'_, ()>,
+    ) -> R<Session> {
         let mut s = self.session(source)?;
         anyhow::ensure!(
             s.view == SessionView::Chat
@@ -247,10 +284,22 @@ impl Core {
             ),
             "Choose a prompt to rewind or a reply to branch from"
         );
+        let count = if fresh_title.is_some() {
+            anyhow::ensure!(
+                !history.items[..i].iter().any(|it| matches!(it, ChatItem::User { .. })),
+                "The first message changed. Review the conversation before starting fresh."
+            );
+            if s.driver == Some(ChatDriver::Provider) {
+                self.chat_provider(&s)?;
+            }
+            0
+        } else {
+            i + usize::from(!before)
+        };
         let items: Vec<_> = history
             .items
             .into_iter()
-            .take(i + usize::from(!before))
+            .take(count)
             .filter(|it| matches!(it, ChatItem::User { .. } | ChatItem::Assistant { .. }))
             .enumerate()
             .map(|(n, mut it)| {
@@ -266,7 +315,10 @@ impl Core {
         s.refs.clear();
         s.command.clear();
         s.prompt = None;
-        s.title = format!("{} · {}", if before { "Rewind" } else { "Fork" }, s.title);
+        s.model_label = None;
+        s.title = fresh_title.unwrap_or_else(|| {
+            format!("{} · {}", if before { "Rewind" } else { "Fork" }, s.title)
+        });
         s.title_locked = true;
         s.created_at = now();
         s.last_activity = s.created_at;
@@ -291,7 +343,11 @@ impl Core {
     /// Sessions keep an id made from the T3 thread's, so running this again only brings what is new.
     pub fn import_t3(&self, file: Option<&str>, dry_run: bool) -> R<ImportResult> {
         let file = file.map_or_else(|| home().join(".t3/userdata/statev2.sqlite"), PathBuf::from);
-        let t3 = read(&file, (!dry_run).then_some(&self.images))?;
+        let _guard = self.importing.lock().unwrap_or_else(|e| e.into_inner());
+        let db = open(&file)?;
+        let mut batch = (!dry_run)
+            .then(|| batch::Batch::new(&self.paths.data))
+            .transpose()?;
         let mut out = ImportResult {
             dry_run,
             source: file.to_string_lossy().into_owned(),
@@ -299,45 +355,81 @@ impl Core {
             threads: vec![],
             existing: 0,
         };
-        let mut projects: HashMap<String, Project> = HashMap::new();
+        self.read_import(&db, &file, &mut batch, &mut out)
+            .with_context(|| {
+                format!(
+                    "{} is not a T3 Code database this version can read",
+                    file.display()
+                )
+            })?;
+        drop(db);
+        if let Some(batch) = batch {
+            batch.commit(self, &out.projects)?;
+        }
+        Ok(out)
+    }
+
+    fn read_import(
+        &self,
+        db: &Connection,
+        file: &Path,
+        batch: &mut Option<batch::Batch>,
+        out: &mut ImportResult,
+    ) -> R<()> {
+        let dir = file.with_file_name("attachments");
+        let mut st =
+            db.prepare("select project_id, title, workspace_root from projection_projects")?;
+        let projects: HashMap<String, (String, String)> = st
+            .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+            .collect::<Result<_, _>>()?;
+        let mut seen = HashSet::new();
         let mut known = self.store.projects();
-        for t in t3.threads {
-            let sid = format!("t3-{}", t.id);
-            if self.store.session(&sid).is_some() {
+        let mut st = db.prepare(
+            "select payload_json from orchestration_v2_projection_threads order by created_at",
+        )?;
+        let mut rows = st.query([])?;
+        // Load one conversation at a time. Never copy attachments from a duplicate,
+        // deleted, orphaned, or unsupported thread into the real image store.
+        while let Some(row) = rows.next()? {
+            let raw: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+            if !raw["deletedAt"].is_null() || raw["lineage"]["relationshipToParent"] == "subagent" {
+                continue;
+            }
+            let (Some(tid), Some(pid)) = (
+                raw["id"].as_str().filter(|s| safe_id(s)),
+                raw["projectId"].as_str(),
+            ) else {
+                continue;
+            };
+            let Some((name, root)) = projects.get(pid) else {
+                continue;
+            };
+            let sid = format!("t3-{tid}");
+            if seen.contains(&sid) || self.store.session(&sid).is_some() {
                 out.existing += 1;
                 continue;
             }
-            let Some((name, root)) = t3.projects.get(&t.project) else {
+            let Some(t) = thread(db, &raw, tid, &dir, batch.as_ref().map(|b| &b.images))? else {
                 continue;
             };
-            let project = match projects.get(&t.project) {
-                Some(p) => p.clone(),
-                None => {
-                    let found = known
-                        .iter()
-                        .find(|p| p.repos.iter().any(|r| &r.path == root))
-                        .cloned();
-                    let p = found.unwrap_or_else(|| {
-                        let p = Project {
-                            id: id(),
-                            name: name.clone(),
-                            repos: vec![Repo::at(root)],
-                            wiki: None,
-                            created_at: now(),
-                            hidden: vec![],
-                        };
-                        if !dry_run {
-                            self.store.save_project(&p);
-                            self.emit("project.changed", &p);
-                        }
-                        out.projects.push(p.clone());
-                        known.push(p.clone());
-                        p
-                    });
-                    projects.insert(t.project.clone(), p.clone());
+            seen.insert(sid.clone());
+            let project = known
+                .iter()
+                .find(|p| p.repos.iter().any(|r| &r.path == root))
+                .cloned()
+                .unwrap_or_else(|| {
+                    let p = Project {
+                        id: id(),
+                        name: name.clone(),
+                        repos: vec![Repo::at(root)],
+                        wiki: None,
+                        created_at: now(),
+                        hidden: vec![],
+                    };
+                    out.projects.push(p.clone());
+                    known.push(p.clone());
                     p
-                }
-            };
+                });
             out.threads.push(ImportedThread {
                 id: sid.clone(),
                 title: t.title.clone(),
@@ -346,14 +438,21 @@ impl Core {
                 settled: t.settled_at.is_some(),
                 resumes: t.ref_.is_some(),
             });
-            if !dry_run {
-                self.save_import(&sid, &project, root, t)?;
+            if let Some(batch) = batch {
+                self.stage_import(batch, &sid, &project, root, t)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    fn save_import(&self, sid: &str, project: &Project, root: &str, t: Thread) -> R<()> {
+    fn stage_import(
+        &self,
+        batch: &mut batch::Batch,
+        sid: &str,
+        project: &Project,
+        root: &str,
+        t: Thread,
+    ) -> R<()> {
         let worktree = t.worktree.filter(|w| exists(w));
         let cwd = worktree.unwrap_or_else(|| root.to_string());
         let branch = match t.settled_at {
@@ -371,7 +470,7 @@ impl Core {
             .or(project.repos.first())
             .map(|r| r.name.clone())
             .unwrap_or_default();
-        let mut s = Session {
+        let s = Session {
             id: sid.into(),
             project_id: project.id.clone(),
             repo,
@@ -401,25 +500,7 @@ impl Core {
             parent_id: None,
         };
         let talk = conversation(&t.items, &t.agent);
-        let dir = self.paths.data.join("imported/t3");
-        std::fs::create_dir_all(&dir)?;
-        let path = dir
-            .join(format!("{}-{}.md", settle::slug(&s.title), t.id))
-            .to_string_lossy()
-            .into_owned();
-        let at = t.settled_at.unwrap_or(t.updated_at);
-        std::fs::write(&path, settle::imported_markdown(&s, project, at, &talk))?;
-        if s.ref_.is_none() {
-            self.chat.save(sid, &t.items)?;
-            self.store.set(&carry_key(sid), &path);
-        }
-        if t.settled_at.is_some() {
-            s.summary_path = Some(path);
-        }
-        self.store.save_session(&s);
-        self.store.index(&s, Some(&talk));
-        self.emit("session.changed", &s);
-        Ok(())
+        batch.prepare(s, project, &t.items, &talk, &self.paths.data)
     }
 }
 

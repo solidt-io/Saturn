@@ -1,0 +1,8 @@
+pub fn panel() {
+    [
+        ui::heading("Quick prompts"),
+        ui::text("Insert a question into the composer."),
+        ui::prompt("Change the accent", "How do I change the color?"),
+        ui::prompt("Resize the sidebar", "Can I make the sidebar wider?"),
+    ]
+}

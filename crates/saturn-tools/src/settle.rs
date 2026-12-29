@@ -1,16 +1,18 @@
+mod command;
+mod document;
+
+pub use command::run_summarizer;
+pub use document::Draft;
+
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::LazyLock;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use regex::Regex;
-use saturn_base::argv::{display, fill_template, vars};
 use saturn_base::git::{is_repo, try_git};
 use saturn_base::paths::join;
 use saturn_base::protocol::{Project, Session, TestRun, TestStatus};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 use unicode_normalization::UnicodeNormalization;
 
 pub const PENDING: &str = "_Summarizing…_";
@@ -111,18 +113,11 @@ fn iso(ms: i64) -> String {
 }
 
 pub fn settle_file(dir: &str, s: &Session, at: i64) -> String {
-    if let Some(p) = s
-        .summary_path
-        .as_deref()
-        .filter(|p| p.starts_with(&format!("{dir}/")))
-    {
-        return p.into();
-    }
     let date = &iso(at)[..10];
     let base = join(dir, &format!("sessions/{date}-{}", slug(&s.title)));
     let mut file = format!("{base}.md");
     let mut i = 2;
-    while Path::new(&file).exists() {
+    while std::fs::symlink_metadata(&file).is_ok() {
         file = format!("{base}-{i}.md");
         i += 1;
     }
@@ -283,26 +278,27 @@ fn front_matter(s: &Session, project: &str, settled_at: i64) -> Vec<String> {
 }
 
 pub fn settle_markdown(f: &SettleFacts) -> String {
-    let s = &f.session;
-    let body = [
-        format!("# {}", s.title),
-        String::new(),
-        "## Summary".into(),
-        String::new(),
-        f.summary.trim().into(),
-        String::new(),
-        facts_block(f),
-        "## Transcript (tail)".into(),
-        String::new(),
-        "```text".into(),
-        tail(&f.transcript).replace("```", "ˋˋˋ"),
-        "```".into(),
-        String::new(),
-    ];
-    let mut all = front_matter(s, &f.project.name, f.settled_at);
-    all.push(String::new());
-    all.extend(body);
-    all.join("\n")
+    render(f).0
+}
+
+/// Return the position of our placeholder as well as the file. The same text
+/// may legitimately occur in a user note, title, prompt, or transcript.
+fn render(f: &SettleFacts) -> (String, Option<usize>) {
+    let front = front_matter(&f.session, &f.project.name, f.settled_at).join("\n");
+    let summary = f.summary.trim();
+    let mut document = format!(
+        "{front}\n\n# {}\n\n## Summary\n\n{summary}",
+        f.session.title
+    );
+    let marker = summary
+        .ends_with(PENDING)
+        .then(|| document.len() - PENDING.len());
+    let transcript = tail(&f.transcript).replace("```", "ˋˋˋ");
+    document.push_str(&format!(
+        "\n\n{}\n## Transcript (tail)\n\n```text\n{transcript}\n```\n",
+        facts_block(f)
+    ));
+    (document, marker)
 }
 
 /// A thread settled in another app: its whole conversation, since there is no other copy to go back to.
@@ -345,14 +341,6 @@ pub fn search_body(md: &str) -> String {
     FRONT.replace(md, "").into_owned()
 }
 
-pub fn fill_summary(file: &str, summary: &str) -> std::io::Result<()> {
-    let text = std::fs::read_to_string(file)?;
-    if !text.contains(PENDING) {
-        return Ok(());
-    }
-    std::fs::write(file, text.replacen(PENDING, summary.trim(), 1))
-}
-
 fn last_line(s: &str) -> String {
     strip_ansi(s)
         .trim()
@@ -360,87 +348,6 @@ fn last_line(s: &str) -> String {
         .next_back()
         .unwrap_or("")
         .to_string()
-}
-
-/// Runs the summarizer through the user's login shell. The prompt goes on stdin unless the template has {prompt}.
-pub async fn run_summarizer(
-    template: &str,
-    prompt: &str,
-    shell: &str,
-    cwd: &str,
-    timeout: Duration,
-) -> anyhow::Result<String> {
-    let uses_arg = template.contains("{prompt}");
-    let argv = fill_template(
-        template,
-        &vars(&[("prompt", Some(if uses_arg { prompt } else { "" }))]),
-    )?;
-    let mut child = Command::new(shell)
-        .args(["-lc", &display(&argv)])
-        .current_dir(cwd)
-        .env("SATURN_SETTLE", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let stdin = child.stdin.take();
-    let mut stdout = child.stdout.take();
-    let mut stderr = child.stderr.take();
-    let input = if uses_arg {
-        String::new()
-    } else {
-        prompt.to_string()
-    };
-    let run = async {
-        let feed = async move {
-            if let Some(mut s) = stdin {
-                // The command may exit without reading all of it; that is not an error.
-                let _ = s.write_all(input.as_bytes()).await;
-                let _ = s.shutdown().await;
-            }
-        };
-        let read_out = async {
-            let mut b = Vec::new();
-            if let Some(p) = stdout.as_mut() {
-                let _ = p.read_to_end(&mut b).await;
-            }
-            b
-        };
-        let read_err = async {
-            let mut b = Vec::new();
-            if let Some(p) = stderr.as_mut() {
-                let _ = p.read_to_end(&mut b).await;
-            }
-            b
-        };
-        let ((), out, err, status) = tokio::join!(feed, read_out, read_err, child.wait());
-        (out, err, status)
-    };
-    let Ok((out, err, status)) = tokio::time::timeout(timeout, run).await else {
-        if let Some(pid) = child.id().and_then(|p| i32::try_from(p).ok()) {
-            // SAFETY: kill only sends a signal to the child we spawned.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
-        anyhow::bail!(
-            "summarizer timed out after {}s",
-            (timeout.as_millis() as f64 / 1000.0).round()
-        );
-    };
-    let status = status?;
-    let text = strip_ansi(&String::from_utf8_lossy(&out))
-        .trim()
-        .to_string();
-    if status.success() && !text.is_empty() {
-        return Ok(text);
-    }
-    let mut msg = last_line(&String::from_utf8_lossy(&err));
-    if msg.is_empty() {
-        msg = format!(
-            "summarizer exited {}",
-            status.code().map_or("null".into(), |c| c.to_string())
-        );
-    }
-    anyhow::bail!("{}", msg.chars().take(300).collect::<String>())
 }
 
 #[cfg(test)]
@@ -604,11 +511,12 @@ mod tests {
                 &dir,
                 &Session {
                     summary_path: Some(first.clone()),
+                    settled_at: Some(at - 10),
                     ..session()
                 },
                 at
             ),
-            first
+            format!("{dir}/sessions/2026-11-24-add-rate-limiting-to-the-api-2.md")
         );
     }
 
@@ -654,13 +562,48 @@ mod tests {
 
         let tmp = tempfile::tempdir().unwrap();
         let f = tmp.path().join("a.md").to_string_lossy().into_owned();
-        std::fs::write(&f, &md).unwrap();
-        fill_summary(&f, "### What was done\nAdded $& a limiter.").unwrap();
+        let draft = Draft::create(&f, &facts).unwrap();
+        assert_eq!(draft.markdown(), md);
+        draft
+            .finish("### What was done\nAdded $& a limiter.")
+            .unwrap();
         assert!(
             std::fs::read_to_string(&f)
                 .unwrap()
                 .contains("## Summary\n\n### What was done\nAdded $& a limiter.")
         );
+    }
+
+    #[test]
+    fn a_replaced_draft_or_link_cannot_be_followed_by_late_writes() {
+        use std::{fs, os::unix::fs::symlink};
+        let tmp = tempfile::tempdir().unwrap();
+        let at = utc(2026, 11, 24, 12);
+        let facts = SettleFacts {
+            session: session(),
+            project: project(),
+            settled_at: at,
+            runs: vec![],
+            git: None,
+            transcript: PENDING.into(),
+            summary: format!("Notes quote {PENDING}\\n{PENDING}"),
+        };
+        let path = settle_file(tmp.path().to_str().unwrap(), &session(), at);
+        let draft = Draft::create(&path, &facts).unwrap();
+        assert!(Draft::create(&path, &facts).is_err());
+        let target = tmp.path().join("user_notes");
+        fs::rename(&path, &target).unwrap();
+        let original = fs::read(&target).unwrap();
+        symlink(&target, &path).unwrap();
+        assert!(draft.finish("unsafe overwrite").is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+        fs::remove_file(&path).unwrap();
+        let second = Draft::create(&path, &facts).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, &original).unwrap();
+        assert!(second.finish("replaced").is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
     }
 
     #[test]

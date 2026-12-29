@@ -1,0 +1,92 @@
+pub fn setup() {
+    mcp::tool("isolated", "Delegate in an isolated worktree. The language can guide provider selection.",
+        #{
+            "type": "object",
+            "properties": #{
+                "prompt": #{"type": "string", "minLength": 1},
+                "language": #{"type": "string"},
+            },
+            "required": ["prompt"],
+            "additionalProperties": false,
+        }, isolated);
+
+    mcp::bind("read_patch", "sessions.changes", "List this session's changes or read one path.",
+        #{"type": "object", "properties": #{"path": #{"type": "string"}}, "additionalProperties": false});
+
+    mcp::bind("report_finding", "command:report", "Record a review finding in the project database.",
+        #{
+            "type": "object",
+            "properties": #{
+                "path": #{"type": "string", "minLength": 1},
+                "message": #{"type": "string", "minLength": 1},
+            },
+            "required": ["path", "message"],
+            "additionalProperties": false,
+        });
+
+    mcp::tool("review_change", "Review one failed test in an isolated worktree.",
+        #{
+            "type": "object",
+            "properties": #{
+                "prompt": #{"type": "string", "minLength": 1},
+                "testRunId": #{"type": "string"},
+                "failureIndex": #{"type": "integer", "minimum": 0},
+            },
+            "required": ["prompt", "testRunId", "failureIndex"],
+            "additionalProperties": false,
+        }, review);
+
+    mcp::before("check", check);
+    mcp::resource("review-policy", "team://review/policy", "text/plain", "Read the patch and report actionable findings.");
+    mcp::prompt("review-file", "Review a changed file", "Review {{path}} and report actionable findings.");
+
+    let implement = mcp::profile("implementation", "Implementation", "standard");
+    implement.replace("delegate", "team-mcp/isolated");
+    implement.wrap("delegate", "team-mcp/check");
+    implement.wrap("delegate", "team-summary/receipt");
+
+    let reviewer = mcp::profile("reviewer", "Patch review", "empty");
+    reviewer.include("team-mcp");
+    reviewer.hide("isolated");
+    reviewer.hide("review_change");
+    reviewer.instructions("Review only the patch for this session. Use report_finding for each actionable issue.");
+
+    let single = mcp::profile("failure", "Test failure review", "empty");
+    single.publish("team-mcp/review_change", "review_change");
+}
+
+fn check(ctx) {
+    mcp::approve(ctx.arguments)
+}
+
+fn isolated(ctx) {
+    if ctx.agents.is_empty() {
+        return mcp::reject("No chat agent is available.");
+    }
+    let preferred = if ctx.arguments.contains_key("language") && ctx.arguments.language == "rust" {
+        "codex"
+    } else {
+        "claude"
+    };
+    let choice = ctx.agents[0];
+    for agent in ctx.agents {
+        if agent == preferred {
+            choice = agent;
+        }
+    }
+    mcp::call("agents.delegate", #{
+        agent: choice,
+        prompt: ctx.arguments.prompt,
+        branch: format!("mcp-{}", ctx.callId),
+    })
+}
+
+fn review(ctx) {
+    mcp::call("workflows.run", #{
+        id: "saturn.review-failure",
+        prompt: ctx.arguments.prompt,
+        testRunId: ctx.arguments.testRunId,
+        failureIndex: ctx.arguments.failureIndex,
+        worktree: true,
+    })
+}

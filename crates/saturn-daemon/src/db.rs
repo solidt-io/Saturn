@@ -268,13 +268,20 @@ impl Store {
     }
 
     pub fn save_project(&self, p: &Project) {
+        if let Err(e) = Self::write_project(&self.conn(), p) {
+            eprintln!("saturnd: saving project {}: {e}", p.id);
+        }
+    }
+
+    pub(crate) fn write_project(db: &Connection, p: &Project) -> rusqlite::Result<()> {
         let repos = serde_json::to_string(&p.repos).unwrap_or_else(|_| "[]".into());
         let hidden = serde_json::to_string(&p.hidden).unwrap_or_else(|_| "[]".into());
-        let _ = self.conn().execute(
+        db.execute(
             "insert into projects (id, name, repos, wiki, created_at, hidden) values (?, ?, ?, ?, ?, ?)
              on conflict(id) do update set name = excluded.name, repos = excluded.repos, wiki = excluded.wiki, hidden = excluded.hidden",
             params![p.id, p.name, repos, p.wiki, p.created_at, hidden],
-        );
+        )?;
+        Ok(())
     }
 
     pub fn remove_project(&self, id: &str) {
@@ -337,8 +344,14 @@ impl Store {
     }
 
     pub fn save_session(&self, x: &Session) {
+        if let Err(e) = Self::write_session(&self.conn(), x) {
+            eprintln!("saturnd: saving session {}: {e}", x.id);
+        }
+    }
+
+    pub(crate) fn write_session(db: &Connection, x: &Session) -> rusqlite::Result<()> {
         let command = serde_json::to_string(&x.command).unwrap_or_else(|_| "[]".into());
-        let r = self.conn().execute(
+        db.execute(
             "insert into sessions (id, project_id, repo, branch, cwd, kind, agent, model, command, title, title_locked,
                status, exit_code, archived, created_at, last_activity, prompt, settled_at, summary_path, view, driver, ref, access, parent_id, model_label, refs, effort)
              values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -378,27 +391,32 @@ impl Store {
                 serde_json::to_string(&x.refs).unwrap_or_else(|_| "{}".into()),
                 x.effort.map(Effort::as_str),
             ],
-        );
-        if let Err(e) = r {
-            eprintln!("saturnd: saving session {}: {e}", x.id);
-        }
+        )?;
+        Ok(())
     }
 
     pub fn index(&self, x: &Session, body: Option<&str>) {
         let db = self.conn();
-        let prev: Option<String> = db
-            .query_row("select body from session_fts where id = ?", [&x.id], |r| {
-                r.get(0)
-            })
-            .optional()
-            .ok()
-            .flatten();
-        let _ = db.execute("delete from session_fts where id = ?", [&x.id]);
-        let body = body.map(str::to_string).or(prev).unwrap_or_default();
-        let _ = db.execute(
+        let previous: Option<String> = if body.is_none() {
+            db.query_row("select body from session_fts where id = ?", [&x.id], |r| r.get(0))
+                .optional()
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        if let Err(e) = Self::write_index(&db, x, body.or(previous.as_deref()).unwrap_or_default()) {
+            eprintln!("saturnd: indexing session {}: {e}", x.id);
+        }
+    }
+
+    pub(crate) fn write_index(db: &Connection, x: &Session, body: &str) -> rusqlite::Result<()> {
+        db.execute("delete from session_fts where id = ?", [&x.id])?;
+        db.execute(
             "insert into session_fts (id, title, prompt, body) values (?, ?, ?, ?)",
-            params![x.id, x.title, x.prompt.clone().unwrap_or_default(), body],
-        );
+            params![x.id, x.title, x.prompt.as_deref().unwrap_or_default(), body],
+        )?;
+        Ok(())
     }
 
     pub fn search(
@@ -467,6 +485,24 @@ impl Store {
                 .map(|r| r.filter_map(Result::ok).collect::<Vec<_>>()),
         };
         rows.unwrap_or_default()
+    }
+
+    // Script callbacks never receive commands, output, or working directories.
+    pub(crate) fn rune_tests(&self, session_id: &str) -> rusqlite::Result<Vec<saturn_rune::Test>> {
+        let db = self.conn();
+        let mut st = db.prepare_cached(
+            "select id, name, status from test_runs where session_id = ?
+             order by started_at desc, rowid desc limit 50",
+        )?;
+        st.query_map([session_id], |row| {
+            Ok(saturn_rune::Test {
+                id: row.get(0)?,
+                session_id: session_id.into(),
+                name: row.get(1)?,
+                status: row.get(2)?,
+            })
+        })?
+        .collect()
     }
 
     pub fn runs(&self, session_id: &str) -> Vec<TestRun> {

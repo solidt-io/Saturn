@@ -4,6 +4,8 @@ Agent command templates, switching between chat and the agent's own CLI, delegat
 
 ## Agents
 
+In the Rune desktop, **Settings → Providers** lists both agent commands and independently installed providers. [Set up the Mistral Vibe provider](rune-providers.md) to use the models in your Vibe account catalog, including DeepSeek when available. Choose **Mistral Vibe** for the app-server plugin or **vibe** for the original ACP connection. The same guide covers creating an adapter for another CLI.
+
 Agents are command templates. `{prompt}` becomes a single argument, so quotes and shell characters are passed through unchanged. An empty `{model}` is dropped together with the flag before it.
 
 ```toml
@@ -59,7 +61,7 @@ To compare models, start a new chat in a new worktree on a specific machine. Cho
 
 Right-click a thread to snooze it on this device. The agent continues working. Approvals, questions and failures bring the thread back early. Use the globe above the projects to filter by machine.
 
-**Settings › Thread** decides how the chat behaves: send with Enter or Ctrl+Enter; what happens when you send while the agent works (**Queue** holds the message and sends it when the agent is done, **Steer** passes instructions to Pi during its current turn and stops other agents before sending); whether tool calls and thinking start folded, open or hidden; the width of the conversation; whether a new session starts with the last agent, model and view or always the same ones; and whether archiving a running session asks first. Like appearance and machine icons, these live under `[app]` in this machine's `config.toml`, written by the app, so they travel with the config file:
+**Settings › Thread** decides how the chat behaves: send with Enter or Ctrl+Enter; what happens when you send while the agent works (**Queue** holds the message and sends it when the agent is done, **Steer** passes instructions to Pi and providers with steering support during the current turn and stops other agents before sending); whether tool calls and thinking start folded, open or hidden; the width of the conversation; whether a new session starts with the last agent, model and view or always the same ones; and whether archiving a running session asks first. Like appearance and machine icons, these live under `[app]` in this machine's `config.toml`, written by the app, so they travel with the config file:
 
 ```toml
 [app]

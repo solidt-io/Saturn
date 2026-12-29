@@ -1,0 +1,10 @@
+api = 1
+id = "saturn.sql"
+name = "SQL workbench"
+version = "1.0.0"
+description = "Select SQL statements and run a read-only query on a development database you choose."
+renderers = ["desktop"]
+grants = ["editor.read", "editor.query"]
+
+[entry]
+editor = "editor.rn"

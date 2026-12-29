@@ -41,12 +41,25 @@ pub fn access(cwd: &str, request: FileRequest, save: bool) -> Result<Value> {
         "Only UTF-8 text files up to 2 MiB can be edited"
     );
     let current = revision(&original);
+    let permissions = path.metadata()?.permissions();
+    let read_only = permissions.readonly();
     if !save {
-        return Ok(json!({"text":original,"revision":current}));
+        // A conditional editor.read checks an already open file without
+        // sending the same document over the wire on every focus check.
+        if request.revision.as_ref() == Some(&current) {
+            return Ok(json!({"unchanged":true,"revision":current,"readOnly":read_only}));
+        }
+        return Ok(json!({"text":original,"revision":current,"readOnly":read_only}));
     }
+    // A writable parent directory permits rename over a read-only file.
+    // Honour the target's permission bit even for atomic replacement.
+    ensure!(
+        !read_only,
+        "File is read-only. Your edits have not been saved."
+    );
     ensure!(
         Some(current) == request.revision,
-        "File changed on disk. Keep your edits and reopen the file to compare."
+        "File changed on disk. Compare with disk before saving."
     );
     let text = request
         .text
@@ -57,11 +70,14 @@ pub fn access(cwd: &str, request: FileRequest, save: bool) -> Result<Value> {
     );
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     tmp.write_all(text.as_bytes())?;
-    tmp.as_file()
-        .set_permissions(path.metadata()?.permissions())?;
+    tmp.as_file().set_permissions(permissions.clone())?;
     tmp.as_file().sync_all()?;
+    let mut latest = Vec::new();
+    std::fs::File::open(&path)?
+        .take((LIMIT + 1) as u64)
+        .read_to_end(&mut latest)?;
     ensure!(
-        std::fs::read(&path)? == original.as_bytes(),
+        latest == original.as_bytes() && path.metadata()?.permissions() == permissions,
         "File changed during save"
     );
     tmp.persist(&path)?;
@@ -82,10 +98,10 @@ pub fn list(cwd: &str, relative: &str) -> Result<Value> {
         if !kind.is_dir() && !kind.is_file() {
             continue;
         }
-        if let Ok(name) = entry.file_name().into_string() {
-            if name != ".git" {
-                entries.push((!kind.is_dir(), name));
-            }
+        if let Ok(name) = entry.file_name().into_string()
+            && name != ".git"
+        {
+            entries.push((!kind.is_dir(), name));
         }
     }
     entries.sort();
@@ -234,6 +250,45 @@ pub fn suggestions(cwd: &str, relative: &str) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn conditional_reads_and_saves_respect_permissions_and_deletion() -> anyhow::Result<()> {
+        use std::fs;
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("notes");
+        let cwd = root.path().to_str().unwrap();
+        let request = |revision: Option<&str>| super::FileRequest {
+            session_id: "one".into(),
+            path: "notes".into(),
+            text: Some("mine".into()),
+            revision: revision.map(str::to_owned),
+        };
+        fs::write(&path, "old")?;
+        let old = super::access(cwd, request(None), false)?;
+        assert_eq!(old["text"], "old");
+        assert_eq!(old["readOnly"], false);
+        let revision = old["revision"].as_str().unwrap();
+        let original = path.metadata()?.permissions();
+        let mut locked = original.clone();
+        locked.set_readonly(true);
+        fs::set_permissions(&path, locked)?;
+        let same = super::access(cwd, request(Some(revision)), false)?;
+        assert_eq!(same["unchanged"], true);
+        assert!(same.get("text").is_none());
+        assert_eq!(same["readOnly"], true);
+        let failure = super::access(cwd, request(Some(revision)), true).unwrap_err();
+        assert!(failure.to_string().contains("read-only"));
+        assert_eq!(fs::read_to_string(&path)?, "old");
+        fs::set_permissions(&path, original)?;
+        fs::write(&path, "changed")?;
+        let next = super::access(cwd, request(Some(revision)), false)?;
+        assert_eq!(next["text"], "changed");
+        assert!(super::access(cwd, request(Some(revision)), true).is_err());
+        fs::remove_file(&path)?;
+        assert!(super::access(cwd, request(next["revision"].as_str()), true).is_err());
+        assert!(!path.exists());
+        Ok(())
+    }
+
     #[test]
     fn listing_stays_in_session() {
         let root = tempfile::tempdir().unwrap();

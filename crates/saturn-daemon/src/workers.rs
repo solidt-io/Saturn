@@ -1,6 +1,7 @@
 //! An owner grants one Hub chat access to specific personal worktrees.
 //! Grants expire at shutdown. MCP cannot grant access or supply a project id.
 mod queue;
+mod receipts;
 use crate::core::{Core, R};
 use saturn_base::protocol::{ChatStatus, Session, SessionView, Task};
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,8 @@ struct Target {
 #[derive(Default, Deserialize)]
 struct Capacity {
     active: usize,
+    #[serde(default, rename = "dispatchReceipts")]
+    receipts: bool,
     available: Option<bool>,
     cpu: Option<f64>,
     #[serde(rename = "freeMiB")]
@@ -125,6 +128,30 @@ struct Request {
     same_commit: Option<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum Origin<'a> {
+    Owner,
+    Queue(&'a str),
+    Agent(&'a str, &'a crate::packages::AgentCheck),
+}
+
+impl<'a> Origin<'a> {
+    fn check(self, c: &Core) -> R<()> {
+        if let Self::Agent(_, check) = self {
+            check(c, None)?;
+        }
+        Ok(())
+    }
+
+    fn reserved(self) -> Option<&'a str> {
+        if let Self::Agent(id, _) = self {
+            Some(id)
+        } else {
+            None
+        }
+    }
+}
+
 impl Workers {
     pub async fn revoke(&self, parent: &str) {
         self.pools.lock().await.remove(parent);
@@ -134,6 +161,32 @@ impl Workers {
     }
 
     pub async fn handle(&self, c: &Core, method: &str, params: Value) -> R<Value> {
+        self.handle_from(c, method, params, Origin::Owner).await
+    }
+
+    pub(crate) async fn handle_agent(
+        &self,
+        c: &Core,
+        method: &str,
+        params: Value,
+        receipt: &str,
+        check: &crate::packages::AgentCheck,
+    ) -> R<Value> {
+        anyhow::ensure!(
+            matches!(method, "workers.start" | "workers.enqueue" | "workers.send"),
+            "Not an agent worker operation"
+        );
+        self.handle_from(c, method, params, Origin::Agent(receipt, check))
+            .await
+    }
+
+    async fn handle_from(
+        &self,
+        c: &Core,
+        method: &str,
+        params: Value,
+        origin: Origin<'_>,
+    ) -> R<Value> {
         let a: Request = serde_json::from_value(params)?;
         let parent = c.session(&a.parent)?;
         anyhow::ensure!(
@@ -150,6 +203,11 @@ impl Workers {
         } else {
             None
         };
+        if method == "workers.reconcile" {
+            return self
+                .reconcile(c, &a.parent, a.job.as_deref().unwrap_or_default())
+                .await;
+        }
         let mut pools = self.pools.lock().await;
         if matches!(
             method,
@@ -160,7 +218,8 @@ impl Workers {
                 | "workers.dismiss"
                 | "workers.cancel"
         ) {
-            return queue::manage(c, method, pools.get(&a.parent), a, base);
+            origin.check(c)?;
+            return queue::manage(c, method, pools.get(&a.parent), a, base, origin.reserved());
         }
         if method == "workers.configure" {
             let list = a
@@ -258,6 +317,7 @@ impl Workers {
             let client = c.relay.worker(machine, key)?;
             let request = json!({"id":id,"target":t,"text":text});
             drop(pools);
+            origin.check(c)?;
             return tokio::time::timeout(
                 Duration::from_secs(10),
                 client.call("workers.receive", request),
@@ -314,7 +374,7 @@ impl Workers {
             &prompt,
             base.as_deref(),
             a.wait.unwrap_or(0).min(60),
-            None,
+            origin,
         )
         .await
     }
@@ -328,7 +388,7 @@ impl Workers {
         prompt: &str,
         base: Option<&str>,
         wait: u32,
-        queued: Option<&str>,
+        origin: Origin<'_>,
     ) -> R<Value> {
         if let Some(hash) = base {
             anyhow::ensure!(
@@ -337,7 +397,8 @@ impl Workers {
             );
         }
         let deadline = tokio::time::Instant::now() + Duration::from_secs(wait.into());
-        let (_launch, t, key) = loop {
+        let (_launch, t, key, receipts) = loop {
+            origin.check(c)?;
             let launch = if wait == 0 {
                 self.launch.lock().await
             } else {
@@ -414,12 +475,12 @@ impl Workers {
                         .then_with(|| (n * y.limit).cmp(&(m * x.limit)))
                 },
             );
-            if let Some((_, _, t, key)) = selected {
+            if let Some((load, _, t, key)) = selected {
                 anyhow::ensure!(
                     wait == 0 || tokio::time::Instant::now() <= deadline,
                     "Timed out waiting for worker capacity"
                 );
-                break (launch, t, key);
+                break (launch, t, key, load.receipts);
             }
             // Only wait before dispatch. Never replay a launch whose outcome is unknown.
             drop(launch);
@@ -437,25 +498,49 @@ impl Workers {
         );
         let client = c.relay.worker(&t.machine, &key)?;
         anyhow::ensure!(!c.is_closed(), "Hub shutting down");
-        if let Some(job) = queued {
-            queue::claim(c, parent, job, revision, &t.machine)?;
-        }
+        origin.check(c)?;
+        let job = match origin {
+            Origin::Queue(job) => {
+                queue::claim(c, parent, job, &pools[parent], &t.machine)?;
+                job.to_string()
+            }
+            _ => queue::claim_direct(
+                c,
+                parent,
+                &pools[parent],
+                &t.machine,
+                base,
+                origin.reserved(),
+            )?,
+        };
         drop(pools);
-        let request = json!({
+        let mut request = json!({
             "projectId": t.project_id, "agent": t.agent, "model": t.model,
             "prompt": prompt, "view": "chat", "access": "ask", "worktree": true,"base":base
         });
+        let method = if receipts {
+            request["dispatchId"] = json!(job);
+            "workers.dispatch"
+        } else {
+            // Older peers can launch once. Never retry a failed dispatch on
+            // another protocol after the request may have been accepted.
+            "compose.start"
+        };
         let reply = tokio::time::timeout(
             Duration::from_secs(90),
-            client.call_as::<Session>("compose.start", request),
+            client.call_as::<Session>(method, request),
         )
         .await
         .map_err(|_| anyhow::anyhow!("Launch uncertain. Check {} before retrying.", t.machine))
         .and_then(|r| r);
-        if let Some(job) = queued {
-            queue::finish(c, job, reply.as_ref().ok().map(|s| s.id.as_str()))?;
-        }
-        let result = reply?;
+        queue::finish(
+            c,
+            &job,
+            reply.as_ref().ok().map(|s| s.id.as_str()),
+            !matches!(origin, Origin::Queue(_)),
+        )?;
+        let result =
+            reply.map_err(|e| anyhow::anyhow!("{e}. Inspect worker job {job} before retrying."))?;
         let mut pools = self.pools.lock().await;
         let pool = pools
             .get_mut(parent)
@@ -465,7 +550,6 @@ impl Workers {
                     "Access changed during launch. Check the remote session before retrying."
                 )
             })?;
-        let job = queued.map(str::to_owned).unwrap_or_else(crate::util::id);
         pool.jobs.insert(
             job.clone(),
             (t.machine.clone(), key.clone(), result.id.clone()),
@@ -503,6 +587,7 @@ pub async fn receive(c: &Core, params: Value) -> R<Value> {
         |active| {
             Capacity {
                 active,
+                receipts: false,
                 available: None,
                 cpu,
                 free_mib,

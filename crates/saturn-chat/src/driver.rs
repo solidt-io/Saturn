@@ -15,7 +15,7 @@ use tokio::sync::{mpsc, watch};
 
 use crate::log::SharedLog;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct McpServer {
     pub name: String,
     pub command: String,
@@ -26,6 +26,7 @@ pub struct McpServer {
 /// How to start the agent for a session, as the daemon knows it; the hub adds the ref and the image store.
 #[derive(Clone, Debug, Default)]
 pub struct AgentOpts {
+    pub provider: Option<Arc<crate::provider::Provider>>,
     pub plan: bool,
     pub suggestions: bool,
     pub bin: String,
@@ -228,6 +229,8 @@ pub type Ready = Latch<Result<(), String>>;
 pub type Done = Latch<()>;
 
 pub trait Driver: Send + Sync {
+    fn provider_revision(&self) -> Option<&str> { None }
+    fn reusable(&self) -> bool { true }
     fn ready(&self) -> Ready;
     fn done(&self) -> Done;
     fn send(&self, p: Prompt) -> anyhow::Result<()>;

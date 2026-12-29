@@ -879,7 +879,7 @@ async fn chats_with_pi_asks_through_its_dialogs_and_resumes_the_session() {
         &argv[..6],
         ["pi", "--session", r.as_str(), "--model", "local/qwen", "-e"]
     );
-    assert!(argv[6].ends_with("pi-saturn.ts"));
+    assert!(argv[6].ends_with("pi-saturn.js"));
     assert_eq!(&argv[7..], ["--saturn-access", "ask"]);
     let before = texts(&st);
     h.hub.stop("p1").await;

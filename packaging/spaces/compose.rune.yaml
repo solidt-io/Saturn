@@ -1,0 +1,10 @@
+services:
+  spaces:
+    extends:
+      file: compose.yaml
+      service: spaces
+    build:
+      context: ../..
+      dockerfile: packaging/spaces/Dockerfile.rune
+volumes:
+  data:

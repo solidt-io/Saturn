@@ -23,7 +23,17 @@ Guides:
 - [Usage](usage.md)
 - [Plugins, themes and keys](plugins.md)
 
-Design notes:
+## Native Saturn and Rune
+
+- [Try the desktop](../prototypes/rune/README.md), [check a classic installation](rune-migration.md) and [inspect installed plugins](rune-plugins.md)
+- [Build a package](rune-packages.md), [change the layout](rune-layout.md) and [write commands and hooks](rune.md)
+- [Provider plugins and Mistral Vibe](rune-providers.md), [agent workflows](rune-workflows.md) and [MCP tools and policy](rune-mcp.md)
+- [Private SQLite stores](rune-storage.md) and [Tasks and Spaces](rune-spaces.md)
+- [Editor](rune-editor.md), [chat](rune-chat.md), [browser](rune-browser.md) and [media](rune-media.md)
+- [Public client](rune-client.md), [mobile](rune-mobile.md), [daemon tests](rune-daemon-tests.md) and [migration inventory](rune-inventory.md)
+
+## Design notes
 
 - [Product direction](direction.md) — current Hub and session features, plus remaining work
+- [Rune migration plan](rune-plan.md) — client, daemon and plugin responsibilities
 - [T3 Code comparison](t3-parity.md) — workflows checked against T3 Code

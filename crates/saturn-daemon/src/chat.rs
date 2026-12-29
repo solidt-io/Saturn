@@ -59,6 +59,28 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
                     c.patch(session_id, |s| s.model_label = Some(l));
                 }
             }
+            ChatEvent::ProviderReady{session_id,provider,remote,model_id,model}=>{
+                c.patch(session_id,|s|{
+                    if s.driver!=Some(saturn_base::protocol::ChatDriver::Provider)
+                        || s.agent.as_ref()!=Some(provider)
+                        || s.ref_.as_ref().is_some_and(|r|Some(r)!=remote.as_ref())
+                        || s.model.as_ref().is_some_and(|id|!id.is_empty() && model_id.as_ref().is_some_and(|m|m!=id)){
+                        return;
+                    }
+                    s.ref_=remote.clone();
+                    if let Some(alias)=model_id {s.model=Some(alias.clone());}
+                    if let Some(label)=model {s.model_label=Some(label.clone());}
+                });
+            }
+            ChatEvent::ProviderLimits{session_id,provider,windows,overage_enabled}=>{
+                if let Some(s)=c.store.session(session_id)
+                    && s.driver==Some(saturn_base::protocol::ChatDriver::Provider)
+                    && s.agent.as_ref()==Some(provider) {
+                        let label=c.agent_def(&s).and_then(|a|a.provider)
+                            .map(|p|p.label).unwrap_or_else(||provider.clone());
+                        c.provider_limits(provider,label,windows.clone(),*overage_enabled);
+                }
+            }
             ChatEvent::PlanLimits {
                 provider,
                 data,
@@ -136,6 +158,7 @@ pub fn hub(core: Weak<Core>, images: ImageStore, saved: PathBuf) -> Arc<ChatHub>
         let (bin, args) = c.chat_command(s).unwrap_or_default();
         let plan = c.store.get(&format!("planning:{}", s.id)).is_some();
         AgentOpts {
+            provider: c.chat_provider(s).ok(),
             plan,
             suggestions: c.store.get(&format!("suggestions:{}", s.id)).is_some(),
             bin,

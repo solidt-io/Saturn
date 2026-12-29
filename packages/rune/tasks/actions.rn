@@ -1,0 +1,18 @@
+// An installation can replace the policy without changing the document format.
+pub fn setup() {
+    saturn::command("create", "Create a planning item", create);
+    saturn::command("update", "Update a planning item", update);
+}
+
+pub async fn create(ctx) {
+    let draft = ctx.args;
+    if !draft.contains_key("status") {
+        draft.insert("status", "backlog");
+    }
+    actions::invoke("documents.markdown.create", draft).await
+}
+
+pub async fn update(ctx) {
+    let patch = ctx.args;
+    actions::invoke("documents.markdown.update", patch).await
+}

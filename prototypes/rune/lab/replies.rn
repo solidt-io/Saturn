@@ -1,0 +1,10 @@
+// Local demo, no model or network calls.
+pub fn reply(input) {
+    if input.contains("color") || input.contains("farve") {
+        "Try 0x84D7C2 instead of 0xFFA979 in ui.rn. Apply the edit to see the accent change."
+    } else if input.contains("sidebar") {
+        "Change ui::sidebar(258) to ui::sidebar(320) to give sessions more room."
+    } else {
+        `I received “${input}”. This is a local reply from replies.rn. Ask about color or the sidebar.`
+    }
+}

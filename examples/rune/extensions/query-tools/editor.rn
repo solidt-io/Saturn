@@ -1,0 +1,33 @@
+// Local editor add-on. The SQL workbench owns its own connection and grants.
+pub fn setup() {
+    editor::command("query-tools.explain", "Insert EXPLAIN QUERY PLAN", explain);
+    editor::map("normal", "<leader>se", "query-tools.explain");
+    editor::map("visual", "<leader>se", "query-tools.explain");
+    editor::map("normal", "<leader>sq", "sql.run");
+    editor::on_cursor(mark);
+}
+
+fn query(ctx) {
+    if !ctx.path.ends_with(".sql") {
+        return (0, 0);
+    }
+    if ctx.start != ctx.end {
+        return (ctx.start, ctx.end);
+    }
+    let (_, _, start, end) = editor::delimited(ctx.text, ctx.cursor, ctx.count, ';');
+    (start, end)
+}
+
+pub fn mark(ctx) {
+    let (a, b) = query(ctx);
+    if b > a {
+        return editor::decorate([(a, b, "note")]);
+    }
+}
+
+pub fn explain(ctx) {
+    let (a, b) = query(ctx);
+    if b > a {
+        return editor::edit([(a, a, "EXPLAIN QUERY PLAN ")]);
+    }
+}

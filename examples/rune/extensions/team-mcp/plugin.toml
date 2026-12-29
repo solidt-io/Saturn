@@ -1,0 +1,19 @@
+api = 1
+id = "team-mcp"
+name = "Team agent profiles"
+version = "1.0.0"
+description = "Delegate into isolated worktrees, collect review findings and run a test failure review."
+grants = ["mcp.publish", "mcp.instructions", "mcp.intercept", "agents.delegate", "workflows.run", "sessions.read", "commands.publish", "storage.sqlite"]
+
+[dependencies]
+orchestration = "^1.0"
+team-summary = "^1.0"
+
+[entry]
+mcp = "mcp.rn"
+actions = "actions.rn"
+
+[[databases]]
+name = "reviews"
+scope = "workspace"
+migrations = ["migrations/001.sql"]

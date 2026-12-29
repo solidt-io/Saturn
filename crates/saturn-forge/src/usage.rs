@@ -966,6 +966,8 @@ const PROVIDERS: [Provider; 7] = [
 
 async fn plan(id: &str, label: &str, probe: Probing) -> Option<PlanUsage> {
     let base = |source: String, windows: Vec<UsageWindow>, error: Option<String>| PlanUsage {
+        provider_snapshot: false,
+        overage_enabled: None,
         account_key: None,
         provider: id.into(),
         label: label.into(),

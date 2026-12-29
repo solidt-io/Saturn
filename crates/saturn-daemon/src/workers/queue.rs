@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
-fn scope(c: &Core, pool: &Pool, machine: Option<&str>) -> R<String> {
+pub(super) fn scope(c: &Core, pool: &Pool, machine: Option<&str>) -> R<String> {
     for (t, key) in &pool.targets {
         if machine.is_none_or(|m| m == t.machine) {
             anyhow::ensure!(
@@ -31,6 +31,7 @@ pub(super) fn manage(
     pool: Option<&Pool>,
     a: Request,
     base: Option<String>,
+    reserved_job: Option<&str>,
 ) -> R<Value> {
     let revision = pool.map(|p| p.revision.as_str()).unwrap_or("");
     match method {
@@ -39,7 +40,7 @@ pub(super) fn manage(
             let db = c.store.conn();
             let mut query = db.prepare(
                 "select job, created, machine, state, session, prompt, revision, scope, base_commit
-                 from worker_queue where parent=?1 and (?2 or revision=?3)
+                 from worker_queue where parent=?1 and state!='direct' and (?2 or revision=?3)
                  order by created, rowid",
             )?;
             let rows = query.query_map(params![a.parent,owner,revision], |r| {
@@ -81,7 +82,9 @@ pub(super) fn manage(
                 pool.ok_or_else(|| anyhow::anyhow!("No worker access"))?,
                 a.machine.as_deref(),
             )?;
-            let job = uuid::Uuid::new_v4().to_string();
+            let job = reserved_job
+                .map(str::to_owned)
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
             let changed = c.store.conn().execute("insert into worker_queue(job,parent,created,revision,prompt,machine,state,scope,base_commit)
                 select ?1,?2,?3,?4,?5,?6,'pending',?7,?8 where (select count(*) from worker_queue where parent=?2 and state='pending') < 100",
                 params![job,a.parent,crate::util::now(),revision,prompt,a.machine,scope,base])?;
@@ -90,7 +93,7 @@ pub(super) fn manage(
         }
         "workers.dismiss" | "workers.cancel" => {
             let changed = c.store.conn().execute(
-                "delete from worker_queue where job=?1 and parent=?2 and ((?3 and state in ('check','launched')) or (not ?3 and state='pending'))",
+                "delete from worker_queue where job=?1 and parent=?2 and ((?3 and state in ('check','launched','direct')) or (not ?3 and state='pending'))",
                 params![a.job, a.parent,method=="workers.dismiss"],
             )?;
             anyhow::ensure!(changed == 1, "Job missing or already launching");
@@ -117,24 +120,49 @@ pub(super) fn manage(
     }
 }
 
-pub(super) fn claim(c: &Core, parent: &str, job: &str, revision: &str, machine: &str) -> R<()> {
+pub(super) fn claim(c: &Core, parent: &str, job: &str, pool: &Pool, machine: &str) -> R<()> {
+    // A selected target is enough for the owner to safely reconnect later.
+    // Prompt text still disappears as soon as the claim becomes durable.
+    let target = scope(c, pool, Some(machine))?;
+    c.check_workflow_worker(parent, job)?;
     let n = c.store.conn().execute(
-        "update worker_queue set state='launching',machine=?1,prompt='',scope=''
+        "update worker_queue set state='launching',machine=?1,prompt='',scope=?5
          where parent=?2 and job=?3 and state='pending' and revision=?4",
-        params![machine, parent, job, revision],
+        params![machine, parent, job, pool.revision, target],
     )?;
     anyhow::ensure!(n == 1, "Job no longer pending");
     Ok(())
 }
 
-pub(super) fn finish(c: &Core, job: &str, session: Option<&str>) -> R<()> {
+/// Direct calls also need a durable claim before sending their first byte.
+/// Successful direct launches stay out of the pending queue.
+pub(super) fn claim_direct(
+    c: &Core,
+    parent: &str,
+    pool: &Pool,
+    machine: &str,
+    base: Option<&str>,
+    receipt: Option<&str>,
+) -> R<String> {
+    let dispatch = receipt
+        .map(str::to_owned)
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let target = scope(c, pool, Some(machine))?;
+    c.store.conn().execute(
+        "insert into worker_queue(job,parent,created,revision,prompt,machine,state,scope,base_commit)
+         values (?1,?2,?3,?4,'',?5,'launching',?6,?7)",
+        params![dispatch,parent,crate::util::now(),pool.revision,machine,target,base])?;
+    Ok(dispatch)
+}
+
+pub(super) fn finish(c: &Core, job: &str, session: Option<&str>, direct: bool) -> R<()> {
     c.store.conn().execute(
         "update worker_queue set state=?1, session=?2 where job=?3 and state='launching'",
         params![
-            if session.is_some() {
-                "launched"
-            } else {
-                "check"
+            match session {
+                None => "check",
+                Some(_) if direct => "direct",
+                Some(_) => "launched",
             },
             session,
             job
@@ -161,6 +189,11 @@ fn next(
 }
 
 pub(crate) fn start_queue(core: &Arc<Core>) -> R<()> {
+    core.store.conn().execute_batch(
+        "create table if not exists worker_receipts (
+            dispatch text primary key, fingerprint text not null, session text not null
+        )",
+    )?;
     core.store.conn().execute(
         "update worker_queue set state='check' where state='launching'",
         [],
@@ -209,7 +242,7 @@ pub(crate) fn start_queue(core: &Arc<Core>) -> R<()> {
                             &prompt,
                             base.as_deref(),
                             0,
-                            Some(&job),
+                            super::Origin::Queue(&job),
                         )
                         .await
                         .is_err()

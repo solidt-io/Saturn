@@ -50,6 +50,14 @@ pub async fn fill_models(agents: &mut [AgentDef]) {
         if let Some(list) = list {
             a.models = list;
         }
+        // Portable clients can use the same levels without duplicating
+        // fallback tables. Never fill gaps for an external provider.
+        for id in &a.models {
+            let levels = Effort::fallback(a.chat, id);
+            if !levels.is_empty() && !a.efforts.contains_key(id) {
+                a.efforts.insert(id.clone(), levels.to_vec());
+            }
+        }
     }
 }
 

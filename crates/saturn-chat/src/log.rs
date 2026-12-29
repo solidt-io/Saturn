@@ -49,6 +49,20 @@ pub enum ChatEvent {
         session_id: String,
         label: String,
     },
+    /// Update the remote session, selected alias and its display label together.
+    ProviderReady {
+        session_id:String,
+        provider:String,
+        remote:Option<String>,
+        model_id:Option<String>,
+        model:Option<String>,
+    },
+    ProviderLimits {
+        session_id:String,
+        provider:String,
+        windows:Vec<saturn_base::protocol::UsageWindow>,
+        overage_enabled:Option<bool>,
+    },
     PlanLimits {
         session_id: String,
         provider: &'static str,
@@ -95,6 +109,8 @@ impl ChatEvent {
                 json!({ "sessionId": session_id, "busy": busy, "approvals": approvals, "background": background }),
             ),
             Self::Context { .. }
+            | Self::ProviderReady { .. }
+            | Self::ProviderLimits { .. }
             | Self::PlanLimits { .. }
             | Self::Ref { .. }
             | Self::Model { .. }
@@ -112,6 +128,8 @@ impl ChatEvent {
             | Self::Status { session_id, .. }
             | Self::Ref { session_id, .. }
             | Self::Model { session_id, .. }
+            | Self::ProviderReady { session_id, .. }
+            | Self::ProviderLimits { session_id, .. }
             | Self::PlanLimits { session_id, .. }
             | Self::Usage { session_id, .. } => session_id,
         }
@@ -404,6 +422,14 @@ impl ChatLog {
         }
     }
 
+    pub(crate) fn provider_ready(&self,provider:String,remote:Option<String>,model_id:Option<String>,model:Option<String>){
+        (self.sink)(ChatEvent::ProviderReady{session_id:self.session_id.clone(),provider,remote,model_id,model});
+    }
+
+    pub(crate) fn provider_limits(&self, provider:String, windows:Vec<saturn_base::protocol::UsageWindow>, overage_enabled:Option<bool>){
+        (self.sink)(ChatEvent::ProviderLimits{session_id:self.session_id.clone(),provider,windows,overage_enabled});
+    }
+
     pub fn plan_limits(&self, provider: &'static str, data: Value) {
         (self.sink)(ChatEvent::PlanLimits {
             session_id: self.session_id.clone(),
@@ -444,6 +470,26 @@ impl ChatLog {
                 merged.extend(items.into_iter().skip(start));
             }
             items = merged;
+        }
+        self.reset(items);
+    }
+
+    pub(crate) fn provider_marker(&self)->Option<&str>{
+        self.handoff.as_ref().map(|h|h.marker.as_str())
+    }
+
+    pub(crate) fn provider_items(&self)->&[ChatItem] {
+        let skip=self.prefix.len()+self.handoff.as_ref().map_or(0,|h|h.items.len());
+        self.items().get(skip..).unwrap_or_default()
+    }
+
+    pub(crate) fn restore_provider(&mut self,mut items:Vec<ChatItem>){
+        // A stored Saturn item has already had the handoff preamble removed.
+        if let Some(h)=&self.handoff {
+            self.pending=!items.iter().any(|i|matches!(i,ChatItem::User{..}));
+            let mut merged=h.items.clone();
+            merged.append(&mut items);
+            items=merged;
         }
         self.reset(items);
     }

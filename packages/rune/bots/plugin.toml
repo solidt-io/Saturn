@@ -1,0 +1,17 @@
+api = 1
+id = "bots"
+name = "Bots"
+version = "1.1.0"
+description = "Configure personal agents, run prompts and schedule work."
+grants = ["bots.manage", "agents.delegate", "ui.views", "mcp.publish", "mcp.standard", "orchestrator.control"]
+views = ["bots"]
+
+[entry]
+ui = "ui.rn"
+mcp = "mcp.rn"
+
+[aliases]
+"bots.delete" = "bots.delete"
+"bots.list" = "bots.list"
+"bots.run" = "bots.run"
+"bots.save" = "bots.save"

@@ -1,0 +1,81 @@
+pub fn setup() {
+    mcp::instructions("The user keeps a board of tasks per project. Read and edit it with tasks_list, task_read, task_create and task_update. When you were sent a subtask from the board, finish with task_review.");
+
+    mcp::bind("tasks_list", "documents.markdown.list",
+        "List the tasks on the user's Saturn board, a kanban of markdown files per project: status, what each waits for, and subtasks. The user plans work there; check it before starting something big, and add what you find with task_create.",
+        #{
+            "type": "object",
+            "properties": #{
+                "project": #{
+                    "type": "string",
+                    "description": "A project name. Leave out for this project; \"*\" for every project.",
+                },
+                "status": #{
+                    "type": "string",
+                    "enum": ["backlog", "ready", "doing", "blocked", "review", "ci", "mergeable", "done"],
+                    "description": "Only tasks in this column.",
+                },
+            },
+        });
+
+    mcp::bind("task_read", "documents.markdown.get",
+        "Read a board task in full: its markdown, subtasks and what it waits for. Without a task, the one you were sent to work on.",
+        #{
+            "type": "object",
+            "properties": #{
+                "task": #{"type": "string", "description": "The board task as \"project/id\", or an id in this project."},
+            },
+        });
+
+    mcp::bind("task_create", "documents.markdown.create",
+        "Add a task to the board, for work found along the way that should not be done now, or that must be in place before something else. It starts in backlog.",
+        #{
+            "type": "object",
+            "properties": #{
+                "title": #{"type": "string"},
+                "description": #{"type": "string", "description": "Markdown: the goal, context and what done means."},
+                "subtasks": #{
+                    "type": ["array", "string"],
+                    "items": #{"type": "string"},
+                    "description": "Steps small enough to hand to one agent each.",
+                },
+                "blocked_by": #{
+                    "type": ["array", "string"],
+                    "items": #{"type": "string"},
+                    "description": "Tasks that must be done first, as \"project/id\" or an id in the same project.",
+                },
+                "project": #{"type": "string", "description": "A project name. Leave out for this project."},
+                "status": #{"type": "string", "enum": ["backlog", "ready"], "description": "backlog (default) or ready to start."},
+            },
+            "required": ["title"],
+        });
+
+    mcp::bind("task_update", "documents.markdown.update",
+        "Change a board task: status, title, description, what it waits for, or add subtasks. Only the user moves a task to done; set review when the work is ready to check. Without a task, the one you were sent to work on.",
+        #{
+            "type": "object",
+            "properties": #{
+                "task": #{"type": "string", "description": "The board task as \"project/id\", or an id in this project."},
+                "status": #{"type": "string", "enum": ["backlog", "ready", "doing", "blocked", "review"]},
+                "title": #{"type": "string"},
+                "description": #{
+                    "type": "string",
+                    "description": "Replaces the markdown under the title, subtasks included; read the task first.",
+                },
+                "blocked_by": #{
+                    "type": ["array", "string"],
+                    "items": #{"type": "string"},
+                    "description": "Replaces the list of tasks this one waits for.",
+                },
+                "add_subtasks": #{"type": ["array", "string"], "items": #{"type": "string"}},
+            },
+        });
+
+    mcp::bind("task_review", "documents.markdown.review",
+        "Say the subtask you were sent from the board is finished. It is marked for the user's review with your note; the user ticks it off.",
+        #{
+            "type": "object",
+            "properties": #{"note": #{"type": "string", "description": "What you did and what the user should check."}},
+            "required": ["note"],
+        });
+}

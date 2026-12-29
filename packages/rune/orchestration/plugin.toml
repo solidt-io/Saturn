@@ -1,0 +1,12 @@
+api = 1
+id = "orchestration"
+name = "Orchestration"
+version = "1.1.0"
+description = "Delegate a change, run the first configured suite and request a read-only review."
+grants = ["workflows.define", "agents.delegate", "tests.run", "mcp.publish", "mcp.standard", "mcp.instructions", "agents.control", "sessions.read", "usage.read", "workflows.run", "ui.views"]
+views = ["workers"]
+
+[entry]
+ui = "ui.rn"
+mcp = "mcp.rn"
+workflows = "workflows.rn"

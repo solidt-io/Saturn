@@ -1,0 +1,20 @@
+// The page ID chooses a navigation destination, not a database or RPC.
+pub fn layout() {
+    ui::panel("tasks", "Shortlist", "board", "all",
+        ui::column([
+            ui::style("heading", ui::text("Next up")),
+            ui::row([
+                ui::input("title", "One thing to finish"),
+                ui::submit("Add item", "add", #{title: "input.title"}),
+            ]),
+            ui::when("empty", ui::style("muted", ui::text("Your list for this project is empty."))),
+            ui::list("items", "rows", ui::row([
+                ui::when("row.2", ui::style("pill", ui::text("Done"))),
+                ui::read("row.1"),
+                ui::spacer(),
+                ui::when("row.3", ui::submit("Finish", "toggle", #{id: "row.0", revision: "row.4"})),
+                ui::when("row.2", ui::submit("Reopen", "toggle", #{id: "row.0", revision: "row.4"})),
+            ])),
+        ])
+    )
+}

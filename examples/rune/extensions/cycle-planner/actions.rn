@@ -1,0 +1,45 @@
+pub fn setup() {
+    saturn::command("board", "Show planner and next destinations", board);
+    saturn::command("cycles", "Show cycles and cards", cycles);
+    saturn::command("create", "Create a cycle", create);
+    saturn::command("add", "Add a card", add);
+    saturn::command("move", "Move a card", move_card);
+}
+
+pub async fn cycles(ctx) {
+    let list = sql::query("planner",
+        "SELECT c.id, c.name, t.id, t.title, t.position FROM cycles c LEFT JOIN cards t ON c.id=t.cycle_id ORDER BY c.id, t.position, t.id LIMIT 400",
+        []).await?;
+    Ok(list.rows)
+}
+
+// Include the next destination in the read-only projection so another
+// window cannot silently retarget a move after the user made a choice.
+pub async fn board(ctx) {
+    let list = sql::query("planner",
+        "SELECT c.id, c.name, t.id, t.title, t.position, n.id, n.name, (SELECT COALESCE(MAX(position),0)+1 FROM cards WHERE cycle_id=n.id) FROM cycles c LEFT JOIN cards t ON c.id=t.cycle_id LEFT JOIN cycles n ON n.id=COALESCE((SELECT MIN(id) FROM cycles WHERE id>c.id), (SELECT MIN(id) FROM cycles WHERE id<c.id)) ORDER BY c.id, t.position, t.id LIMIT 400",
+        []).await?;
+    Ok(list.rows)
+}
+
+pub async fn create(ctx) {
+    let result = sql::query("planner", "INSERT INTO cycles(name) VALUES (?)", [ctx.args.name]).await?;
+    Ok(result.lastInsertId)
+}
+
+pub async fn add(ctx) {
+    let result = sql::query("planner",
+        "INSERT INTO cards(cycle_id,title,position) VALUES (?,?,(SELECT COALESCE(MAX(position),0)+1 FROM cards WHERE cycle_id=?))",
+        [ctx.args.cycle, ctx.args.title, ctx.args.cycle]).await?;
+    Ok(result.lastInsertId)
+}
+
+pub async fn move_card(ctx) {
+    let edits = sql::transaction("planner", [
+        #{ sql: "UPDATE cards SET position=position+1 WHERE cycle_id=? AND position>=? AND EXISTS (SELECT 1 FROM cards WHERE id=?)",
+           params: [ctx.args.cycle, ctx.args.position, ctx.args.id] },
+        #{ sql: "UPDATE cards SET cycle_id=?,position=? WHERE id=?",
+           params: [ctx.args.cycle, ctx.args.position, ctx.args.id] }
+    ]).await?;
+    Ok(edits[1].changes)
+}

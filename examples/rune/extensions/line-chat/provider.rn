@@ -1,0 +1,23 @@
+// A CLI receives exactly one JSON object per line. Replace cat in the
+// manifest and adapt the write/message pair to your CLI's schema.
+pub fn step(state, event) {
+    let output = [];
+    match event.kind {
+        "check" => (),
+        "probe" => output.push(#{kind:"catalog", models:[#{id:"echo", label:"Offline echo"}]}),
+        "open" => {
+            if event.model == "" || event.model == "echo" {
+                output.push(#{kind:"ready", model:"Offline echo"});
+            } else {
+                output.push(#{kind:"error", message:"Choose the echo model."});
+            }
+        },
+        "send" => output.push(#{kind:"write", message:#{text:event.text}}),
+        "message" => {
+            output.push(#{kind:"delta", id:"reply", text:event.message.text});
+            output.push(#{kind:"finish"});
+        },
+        _ => output.push(#{kind:"error", message:"Unsupported event."}),
+    };
+    [state, output]
+}

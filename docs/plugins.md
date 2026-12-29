@@ -1,6 +1,6 @@
 # Plugins, themes and keys
 
-Desktop plugins and themes, plus keyboard shortcuts and custom bindings.
+This page describes the classic desktop. For the native desktop, see [Rune UI plugins and themes](rune-plugins.md). Settings → Plugins in Rune UI lists both kinds of package and indicates which client runs each one.
 
 ## Plugins
 

@@ -1,11 +1,14 @@
 pub mod agents;
 pub mod argv;
+pub mod checkpoint;
 pub mod config;
 pub mod env;
 pub mod git;
 pub mod images;
+pub mod meter;
 pub mod pair;
 pub mod paths;
 pub mod protocol;
+mod reasoning;
 pub mod token;
 pub mod update;

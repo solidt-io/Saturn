@@ -1,0 +1,4 @@
+pub fn layout() {
+    ui::provide("view.tasks", ui::native());
+    ui::spacer()
+}

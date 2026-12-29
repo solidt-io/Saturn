@@ -1,0 +1,57 @@
+// Saturn workspace. Change this file while running with --ui ui.rn.
+// Each named slot owns its state. Moving it keeps the conversation and open files.
+pub fn layout() {
+    ui::color("background", 0x101113);
+    ui::color("surface_start", 0x1c1c28);
+    ui::color("rail_start", 0x232236);
+    ui::color("side", 0x0b0c0e);
+    ui::color("panel", 0x20212a);
+    ui::color("text", 0xf3f5f7);
+    ui::color("muted", 0xb7bdc6);
+    ui::color("dim", 0x9099a5);
+    ui::color("ink", 0x8a7ae2);
+    ui::color("accent", 0xb8aff9);
+    ui::color("selected", 0x3d3b58);
+    ui::color("bubble", 0x303046);
+    ui::size("titlebar_height", 48);
+    ui::size("tabs_height", 41);
+    ui::size("caption_height", 31);
+    ui::size("split", 50);
+    ui::size("message_width", 736);
+    ui::size("sidebar_font", 13);
+    ui::size("chat_font", 14);
+    ui::size("code_font", 13);
+    ui::label("brand", "Saturn");
+    ui::label("main_chat", "Main chat");
+    ui::label("editor", "Editor");
+    ui::label("new_thread", "New thread");
+
+    ui::bind("mod+shift+p", "search");
+    ui::bind("mod+n", "new_thread");
+    ui::bind("mod+e", "editor");
+    ui::bind("mod+b", "toggle_sidebar");
+    ui::bind("mod+shift+r", "reload");
+    ui::bind("mod+,", "settings");
+
+    ui::nav("board", "Tasks", "tasks");
+    ui::nav("sparkle", "Bots", "bots");
+    ui::nav("forge", "Code review", "review");
+    ui::nav("wiki", "LLM Wiki", "wiki");
+    ui::nav("skills", "Skills", "skills");
+
+    ui::tool("more", "Session actions", "more");
+    ui::tool("terminal", "Split terminal", "terminal");
+    ui::tool("pencil", "Editor", "editor");
+    ui::tool("device", "Emulator", "device");
+    ui::tool("canvas", "Design canvas", "design");
+    ui::tool("inspector", "Inspector", "inspector");
+
+    ui::row([
+        ui::width(270, ui::slot("sidebar")),
+        ui::column([
+            ui::slot("titlebar"),
+            ui::slot("tabs"),
+            ui::row([ui::slot("chat"), ui::slot("editor")]),
+        ]),
+    ])
+}

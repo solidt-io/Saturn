@@ -9,6 +9,7 @@ mod native;
 mod shortcuts;
 mod ui;
 mod voice;
+mod workspace_export;
 
 use std::rc::Rc;
 use std::sync::Mutex;
@@ -133,6 +134,7 @@ fn main() -> anyhow::Result<()> {
     );
     let webview = WebViewBuilder::new()
         .with_background_color((15, 17, 21, 255))
+        .with_initialization_script_for_main_only(workspace_export::INIT,true)
         .with_devtools(true)
         .with_custom_protocol(ui::SCHEME.into(), move |_, req| serve(&dist, &req))
         // The page never leaves Saturn; a web link it tries to follow opens in the browser instead.
@@ -152,6 +154,11 @@ fn main() -> anyhow::Result<()> {
                 return;
             }
             match serde_json::from_str::<Call>(req.body()) {
+                Ok(call) if call.method=="workspace.exportV1" => {
+                    if let Err(e)=workspace_export::write(&saturn_base::paths::paths().state,call.params){
+                        eprintln!("saturn-desktop: workspace migration: {e:#}");
+                    }
+                }
                 Ok(call) => dispatch(call, &proxy, &parent),
                 Err(e) => eprintln!("saturn-desktop: bad host request: {e}"),
             }

@@ -24,13 +24,19 @@ use crate::log::{ItemBuffer, Items};
 /// The Saturn MCP server, as JSON, for the extension that registers it in Pi.
 const MCP_ENV: &str = "SATURN_PI_MCP";
 
-const EXTENSION: &str = include_str!("pi-extension.ts");
+const EXTENSION: &str = include_str!("pi-extension.js");
 
 /// Use the same policy for RPC, fresh terminals and resumed sessions.
 pub fn pi_access_args(access: saturn_base::protocol::Access) -> anyhow::Result<Vec<String>> {
     let dir = saturn_base::paths::paths().state;
-    let file = dir.join("pi-saturn.ts");
-    if !std::fs::read_to_string(&file).is_ok_and(|c| c == EXTENSION) {
+    // Pi loads .js directly for both --mode rpc and interactive sessions.
+    // Keep an older installation's .ts file available to already running clients.
+    let file = dir.join("pi-saturn.js");
+    if !file
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == EXTENSION.len() as u64)
+        || !std::fs::read_to_string(&file).is_ok_and(|c| c == EXTENSION)
+    {
         std::fs::create_dir_all(&dir)?;
         let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
         std::io::Write::write_all(&mut tmp, EXTENSION.as_bytes())?;

@@ -1,0 +1,11 @@
+pub fn layout() {
+    ui::provide("status", ui::style("bar",ui::row([
+        ui::icon("folder"),
+        ui::value("project"),
+        ui::spacer(),
+        ui::icon("branch"),
+        ui::value("branch"),
+        ui::button("Plugins", "plugins"),
+    ])));
+    ui::spacer()
+}

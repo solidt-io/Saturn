@@ -1,0 +1,20 @@
+[package]
+name = "saturn-rune"
+description = "Local Rune command and event host for Saturn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+rune = "=0.14.2"
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+semver = "1"
+toml.workspace = true
+rustix = { version = "1", features = ["fs"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

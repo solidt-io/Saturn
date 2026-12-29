@@ -1,0 +1,48 @@
+// An independent keyboard-first window. Restoring ui.rn brings back the
+// standard workspace, with the same conversation, draft and connection.
+pub fn layout() {
+    ui::color("ink", 0x557ec8);
+    ui::color("accent", 0xa5ccff);
+    ui::color("selected", 0x253d5d);
+    ui::size("message_width", 820);
+    ui::size("code_font", 15);
+    ui::bind("mod+shift+p", "palette");
+    ui::bind("mod+i", "focus_input");
+    ui::bind("mod+shift+l", "layout.inspect");
+    ui::bind("mod+e", "editor");
+
+    ui::provide("sidebar", ui::style("rail", ui::column([
+        ui::row([ui::icon("sessions"), ui::style("heading", ui::text("Threads")), ui::spacer(),
+            ui::button("New", "composer")]),
+        ui::tabs("directory", ["Recent","Projects"], [
+            ui::list("recent", "sessions", ui::read("item.name")),
+            ui::list("repositories", "projects", ui::read("item.name")),
+        ]),
+        ui::button("Command palette", "palette"),
+        ui::button("Layout", "settings:layout"),
+    ])));
+    ui::provide("message", ui::style("section", ui::column([
+        ui::row([ui::style("pill", ui::read("message.role")),ui::spacer()]),
+        ui::markdown("message.text"),
+    ])));
+    ui::provide("composer", ui::column([
+        ui::style("inset",ui::row([
+            ui::icon("sparkle"), ui::style("accent",ui::read("agent")), ui::spacer(),
+            ui::style("caption",ui::text("Ctrl + I   Focus")),
+        ])),
+        ui::native(),
+    ]));
+    ui::provide("status", ui::style("bar",ui::row([
+        ui::icon("terminal"), ui::value("machine"), ui::value("branch"),
+        ui::spacer(), ui::when("pending",ui::row([ui::text("Pending"), ui::read("pending")])),
+        ui::button("Inspect", "layout.inspect"),
+    ])));
+    ui::disable("inspector");
+    ui::column([
+        ui::row([ui::width(250, ui::slot("sidebar")),ui::column([
+            ui::row([ui::value("project"),ui::value("thread"),ui::spacer(),
+                ui::button("Plugins", "plugins"),ui::button("Editor", "editor")]),
+            ui::row([ui::slot("chat"),ui::slot("editor")]),
+        ])])
+    ])
+}

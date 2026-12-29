@@ -14,7 +14,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-const WEB: &[(&str, &str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/web.rs"));
+mod assets;
 const USAGE: &str = "saturn-spaces [--data DIR] init NAME | invite MEMBER | revoke MEMBER | members | serve [IP:PORT]";
 
 async fn headers(req: Request, next: Next) -> Response {
@@ -67,21 +67,10 @@ async fn main() -> Result<()> {
             ensure!(hub.settings()?.enabled, "Run init NAME first");
             let addr: SocketAddr = bind.unwrap_or("127.0.0.1:7490").parse()?;
             let listener = tokio::net::TcpListener::bind(addr).await?;
-            let mut router = Router::new()
+            let router = Router::new()
                 .route("/health", get(|| async { "ok" }))
                 .merge(api::router(Arc::new(Mutex::new(hub))));
-            if WEB.is_empty() {
-                eprintln!(
-                    "API only. Set SATURN_SPACES_UI at build time to include the web client."
-                );
-            }
-            for &(path, mime, bytes) in WEB {
-                let route = get(move || async move { ([(header::CONTENT_TYPE, mime)], bytes) });
-                if path == "/index.html" {
-                    router = router.route("/", route.clone());
-                }
-                router = router.route(path, route);
-            }
+            let router = assets::add(router);
             eprintln!("Spaces listening at http://{}", listener.local_addr()?);
             axum::serve(listener, router.layer(middleware::from_fn(headers))).await?;
         }

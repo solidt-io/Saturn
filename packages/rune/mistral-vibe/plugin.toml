@@ -1,0 +1,20 @@
+api = 1
+id = "mistral-vibe"
+name = "Mistral Vibe"
+version = "1.0.0"
+description = "Use models from your signed-in Vibe catalog, including DeepSeek when your plan offers it. Install mistral-vibe and sign in with your Mistral account in vibe first. The separate vibe ACP agent remains available."
+grants = ["providers.launch", "providers.mcp"]
+
+[entry]
+provider = "vibe.rn"
+
+[provider]
+protocol = 1
+framing = "jsonrpc"
+# Vibe 3.2.9 shares account lookup results for ten seconds within a process.
+# Reopen the same session if the next turn falls inside that reuse window.
+reuse_delay_ms = 10500
+program = "vibe-app-server"
+args = ["--disable-external-monitoring"]
+env = ["VIBE_HOME", "VIBE_TOKEN_STORE", "VIBE_AUTH_MECHANISM", "VIBE_CLI_OIDC_ENABLED"]
+capabilities = ["preflight", "models", "effort", "images", "interrupt", "steer", "resume", "approvals", "questions", "usage", "mcp", "auto", "full"]

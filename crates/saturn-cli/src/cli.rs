@@ -8,8 +8,8 @@ use saturn_base::config::load_config;
 use saturn_base::pair::{local_only, pair_link, reach_url};
 use saturn_base::paths::{Paths, normalize, paths};
 use saturn_base::protocol::{
-    Build, InstallMethod, UpdateJobState, UpdateStatus,
-    Hello, Project, Session, SessionHit, ImportResult, SettleResult, TestRun, TestStatus, Usage, WikiStatus,
+    Build, Hello, ImportResult, InstallMethod, Project, RuneRun, Session, SessionHit, SettleResult,
+    TestRun, TestStatus, UpdateJobState, UpdateStatus, Usage, WikiStatus,
 };
 use saturn_base::token::read_token;
 use serde_json::{Map, Value, json};
@@ -21,13 +21,29 @@ use crate::mcp::serve_mcp;
 pub const HELP: &str = "saturn — terminal-first workspace
 
 usage:
-  saturn daemon [--host H] [--port P]   run saturnd in the foreground
+  saturn desktop [--rune | --legacy]      launch the preferred desktop
+  saturn desktop --status | --check | --set-default rune|legacy
+  saturn daemon [--host H] [--port P] [--no-rune]
+                                         run saturnd in the foreground
+  saturn rune status|list|reload|check|help         inspect or reload personal scripts
+  saturn rune run <id> --session <id>    run a command in a specific session
+  saturn package list|inspect <id>       inspect Rune packages on this machine
+  saturn package install|upgrade|enable|disable|uninstall <id> [--approve HASH]
+  saturn package profile standard|minimal [--approve HASH]
+  saturn package run <id> <command> [--workspace ID] [--args JSON]
+  saturn package storage list           inspect managed stores and backups
+  saturn provider list [--refresh]       list agents and their available models
+  saturn provider check <id> [--cases FILE]  test a Rune adapter without launching its CLI
+  saturn workflow list|reload           inspect orchestration packages
+  saturn workflow run|preview <id> --session <id> --prompt <text> [--worktree]
+  saturn workflow get|cancel|resume <run-id> or runs --session <id>
   saturn status                          daemon, machine and plan usage
   saturn projects                        list projects
   saturn add <dir...> [--name N]         add a project with one or more repos
   saturn ls [--archived]                 list sessions
   saturn search <words> [-p project]     search all sessions, including settled ones
-  saturn settle [id] [--notes TEXT]      summary to the project wiki, then archive (default: this session)
+  saturn settle [id] [--notes TEXT] [--dry-run]
+                                         preview or save a wiki summary and archive this session
   saturn import t3 [--dry-run] [--from FILE]
                                          bring over T3 Code's threads; T3 itself is only read
   saturn new [-a agent] [-m model] [-p project] [-b branch] <prompt>
@@ -47,7 +63,8 @@ usage:
   saturn update <channel>                install nightly, stable, main, pr <n> or branch <name>, then restart saturnd
   saturn update --rollback               go back to the install before the last one
   saturn update --agent <name>           update an agent CLI (claude, codex, pi, gemini, opencode)
-  saturn mcp [--parent id]               MCP server for delegating to other agents and for the board (default: this session)
+  saturn mcp [--parent id]               serve this session's selected MCP profile over stdio
+  saturn mcp profile inspect|set|reset|role|reset-role|decide [--parent id]
 
 env: SATURN_URL and SATURN_TOKEN point the CLI at another machine.";
 
@@ -230,12 +247,26 @@ pub fn usage_lines(u: &Usage, now: i64) -> Vec<String> {
         .flat_map(|p| p.windows.iter().map(|w| w.label.chars().count()))
         .fold(12, usize::max);
     let mut out = Vec::new();
+    if u.plans.is_empty() {
+        out.push("No plan limits reported.".into());
+    }
     for p in &u.plans {
         if let Some(e) = p.error.as_deref().filter(|e| !e.is_empty()) {
             out.push(format!("{} {e}", pad_end(&p.label, name)));
-            continue;
+        } else if p.windows.is_empty() {
+            out.push(format!("{} No usage reported.",pad_end(&p.label,name)));
+        }
+        if let Some(billing) = p.billing_notice() {
+            out.push(format!("{} {billing}", pad_end(&p.label, name)));
         }
         for w in &p.windows {
+            use saturn_base::meter::WindowState;
+            let status=w.state_at(now);
+            if status!=WindowState::Current {
+                let message=if status==WindowState::Expired {"window expired"}else{"usage unavailable"};
+                out.push(format!("{} {} {message}",pad_end(&p.label,name),pad_end(&w.label,span)));
+                continue;
+            }
             let reset = w
                 .resets_at
                 .filter(|r| *r != 0)
@@ -548,6 +579,14 @@ pub async fn run(
     };
     match cmd.as_str() {
         "daemon" => return daemon(args),
+        "package" if args.first()==Some("new") => {
+            let [_,id,rest @ ..]=args.0.as_slice() else{anyhow::bail!("saturn package new <id> [panel|storage|planner|component|workflow|mcp|provider]")};
+            let kind=match rest{[]=>"panel",[kind]=>kind.as_str(),_=>anyhow::bail!("Expected one package template")};
+            let folder=saturn_tools::starter::create(&ctx.paths.config,id,kind)?;
+            say!(out,"{}",folder.display());
+            return Ok(0);
+        }
+        "desktop" => return crate::desktop::run(args.0, ctx, out),
         "token" => {
             let (url, token) = remote(ctx)?;
             say!(out, "url   {url}\ntoken {token}");
@@ -596,6 +635,12 @@ pub async fn run(
                     anyhow::anyhow!("saturn mcp runs inside a session, or with --parent <id>")
                 })?;
             let c = connect(ctx).await?;
+            if args.first() == Some("profile") {
+                args.shift();
+                let result = crate::mcp::command(&args.0, &parent, &c, out).await;
+                c.close();
+                return result;
+            }
             let r = serve_mcp(
                 &c,
                 &parent,
@@ -631,7 +676,11 @@ fn short(commit: &str) -> &str {
 }
 
 fn build_line(b: &Build) -> String {
-    let dirty = if b.dirty { " (with uncommitted changes)" } else { "" };
+    let dirty = if b.dirty {
+        " (with uncommitted changes)"
+    } else {
+        ""
+    };
     match &b.channel {
         Some(ch) => format!("{}{dirty} from {ch}", short(&b.commit)),
         None => format!("{}{dirty}", short(&b.commit)),
@@ -641,21 +690,37 @@ fn build_line(b: &Build) -> String {
 pub fn update_lines(s: &UpdateStatus) -> Vec<String> {
     let mut out = vec![format!(
         "Saturn {} · channel {}",
-        s.current.as_ref().map(build_line).unwrap_or_else(|| "(not an installed build)".into()),
+        s.current
+            .as_ref()
+            .map(build_line)
+            .unwrap_or_else(|| "(not an installed build)".into()),
         s.channel
     )];
     if let Some(e) = &s.error {
         out.push(format!("  {e}"));
     } else if let Some(l) = &s.latest {
         if s.available {
-            out.push(format!("  update: {} ({} new commits)", short(&l.commit), s.changes.len()));
-            out.extend(s.changes.iter().take(10).map(|c| format!("    {} {}", short(&c.commit), c.subject)));
+            out.push(format!(
+                "  update: {} ({} new commits)",
+                short(&l.commit),
+                s.changes.len()
+            ));
+            out.extend(
+                s.changes
+                    .iter()
+                    .take(10)
+                    .map(|c| format!("    {} {}", short(&c.commit), c.subject)),
+            );
         } else {
             out.push("  up to date".into());
         }
     }
     if let Some(j) = &s.job {
-        let what = if j.rollback { "rollback".to_string() } else { j.channel.clone().unwrap_or_default() };
+        let what = if j.rollback {
+            "rollback".to_string()
+        } else {
+            j.channel.clone().unwrap_or_default()
+        };
         let state = match j.state {
             UpdateJobState::Running => "running".to_string(),
             UpdateJobState::Installed if j.restarted => "installed".to_string(),
@@ -670,7 +735,9 @@ pub fn update_lines(s: &UpdateStatus) -> Vec<String> {
     for a in &s.agents {
         let have = a.current.as_deref().unwrap_or("?");
         let line = match (&a.latest, a.available, a.method) {
-            (Some(l), true, InstallMethod::Nix) => format!("{have} → {l} (from Nix; update it in your Nix config)"),
+            (Some(l), true, InstallMethod::Nix) => {
+                format!("{have} → {l} (from Nix; update it in your Nix config)")
+            }
             (Some(l), true, _) => format!("{have} → {l}: saturn update --agent {}", a.name),
             _ => have.to_string(),
         };
@@ -691,7 +758,9 @@ async fn update(args: &mut Args, ctx: &Ctx, out: &mut (dyn Write + Send)) -> any
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let s: UpdateStatus = c.call_as("update.status", json!({})).await?;
-            let Some(a) = s.agents.iter().find(|a| a.name == name) else { break };
+            let Some(a) = s.agents.iter().find(|a| a.name == name) else {
+                break;
+            };
             if !a.updating {
                 match &a.error {
                     Some(e) => anyhow::bail!("{e}"),
@@ -712,17 +781,30 @@ async fn update(args: &mut Args, ctx: &Ctx, out: &mut (dyn Write + Send)) -> any
         return Ok(0);
     }
     let started = if rollback {
-        c.call_as::<UpdateStatus>("update.rollback", json!({})).await
+        c.call_as::<UpdateStatus>("update.rollback", json!({}))
+            .await
     } else {
-        c.call_as::<UpdateStatus>("update.run", json!({ "channel": channel })).await
+        c.call_as::<UpdateStatus>("update.run", json!({ "channel": channel }))
+            .await
     };
     started?;
-    say!(out, "{}", if rollback { "Going back to the previous build…" } else { "Updating…" });
+    say!(
+        out,
+        "{}",
+        if rollback {
+            "Going back to the previous build…"
+        } else {
+            "Updating…"
+        }
+    );
     let mut last = String::new();
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let Ok(s) = c.call_as::<UpdateStatus>("update.status", json!({})).await else {
-            say!(out, "saturnd is restarting; `saturn update` shows the result.");
+            say!(
+                out,
+                "saturnd is restarting; `saturn update` shows the result."
+            );
             break;
         };
         if let Some(l) = s.log.last().filter(|l| **l != last) {
@@ -758,6 +840,36 @@ async fn command(
 ) -> anyhow::Result<i32> {
     let now = now_ms();
     match cmd {
+        "package" => return crate::packages::command(&args.0, c, out).await,
+        "provider" => return crate::packages::provider(&args.0, c, out).await,
+        "workflow" => return crate::workflows::command(&args.0, c, out).await,
+        "rune" => {
+            let session = args.opt(&["--session"]);
+            let (method, params) = match (args.0.as_slice(), session) {
+                ([op], None) if op == "status" => ("rune.status", json!({})),
+                ([op], None) if op == "list" => ("rune.commands", json!({})),
+                ([op], None) if op == "reload" => ("rune.reload", json!({})),
+                ([op], None) if op == "check" => ("rune.check", json!({})),
+                ([op], None) if op == "help" => ("rune.help", json!({})) ,
+                ([op, id], Some(sid)) if op == "run" => (
+                    "rune.run",
+                    serde_json::to_value(RuneRun {
+                        desktop: false,
+                        id: id.clone(),
+                        session_id: sid,
+                        revision: None,
+                    })?,
+                ),
+                _ => anyhow::bail!(
+                    "usage: saturn rune status|list|reload|check|help or saturn rune run <id> --session <id>"
+                ),
+            };
+            let result = c.call(method, params).await?;
+            say!(out, "{}", serde_json::to_string_pretty(&result)?);
+            if method == "rune.reload" && result["error"].is_string() {
+                return Ok(1);
+            }
+        }
         "status" => {
             let h: Hello = c.call_as("hello", json!({})).await?;
             say!(
@@ -832,15 +944,23 @@ async fn command(
             }
         }
         "settle" => {
+            let dry_run = args.has("--dry-run");
+            let has_notes = args.0.iter().any(|a| a == "--notes");
             let notes = args.opt(&["--notes"]);
-            let sid = match args.first() {
-                Some(s) => s.to_string(),
-                None => ctx.need_session()?,
+            anyhow::ensure!(!has_notes || notes.is_some(), "--notes requires text");
+            let sid = match args.0.as_slice() {
+                [s] if !s.starts_with('-') => s.clone(),
+                [] => ctx.need_session()?,
+                _ => anyhow::bail!("usage: saturn settle [id] [--notes TEXT] [--dry-run]"),
             };
             let r: SettleResult = c
                 .call_as(
                     "sessions.settle",
-                    params(&[("id", Some(sid.into())), ("notes", some(notes))]),
+                    params(&[
+                        ("id", Some(sid.into())),
+                        ("notes", some(notes)),
+                        ("dryRun", dry_run.then(|| true.into())),
+                    ]),
                 )
                 .await?;
             let writing = if r.summarizer.as_deref().is_some_and(|s| !s.is_empty()) {
@@ -848,14 +968,24 @@ async fn command(
             } else {
                 ""
             };
-            say!(out, "settled to {}{writing}", r.path);
+            if dry_run {
+                say!(out, "would settle to {}", r.path);
+            } else {
+                say!(out, "settled to {}{writing}", r.path);
+            }
         }
         "import" => {
-            if args.first() != Some("t3") {
+            if args.shift().as_deref() != Some("t3") {
                 anyhow::bail!("import from where? e.g. saturn import t3 --dry-run");
             }
             let dry_run = args.has("--dry-run");
-            let path = args.opt(&["--from"]).map(|p| ctx.resolve(&p));
+            let path = match args.0.as_slice() {
+                [flag, file] if flag == "--from" && !file.is_empty() && !file.starts_with('-') => {
+                    Some(ctx.resolve(file))
+                }
+                [] => None,
+                _ => anyhow::bail!("usage: saturn import t3 [--dry-run] [--from FILE]"),
+            };
             let r: ImportResult = c
                 .call_as(
                     "import.t3",
@@ -1002,34 +1132,44 @@ async fn command(
 }
 
 fn import_lines(r: &ImportResult) -> Vec<String> {
+    // External titles and paths must be inert on a terminal, including OSC and newlines.
+    let label = |value: &str| value.replace(char::is_control, " ");
     let mut out: Vec<String> = r
         .projects
         .iter()
         .map(|p| {
             let path = p.repos.first().map_or("", |r| r.path.as_str());
-            format!("project  {}  {path}", p.name)
+            format!("project  {}  {}", label(&p.name), label(path))
         })
         .collect();
     out.extend(r.threads.iter().map(|t| {
         format!(
             "{}  {}  {}  {}{}",
             if t.settled { "settled" } else { "open   " },
-            t.project,
-            t.agent,
-            t.title,
+            label(&t.project),
+            label(&t.agent),
+            label(&t.title),
             if t.resumes { "" } else { "  (text only)" }
         )
     }));
     let open = r.threads.iter().filter(|t| !t.settled).count();
     out.push(format!(
-        "{} {} threads ({open} open, {} settled), {} already here",
-        if r.dry_run { "would import" } else { "imported" },
+        "{} {} {} ({open} open, {} settled), {} already here",
+        if r.dry_run {
+            "would import"
+        } else {
+            "imported"
+        },
         r.threads.len(),
+        if r.threads.len() == 1 { "thread" } else { "threads" },
         r.threads.len() - open,
         r.existing
     ));
     if !r.dry_run && open > 0 {
-        out.push("Continue each open thread in one app only: both would write to the same conversation.".into());
+        out.push(
+            "Continue each open thread in one app only: both would write to the same conversation."
+                .into(),
+        );
     }
     out
 }
@@ -1079,6 +1219,8 @@ mod tests {
 
     async fn daemon() -> Fake {
         Fake::start("tok", |method, p| match method {
+            "rune.run" => Reply::ok(json!({"message":p["sessionId"]})),
+            "rune.reload" => Reply::ok(json!({"error":"bad edit"})),
             "projects.list" => Reply::ok(json!([project("p1", "demo", "/x/app"), project("p2", "other", "/y")])),
             "projects.add" => Reply::ok(project("p3", p["name"].as_str().unwrap_or("x"), "/z")),
             "sessions.list" => Reply::ok(json!([session("s1", json!({})), session("s2", json!({ "projectId": "gone", "branch": null, "status": "running", "kind": "shell", "title": "zsh" }))])),
@@ -1086,6 +1228,10 @@ mod tests {
                 { "session": session("s1", json!({ "settledAt": 5, "summaryPath": "/w/projects/demo/sessions/a.md" })), "snippet": "the \u{1}token\u{2}\n  bucket" },
                 { "session": session("s2", json!({ "archived": true })), "snippet": null },
             ])),
+            "import.t3" => Reply::ok(json!({
+                "dryRun":p["dryRun"], "source":p["path"], "existing":2, "projects":[],
+                "threads":[{"id":"t3-first","title":"Moved\n\u{1b}[2J","project":"demo","agent":"claude","settled":true,"resumes":false}]
+            })),
             "sessions.settle" => Reply::ok(json!({ "session": session("s1", json!({})), "path": "/w/a.md", "summarizer": "claude" })),
             "compose.start" | "editor.open" | "wiki.maintain" => Reply::ok(session("s9", json!({ "title": "New one" }))),
             "sessions.create" => Reply::ok(session("s8", json!({ "kind": "shell", "cwd": "/x/app" }))),
@@ -1125,7 +1271,10 @@ mod tests {
         let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         assert_eq!(channel_arg(&[]), None);
         assert_eq!(channel_arg(&w("pr 12")).as_deref(), Some("pr:12"));
-        assert_eq!(channel_arg(&w("branch fix/x")).as_deref(), Some("branch:fix/x"));
+        assert_eq!(
+            channel_arg(&w("branch fix/x")).as_deref(),
+            Some("branch:fix/x")
+        );
         assert_eq!(channel_arg(&w("nightly")).as_deref(), Some("nightly"));
     }
 
@@ -1143,7 +1292,11 @@ mod tests {
             current: Some(build("aaaaaaaaaaaa", Some("nightly"))),
             latest: Some(build("bbbbbbbbbbbb", None)),
             available: true,
-            changes: vec![saturn_base::protocol::Change { commit: "bbbbbbbbbbbb".into(), time: 2, subject: "Add a thing".into() }],
+            changes: vec![saturn_base::protocol::Change {
+                commit: "bbbbbbbbbbbb".into(),
+                time: 2,
+                subject: "Add a thing".into(),
+            }],
             previous: Some(build("cccccccccccc", Some("main"))),
             checked: Some(3),
             checking: false,
@@ -1419,10 +1572,16 @@ mod tests {
         );
         let (res, out) = saturn(&ctx, &["usage", "limits"]).await;
         res.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["plans"][0]["windows"][0]["remaining"], 87.5);
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap()["plans"][0]["windows"][0]["remaining"],
+            87.5
+        );
         let (res, out) = saturn(&ctx, &["usage", "tokens", "--until", "1970-01-01"]).await;
         res.unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["total"]["processed"], 1050);
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap()["total"]["processed"],
+            1050
+        );
         saturn(&ctx, &["usage", "--refresh"]).await.0.unwrap();
         assert_eq!(
             fake.calls()
@@ -1433,6 +1592,28 @@ mod tests {
                 .1,
             json!({ "refresh": true })
         );
+    }
+
+    #[tokio::test]
+    async fn rune_commands_require_an_explicit_session_and_report_failed_edits() {
+        let fake = daemon().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx(&fake, tmp.path());
+        assert!(
+            saturn(&ctx, &["rune", "run", "user.retry"])
+                .await
+                .0
+                .is_err()
+        );
+        let (r, out) = saturn(&ctx, &["rune", "run", "user.retry", "--session", "s2"]).await;
+        assert_eq!(r.unwrap(), 0);
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            json!({"message":"s2"})
+        );
+        let (r, out) = saturn(&ctx, &["rune", "reload"]).await;
+        assert_eq!(r.unwrap(), 1);
+        assert!(out.contains("bad edit"));
     }
 
     #[tokio::test]
@@ -1449,6 +1630,35 @@ mod tests {
         let (r, out) = saturn(&ctx, &["test"]).await;
         assert_eq!(r.unwrap(), 1);
         assert!(out.starts_with("running unit: pnpm test\n✗ unit"));
+    }
+
+    #[tokio::test]
+    async fn preview_settle_and_import_without_accidentally_running_them() {
+        let fake = daemon().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx(&fake, tmp.path());
+        let (r, out) = saturn(&ctx, &["settle", "--notes", "preserve", "s9", "--dry-run"]).await;
+        assert_eq!(r.unwrap(), 0);
+        assert_eq!(out, "would settle to /w/a.md\n");
+        let (r, out) = saturn(&ctx, &["import", "t3", "--dry-run", "--from", "../test.db"]).await;
+        assert_eq!(r.unwrap(), 0);
+        assert!(!out.contains('\u{1b}'));
+        assert!(out.contains("would import 1 thread (0 open, 1 settled), 2 already here"));
+        for invalid in [
+            &["import","t3","--from"][..], &["import","t3","--dryrun"],
+            &["settle","--notes","--dry-run"], &["settle","s9","--dryrun"],
+        ] {
+            assert!(saturn(&ctx,invalid).await.0.is_err());
+        }
+        let calls = fake.calls();
+        let requests: Vec<_> = calls.iter()
+            .filter(|(m, _)| matches!(m.as_str(), "sessions.settle" | "import.t3"))
+            .map(|(_, p)| p.clone())
+            .collect();
+        assert_eq!(requests, [
+            json!({"id":"s9","notes":"preserve","dryRun":true}),
+            json!({"path":"/x/app/test.db","dryRun":true}),
+        ]);
     }
 
     #[tokio::test]

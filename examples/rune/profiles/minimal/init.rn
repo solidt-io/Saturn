@@ -1,0 +1,15 @@
+pub fn setup(){
+    saturn::opt("keys.leader", "Ctrl+Space");
+    saturn::map("<leader>tr", "test.first");
+    saturn::map("<leader>e", "editor");
+    saturn::map("<leader>cc", "palette");
+    saturn::map("<leader>ps", "plugins");
+    saturn::replace("test.first", choose);
+}
+
+pub fn choose(ctx) {
+    for name in ctx.suites {
+        if name == "unit" { return saturn::tests::run(name); }
+    }
+    saturn::message("This project has no unit suite")
+}

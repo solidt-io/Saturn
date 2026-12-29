@@ -1,0 +1,18 @@
+// Ordering is configurable. Both checks need the implementation to exist first.
+pub fn setup() {
+    let flow = workflows::define("saturn.implement", "Implement, test and review");
+    flow.step("implement", "agents.delegate");
+    flow.step("test", "tests.first");
+    flow.requires("test", "implement");
+    flow.optional("test");
+    flow.step("review", "agents.review");
+    flow.configure("review", "instructions", "Review the requested change. Report concrete issues with file paths and line numbers. Do not edit files.");
+    flow.requires("review", "implement");
+    flow.optional("review");
+
+    let failure = workflows::define("saturn.review-failure", "Review a failing test");
+    failure.input("failure");
+    failure.isolate();
+    failure.step("review", "agents.review");
+    failure.configure("review", "instructions", "Review the requested change and selected test failure. Explain the cause with precise file and line references. Do not edit files.");
+}

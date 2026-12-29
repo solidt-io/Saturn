@@ -1,0 +1,508 @@
+// Vibe app-server protocol v1. Keep the CLI login and model selection in Vibe.
+// The plugin only holds the current connection's IDs and small display records.
+use provider::get;
+use provider::present;
+
+fn call(key, method, params) {
+    #{kind:"call", key:key, method:method, params:params}
+}
+
+fn fail(text) { #{kind:"error", message:text} }
+
+fn policy(access) {
+    match access {
+        "full" => "auto-approve",
+        "auto" => "smart-approve",
+        _ => "ask",
+    }
+}
+
+fn contains(list, wanted) {
+    for value in list { if value == wanted { return true; } }
+    false
+}
+
+fn available(model) {
+    get(model, "source", "") == "catalog" &&
+        !present(get(model, "requires", ())) &&
+        !present(get(model, "missingApiKey", ()))
+}
+
+fn catalog(s, config, out) {
+    let list = [];
+    let selected = false;
+    let locked = false;
+    let wanted = get(s.opts, "model", "");
+    if wanted == "" { wanted = config.activeModel.alias; }
+    for model in config.models {
+        if available(model) {
+            let levels = get(model, "thinkingLevels", []);
+            list.push(#{id:model.alias, label:get(model, "displayName", model.alias), efforts:levels,
+                images:get(model,"supportsImages",false)});
+            if wanted == model.alias {
+                selected = true;
+                s.levels = levels;
+            }
+        } else if model.alias == wanted {
+            locked = present(get(model,"requires",()));
+        }
+    }
+    if s.opts.kind == "probe" {
+        if list.len() == 0 {
+            out.push(#{kind:"catalog",models:[],message:"No eligible Vibe models. Sign in with your Mistral account in vibe and refresh the catalog."});
+        } else {
+            out.push(#{kind:"catalog",models:list});
+        }
+        return;
+    }
+    if !selected {
+        if locked {
+            out.push(fail("Vibe requires a higher plan for this model. Choose an available model."));
+        } else {
+            out.push(fail("Vibe does not offer this model in your signed-in catalog. Refresh models or sign in again."));
+        }
+        return;
+    }
+    if s.opts.effort != "default" && !contains(s.levels, s.opts.effort) {
+        out.push(fail("This Vibe model does not offer that reasoning level."));
+        return;
+    }
+    s.model = wanted;
+    let agent = #{cwd:s.opts.cwd, approvalPolicy:policy(s.opts.access), trustWorkspace:false};
+    if present(s.opts.mcp) {
+        let server = s.opts.mcp;
+        agent.insert("mcpServers", [#{transport:"stdio", name:server.name, command:server.command,
+            args:server.args, env:server.env}]);
+    }
+    let params = #{agentConfig:agent, historyLimit:1};
+    if s.opts.session == "" {
+        params.insert("model",wanted);
+        params.insert("sessionOnly",true);
+        if s.opts.effort != "default" { params.insert("reasoningEffort",s.opts.effort); }
+        out.push(call("open","session/start",params));
+    } else {
+        params.insert("sessionId",s.opts.session);
+        params.insert("interruptLeftTurn",true);
+        out.push(call("open","session/resume",params));
+    }
+}
+
+fn configure(s, out) {
+    if s.opts.session != "" {
+        let p = #{sessionId:s.session,modelAlias:s.model,sessionOnly:true};
+        if s.opts.effort != "default" { p.insert("reasoningEffort",s.opts.effort); }
+        out.push(call("model","config/model/write",p));
+    } else {
+        out.push(call("verify","config/read",#{sessionId:s.session}));
+    }
+}
+
+fn subscription(account) {
+    if get(account,"status","")!="ready" {return false;}
+    let plan = get(get(account,"plan",#{}),"kind","");
+    if plan!="chat" && plan!="mistral_code" {return false;}
+    // An ordinary workspace API key is metered even when the same person
+    // also has a subscription. Never fall back to that credential.
+    let key = get(account,"apiKey",());
+    !present(key) || get(key,"scope","")=="vibe"
+}
+
+fn limits(account, out) {
+    let budget = get(account,"budget",());
+    // Every account check replaces the last snapshot. No budget means unknown.
+    if !present(budget) {
+        out.push(#{kind:"limits",windows:[]});
+        return;
+    }
+    let rows = [#{label:"month",used:budget.usagePercentage,resetsAt:get(budget,"resetAt",())}];
+    for w in get(budget,"windows",[]) {
+        rows.push(#{label:w.name,used:w.usagePercentage,resetsAt:get(w,"resetsAt",())});
+    }
+    out.push(#{kind:"limits",windows:rows,overageEnabled:get(budget,"paygEnabled",())});
+}
+
+fn reply(s,e,out) {
+    let r = e.result;
+    let key = e.key;
+    if key == "budget" {
+        if present(e.error) {
+            limits((),out);
+        } else if subscription(r.account) {
+            limits(r.account,out);
+        } else {
+            limits((),out);
+            out.push(fail("Vibe can no longer confirm your Mistral subscription. Check your login before sending another message."));
+        }
+        return;
+    }
+    if present(e.error) {
+        if key == "account" {limits((),out);}
+        let msg = get(e.error,"message","Vibe refused this operation.");
+        if key == "steer" {
+            out.push(#{kind:"notice",message: "Vibe did not accept the follow-up. Send it again after this turn."});
+        } else if key == "start" {
+            s.turn="";
+            s.sending=false;
+            out.push(#{kind:"finish",error:msg});
+        } else {
+            out.push(fail(msg));
+        }
+        return;
+    }
+    if key == "init" {
+        if get(r,"protocolVersion",0) != 1 {
+            out.push(fail("Install a Vibe release with app-server protocol v1."));
+            return;
+        }
+        if get(r,"cliAuthMechanism","") != "oidc" {
+            out.push(fail("Mistral Vibe needs a Mistral account sign-in. Run vibe and sign in through the browser. This plugin does not use a standalone API key."));
+            return;
+        }
+        out.push(#{kind:"notify",method:"initialized",params:#{}});
+        out.push(call("catalog","config/read",#{cwd:s.opts.cwd,refreshModelCatalog:get(s.opts,"refresh",true)}));
+    } else if key == "catalog" {
+        catalog(s,r.config,out);
+    } else if key == "open" {
+        let session = r.state.session;
+        if s.opts.session != "" && session.id != s.opts.session {
+            out.push(fail("Vibe returned another session during resume."));
+            return;
+        }
+        s.session = session.id;
+        let expected = policy(s.opts.access);
+        if get(session.approvalPolicy,"name","") != expected {
+            out.push(call("policy","session/approvalPolicy/update",#{sessionId:s.session,approvalPolicy:expected}));
+        } else { configure(s,out); }
+    } else if key == "policy" {
+        out.push(call("policy-check","session/read",#{sessionId:s.session,history:#{limit:1},turns:#{limit:1}}));
+    } else if key == "policy-check" {
+        if r.state.session.approvalPolicy.name != policy(s.opts.access) {
+            out.push(fail("Vibe did not apply the requested approval policy."));
+        } else {configure(s,out);}
+    } else if key == "model" {
+        out.push(call("verify","config/read",#{sessionId:s.session}));
+    } else if key == "verify" {
+        let model = r.config.activeModel;
+        let offered = false;
+        for entry in r.config.models {
+            if entry.alias == s.model && available(entry) { offered = true; }
+        }
+        if !offered || !available(model) || model.alias != s.model {
+            out.push(fail("Vibe selected a different model or account. No message was sent."));
+            return;
+        }
+        if s.opts.effort != "default" && model.thinking != s.opts.effort {
+            out.push(fail("Vibe did not apply the requested effort. No message was sent."));
+            return;
+        }
+        s.images = get(model,"supportsImages",false);
+        if s.hasImages && !s.images {
+            out.push(fail("This Vibe model cannot receive images. No message was sent."));
+            return;
+        }
+        s.label = get(model,"displayName",model.alias);
+        out.push(call("account","account/read",#{sessionId:s.session}));
+    } else if key == "account" {
+        let acct = r.account;
+        if !subscription(acct) {
+            limits((),out);
+            out.push(fail("Vibe could not confirm a Mistral subscription. Sign in through the browser in vibe and retry. No message was sent."));
+            return;
+        }
+        limits(acct,out);
+        let overage = get(get(acct,"budget",#{}),"paygEnabled",false);
+        if overage && !s.overage {
+            out.push(#{kind:"notice",message:"Pay-as-you-go is enabled in Mistral. Use beyond your included allowance may be billed."});
+        }
+        s.overage=overage;
+        if s.preflight != "" {
+            out.push(#{kind:"prepared",id:s.preflight});
+            s.preflight="";
+        } else {
+            out.push(#{kind:"ready",session:s.session,model:s.label,modelId:s.model});
+        }
+    } else if key == "start" {
+        if s.sending { started(s,r.turn,out); }
+    } else if key.starts_with("answer-") {
+        let id = get(s.answers,key,"");
+        if id != "" {
+            out.push(#{kind:"answered",id:id});
+            s.answers.remove(key);
+            s.callbacks.remove(id);
+        }
+    }
+}
+
+fn message(s, event) {
+    let parts = [];
+    if event.text != "" { parts.push(#{"type":"text",text:event.text}); }
+    for image in event.images {
+        parts.push(#{"type":"image",attachment:#{source:#{kind:"file",path:image.path},
+            alias:format!("image-{}", parts.len()),mimeType:image.mime}});
+    }
+    let params = #{sessionId:s.session,message:parts,clientUserMessageId:event.id,deliveryId:event.id};
+    if event.kind == "send" {return call("start","turn/start",params);}
+    params.insert("expectedTurnId",s.turn);
+    call("steer","turn/steer",params)
+}
+
+fn cancel(s) {
+    call("interrupt","turn/interrupt",#{sessionId:s.session,expectedTurnId:s.turn})
+}
+
+fn started(s,turn,out) {
+    if !s.sending || s.turn != "" {return;}
+    s.turn=turn.id;
+    if s.cancel {
+        out.push(cancel(s));
+    } else {
+        for event in s.queue {out.push(message(s,event));}
+    }
+    s.queue=[];
+}
+
+fn callback(s,e,out) {
+    if e.method != "callback/call" || s.turn == "" {
+        out.push(#{kind:"reject",id:e.id});
+        return;
+    }
+    let cb=e.params.callback;
+    let id=cb.callbackId;
+    let d=cb.detail;
+    if cb.sessionId!=s.session || get(cb,"turnId",s.turn)!=s.turn || (d.kind!="approval" && d.kind!="user_input") {
+        out.push(#{kind:"reject",id:e.id});
+        return;
+    }
+    let known=present(get(s.callbacks,id,()));
+    out.push(#{kind:"respond",id:e.id,result:#{callbackId:id,accepted:true}});
+    if known {return;}
+    let questions=[];
+    let note="";
+    let choices=[];
+    if d.kind == "approval" {
+        choices=get(d,"choices",[]);
+        let effect=d.effect;
+        let command=get(get(effect,"input",#{}),"command","");
+        if get(effect,"kind","")=="shell" && command!="" {
+            note=command;
+        } else {
+            note=provider::describe(effect).unwrap();
+        }
+        let permissions=get(d,"requiredPermissions",[]);
+        if permissions.len()>0 {
+            note=format!("{}\nPermissions: {}",note,provider::describe(permissions).unwrap());
+        }
+        let explanation=get(d,"reason","");
+        if explanation!="" {note=format!("{}\n{}",explanation,note);}
+        let scope=get(d,"resolvedPath","");
+        if scope!="" {note=format!("{}\n{}",scope,note);}
+        if get(d,"outsideDefaultScope",false) {
+            note=format!("Outside the project. This approval cannot grant broader access.\n{}",note);
+        }
+    } else {
+        note=get(d.request,"footerNote","");
+        for q in d.request.questions {
+            let options=[];
+            for o in q.options {
+                options.push(#{label:o.label,description:get(o,"description","")});
+            }
+            let context=get(q,"context","");
+            if context!="" {note=format!("{}\n{}",note,context);}
+            questions.push(#{id:format!("q{}",questions.len()),header:get(q,"header",""),
+                question:q.question,multi:get(q,"multiSelect",false),other:!get(q,"hideOther",false),options:options});
+        }
+    }
+    s.callbacks.insert(format!("{}",id),#{kind:d.kind,choices:choices,questions:questions});
+    out.push(#{kind:"ask",approval:#{id:id,title:cb.title,detail:note,questions:questions}});
+}
+
+fn answer(s,e,out) {
+    let cb=get(s.callbacks,e.id,());
+    if !present(cb) {return;}
+    let result=#{callbackId:e.id};
+    if cb.kind=="approval" {
+        let choice="deny";
+        if e.decision=="always" && contains(cb.choices,"approve_for_session"){
+            choice="approve_for_session";
+        } else if e.decision!="deny" && contains(cb.choices,"approve"){
+            choice="approve";
+        }
+        if !contains(cb.choices,choice){
+            if contains(cb.choices,"cancel_turn"){choice="cancel_turn";}
+            else{out.push(fail("Vibe did not offer this answer. No approval was sent."));return;}
+        }
+        result.insert("output",#{"type":"approval",decision:#{"type":choice}});
+    } else {
+        let replies=[];
+        for q in cb.questions {
+            let parts=get(e.answers,q.id,[]);
+            let custom=false;
+            let text="";
+            for part in parts {
+                let found=false;
+                for o in q.options {if part==o.label {found=true;}}
+                if !found {custom=true;}
+                if text=="" {text=part;} else {text=format!("{}, {}",text,part);}
+            }
+            if text!="" {replies.push(#{question:q.question,answer:text,isOther:custom});}
+        }
+        result.insert("output",#{"type":"user_input",result:#{answers:replies,cancelled:e.decision=="deny" || replies.len()==0}});
+    }
+    let key=format!("answer-{}",e.id);
+    s.answers.insert(format!("{}",key),e.id);
+    out.push(call(key,"callback/result",#{sessionId:s.session,result:result}));
+}
+
+fn tool(s,id,state,out) {
+    let previous=get(s.tools,id,());
+    if !present(previous){return;}
+    let status=get(state,"status","running");
+    let output=get(state,"outputText","");
+    if status=="completed" {
+        status="done";
+        if output=="" && present(get(state,"output",())) {output=provider::describe(state.output).unwrap_or("See Vibe for large output");}
+    } else if status=="cancelled" || status=="failed" || status=="skipped" {
+        status="error";
+        if output=="" {output=get(get(state,"error",#{}),"message",get(state,"reason",""));}
+    } else {status="running";}
+    out.push(#{kind:"item",item:#{kind:"tool",id:id,name:previous.name,summary:previous.summary,
+        detail:previous.detail,status:status,output:output}});
+    if status!="running"{s.tools.remove(id);}
+}
+
+fn added(s,entry,out) {
+    let t=get(entry,"type","");
+    let id=entry.id;
+    if t=="message" && entry.role=="assistant" {
+        s.streams.insert(format!("{}",id),"assistant");
+        for block in entry.content {
+            if get(block,"type","")=="text"{out.push(#{kind:"delta",id:id,text:block.text});}
+        }
+    } else if t=="reasoning" {
+        s.streams.insert(format!("{}",id),"reasoning");
+        out.push(#{kind:"delta",reasoning:true,id:id,text:get(entry,"text","")});
+    } else if t=="effect" {
+        let name=get(entry.detail,"toolName",get(entry.detail,"kind","Tool"));
+        let detail=provider::describe(entry.detail).unwrap_or("See Vibe for large arguments");
+        s.tools.insert(format!("{}",id),#{name:name,summary:entry.title,detail:detail});
+        tool(s,id,entry.state,out);
+    } else if t=="callback" {
+        s.callbackEntries.insert(format!("{}",id),entry.callbackId);
+    } else if t=="error" {
+        out.push(#{kind:"notice",message:get(get(entry,"error",#{}),"message","Vibe encountered a problem.")});
+    }
+}
+
+fn updated(s,p,out) {
+    let id=p.entryId;
+    let stream=get(s.streams,id,"");
+    for patch in p.patch {
+        let path=patch.path;
+        if path=="/state" && present(get(s.tools,id,())){
+            tool(s,id,patch.value,out);
+        } else if path=="/state" && get(patch.value,"status","open")!="open" && present(get(s.callbackEntries,id,())){
+            let cb=get(s.callbackEntries,id,"");
+            if present(get(s.callbacks,cb,())) {
+                out.push(#{kind:"answered",id:cb});
+                s.callbacks.remove(cb);
+            }
+            s.callbackEntries.remove(id);
+        } else if path=="/state/outputText" && patch.op=="append" && present(get(s.tools,id,())) {
+            out.push(#{kind:"delta",id:id,text:patch.value});
+        } else if stream!="" {
+            if path=="/text" || (path.starts_with("/content/") && path.ends_with("/text")) {
+                if patch.op=="append" {out.push(#{kind:"delta",reasoning:stream=="reasoning",id:id,text:patch.value});}
+                else if patch.op=="replace" {out.push(#{kind:"item",item:#{kind:stream,id:id,text:patch.value}});}
+            } else if patch.op=="add" && path.starts_with("/content/") && get(patch.value,"type","")=="text" {
+                out.push(#{kind:"delta",id:id,text:patch.value.text});
+            } else if path=="/outcome" && get(patch.value,"type","")=="discarded" {
+                out.push(#{kind:"item",item:#{kind:stream,id:id,text:""}});
+            }
+        }
+    }
+}
+
+fn complete(s,turn,out) {
+    let stats=s.stats;
+    let input=get(stats,"lastTurnPromptTokens",0);
+    let output=get(stats,"lastTurnCompletionTokens",0);
+    let cached=get(stats,"lastTurnCachedTokens",0);
+    if input+output>0 && input>=cached {
+        out.push(#{kind:"usage",used:#{model:s.model,input:input-cached,output:output,cacheRead:cached,cacheWrite:0}});
+    }
+    if turn.status=="failed" {
+        out.push(#{kind:"finish",error:get(get(turn,"error",#{}),"message","Vibe failed to finish the turn.")});
+    } else {
+        if turn.status=="interrupted" {out.push(#{kind:"notice",message:"Vibe turn interrupted."});}
+        out.push(#{kind:"finish"});
+    }
+    out.push(call("budget","account/read",#{sessionId:s.session}));
+    s.sending=false;
+    s.cancel=false;
+    s.turn="";
+    s.queue=[];
+    s.streams=#{};
+    s.tools=#{};
+    s.callbacks=#{};
+    s.callbackEntries=#{};
+    s.answers=#{};
+    s.stats=#{};
+}
+
+fn notify(s,e,out) {
+    let p=e.params;
+    if !s.sending || get(p,"sessionId","")!=s.session {return;}
+    if e.method=="turn/started" {started(s,p.turn,out);return;}
+    if s.turn=="" || get(p,"turnId",s.turn)!=s.turn {return;}
+    match e.method {
+        "history/entryAdded" => added(s,p.entry,out),
+        "history/entryUpdated" => updated(s,p,out),
+        "session/statsUpdated" => {
+            s.stats=p.stats;
+            out.push(#{kind:"context",used:p.stats.contextTokens,limit:p.contextWindow});
+        },
+        "turn/completed" => {if p.turn.id==s.turn {complete(s,p.turn,out);}},
+        _ => (),
+    }
+}
+
+pub fn step(s,e) {
+    let out=[];
+    match e.kind {
+        "check" => (),
+        _ if e.kind=="probe" || e.kind=="open" => {
+            s=#{opts:e,session:"",turn:"",model:"",label:"",levels:[],images:false,hasImages:false,
+                sending:false,cancel:false,preflight:"",overage:false,queue:[],callbacks:#{},callbackEntries:#{},
+                answers:#{},streams:#{},tools:#{},stats:#{}};
+            out.push(call("init","initialize",#{
+                clientInfo:#{name:"saturn",version:"1",entrypoint:"programmatic"},
+                capabilities:#{callbackKinds:["approval","user_input"],turnSteered:true}
+            }));
+        },
+        "preflight" => {
+            s.preflight=e.id;
+            s.hasImages=get(e,"hasImages",false);
+            out.push(call("verify","config/read",#{sessionId:s.session,refreshModelCatalog:true}));
+        },
+        "reply" => reply(s,e,out),
+        "request" => callback(s,e,out),
+        "notify" => notify(s,e,out),
+        "answer" => answer(s,e,out),
+        _ if e.kind=="send" || e.kind=="steer" => {
+            if !s.images && e.images.len()>0 {
+                if e.kind=="send" {out.push(#{kind:"finish",error:"This Vibe model cannot receive images."});}
+                else {out.push(#{kind:"notice",message:"This model cannot receive images. Follow-up not sent."});}
+            } else if e.kind=="steer" && s.turn=="" {
+                s.queue.push(e);
+            } else {
+                s.sending=true;
+                out.push(message(s,e));
+            }
+        },
+        "interrupt" => {
+            if s.turn!="" {out.push(cancel(s));} else {s.cancel=true;}
+        },
+        _ => out.push(fail("Unsupported Vibe operation.")),
+    };
+    [s,out]
+}

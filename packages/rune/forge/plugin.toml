@@ -1,0 +1,21 @@
+api = 1
+id = "forge"
+name = "Forge"
+version = "1.1.0"
+description = "Review changes, work with pull requests and manage repositories."
+grants = ["forge.read", "forge.write", "ui.views"]
+views = ["review"]
+
+[entry]
+ui = "ui.rn"
+
+[aliases]
+"forge.approve" = "forge.approve"
+"forge.clone" = "forge.clone"
+"forge.detail" = "forge.detail"
+"forge.get" = "forge.get"
+"forge.open" = "forge.open"
+"forge.patch" = "forge.patch"
+"forge.reviewerCandidates" = "forge.reviewerCandidates"
+"forge.setReviewers" = "forge.setReviewers"
+"forge.workspace" = "forge.workspace"

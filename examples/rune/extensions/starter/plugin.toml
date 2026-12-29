@@ -1,0 +1,11 @@
+api = 1
+id = "starter"
+name = "Starter"
+description = "A desktop panel built with the public Rune UI API."
+version = "0.1.0"
+grants = ["ui.views"]
+views = ["starter"]
+renderers = ["desktop"]
+
+[entry]
+ui = "ui.rn"
