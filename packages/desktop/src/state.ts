@@ -25,6 +25,7 @@ import type {
   Params,
   PluginState,
   Project,
+  ProviderAuthStatus,
   RepoConfig,
   Result,
   ServicesState,
@@ -213,6 +214,7 @@ export interface State {
   board: BoardTask[];
   services: Record<string, ServicesState>;
   agents: AgentDef[];
+  providers: ProviderAuthStatus[];
   composer: boolean;
   seed: ComposerSeed | null;
   settle: string | null;
@@ -351,6 +353,7 @@ export const [st, setSt] = createStore<State>({
   board: [],
   services: {},
   agents: [],
+  providers: [],
   composer: false,
   seed: null,
   settle: null,
@@ -692,6 +695,8 @@ function wire(c: SaturnClient, machine: string | null): void {
     if (!f.loading) loadBoard();
   });
   c.on("keys.changed", (k) => setSt("keys", k));
+  c.on("agents.changed", (a) => setSt("agents", a));
+  c.on("providers.changed", (e) => setSt("providers", reconcile(e.providers)));
   c.on("app.changed", (a) => receivePrefs(a));
   c.on("machines.changed", syncMachines);
 }

@@ -127,7 +127,7 @@ function newId(): string {
 function agentRun(
   paths: SaturnPaths,
   name: string,
-): { run: string; chat?: string; acp?: string } {
+): { run: string; chat?: string; acp?: string; home?: string; base?: string } {
   return agentSpec(readConfig(paths), name);
 }
 
@@ -194,12 +194,12 @@ function asImages(value: unknown): ImageUpload[] {
   });
 }
 
-function claudeHome(): string {
-  return process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+function claudeHome(override?: string): string {
+  return override || process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 }
 
-function claudeTranscript(ref: string): string | null {
-  const root = join(claudeHome(), "projects");
+function claudeTranscript(ref: string, home?: string): string | null {
+  const root = join(claudeHome(home), "projects");
   if (!existsSync(root)) return null;
   for (const dir of readdirSync(root).sort()) {
     const file = join(root, dir, `${ref}.jsonl`);
@@ -523,7 +523,8 @@ export class ChatService {
 
   private nativeHasMarker(session: Session, marker: string): boolean {
     if (session.driver === "claude" && session.ref) {
-      const file = claudeTranscript(session.ref);
+      const spec = agentRun(this.paths, session.agent ?? "claude");
+      const file = claudeTranscript(session.ref, spec.home);
       return !!file && readFileSync(file, "utf8").includes(marker);
     }
     if (session.driver === "acp" && session.ref) {
@@ -926,7 +927,8 @@ export class ChatService {
       return file ? piHistory(file, session.cwd, this.images) : [];
     }
     if (session.driver === "acp") return this.readAcpHistory(session);
-    const file = session.ref ? claudeTranscript(session.ref) : null;
+    const claudeSpec = agentRun(this.paths, session.agent ?? "claude");
+    const file = session.ref ? claudeTranscript(session.ref, claudeSpec.home) : null;
     if (!file) return [];
     const items: ChatItem[] = [];
     const tools = new Map<string, Extract<ChatItem, { kind: "tool" }>>();
@@ -963,7 +965,8 @@ export class ChatService {
       this.spawnAcp(session, prompt, resume, history);
       return;
     }
-    const configured = agentRun(this.paths, session.agent ?? "").run;
+    const spec = agentRun(this.paths, session.agent ?? "");
+    const configured = spec.run;
     const base = fillTemplate(configured, { model: session.model, prompt: null });
     const command = [
       ...base,
@@ -986,12 +989,14 @@ export class ChatService {
     } else if (session.access === "full") command.push("--dangerously-skip-permissions");
     else if (session.access === "auto") command.push("--permission-mode", "auto");
     if (this.catalog.kv(`suggestions:${session.id}`)) command.push("--prompt-suggestions", "true");
+    if (spec.home) mkdirSync(spec.home, { recursive: true });
+    const env = spec.home ? { ...process.env, CLAUDE_CONFIG_DIR: spec.home } : process.env;
     const proc = Bun.spawn(command, {
       cwd: session.cwd,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: process.env,
+      env,
     });
     if (!proc.stdin || typeof proc.stdin === "number" || !proc.stdout || typeof proc.stdout === "number") {
       throw new Error("Chat agent is missing pipes");
@@ -1090,6 +1095,7 @@ export class ChatService {
         effort: session.effort,
         ref: session.ref,
         access,
+        ...(spec.home ? { env: { PI_CODING_AGENT_DIR: spec.home } } : {}),
         images: this.images,
         paths: this.paths,
         label: session.agent ?? "pi",
@@ -1249,6 +1255,13 @@ export class ChatService {
   ): void {
     const spec = agentRun(this.paths, session.agent ?? "");
     const command = argv(spec.acp ?? spec.run, session.model ?? "", "");
+    if (spec.home) {
+      mkdirSync(spec.home, { recursive: true });
+      const bin = command[0]?.split("/").pop() ?? "";
+      if (bin === "agy" && !command.includes("--gemini-dir") && !command.includes("--gemini_dir")) {
+        command.push("--gemini-dir", spec.home, "--app-data-dir", "antigravity-acp");
+      }
+    }
     const proc = Bun.spawn(command, {
       cwd: session.cwd,
       stdin: "pipe",
@@ -1339,12 +1352,14 @@ export class ChatService {
   ): void {
     const spec = agentRun(this.paths, session.agent ?? "");
     const bin = agentBinary(spec.run) || session.command[0] || "codex";
+    if (spec.home) mkdirSync(spec.home, { recursive: true });
+    const env = spec.home ? { ...process.env, CODEX_HOME: spec.home } : process.env;
     const proc = Bun.spawn([bin, "app-server"], {
       cwd: session.cwd,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
-      env: process.env,
+      env,
     });
     if (!proc.stdin || typeof proc.stdin === "number" || !proc.stdout || typeof proc.stdout === "number") {
       throw new Error("Codex is missing pipes");
@@ -1427,6 +1442,7 @@ export class ChatService {
       }
       const queued = live.codexQueue ?? [];
       live.codexQueue = [];
+      this.emitReset(id);
       this.status(id);
       for (const queuedPrompt of queued) this.codexTurn(id, queuedPrompt);
       if (!queued.length && !live.busy) this.status(id);
@@ -1441,6 +1457,7 @@ export class ChatService {
       if (live) {
         live.busy = false;
         live.ready = true;
+        this.emitReset(id);
         this.status(id);
       }
     }
@@ -1681,8 +1698,9 @@ export class ChatService {
     }
     live.codexPending?.clear();
     if (!live.stopping) {
+      const wasReady = live.ready;
+      live.ready = true;
       live.busy = false;
-      this.status(id);
       if (code !== 0) {
         this.push(id, {
           kind: "notice",
@@ -1691,6 +1709,8 @@ export class ChatService {
           tone: "error",
         });
       }
+      if (!wasReady) this.emitReset(id);
+      this.status(id);
     }
   }
 
@@ -1894,6 +1914,7 @@ export class ChatService {
         current.busy = false;
         current.approvals = [];
         this.remember(id, current.items);
+        this.emitReset(id);
         this.status(id);
       }
     }
@@ -2350,6 +2371,7 @@ export class ChatService {
       live.approvals = [];
       live.acpPending = undefined;
       this.remember(id, live.items);
+      this.emitReset(id);
       this.status(id);
       return;
     }
@@ -2376,6 +2398,7 @@ export class ChatService {
       const session = this.catalog.session(id);
       session.ref = live.acpSession;
       this.catalog.saveSession(session);
+      this.emitReset(id);
       this.status(id);
       if (live.acpModel) {
         this.acpSend(id, "session/set_config_option", {
@@ -2406,6 +2429,7 @@ export class ChatService {
       live.busy = false;
       live.acpReplay = false;
       live.acpStep = "ready";
+      this.emitReset(id);
       this.status(id);
     }
     if (msg.id === live.acpRpc && msg.result) {
@@ -2641,6 +2665,21 @@ export class ChatService {
     live.items.push(masked);
     this.turns.observeItem(id, masked);
     this.emit("chat.item", { sessionId: id, item: masked });
+  }
+
+  private emitReset(id: string): void {
+    const live = this.live.get(id);
+    if (!live) return;
+    this.emit("chat.reset", {
+      sessionId: id,
+      items: live.items.map((item) => maskItem(item, live.secrets)),
+      busy: live.busy,
+      background: live.background,
+      approvals: live.approvals,
+      ready: live.ready,
+      suggestions: !!this.catalog.kv(`suggestions:${id}`),
+      suggestion: this.suggestions.get(id) ?? null,
+    });
   }
 
   private status(id: string): void {

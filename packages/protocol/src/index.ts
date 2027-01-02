@@ -1116,6 +1116,27 @@ export type ChangeSet = {
 };
 export type TurnRecord = { id:string; plan:boolean; ms:number; changes:ChangeSet|null };
 
+export type ProviderKind = "antigravity" | "claude" | "codex" | "pi" | "other";
+
+export interface ProviderLoginState {
+  id: string;
+  url: string | null;
+  needsCode: boolean;
+  output: string;
+}
+
+export interface ProviderAuthStatus {
+  name: string;
+  kind: ProviderKind;
+  builtin: boolean;
+  installed: boolean;
+  isolated: boolean;
+  home: string | null;
+  signedIn: boolean;
+  account: string | null;
+  login: ProviderLoginState | null;
+}
+
 export interface Methods {
   "chat.savePlan": {params:{id:string;filename:string;text:string};result:string};
   "chat.restoreFile": {params:{id:string;message:string;path:string;redo:boolean};result:boolean};
@@ -1246,6 +1267,13 @@ export interface Methods {
   "config.write": { params: { projectId: string; repo?: string; content: string }; result: RepoConfig };
   "config.suggest": { params: { projectId: string; repo?: string }; result: { path: string; content: string } };
   "agents.list": { params: Record<string, never>; result: AgentDef[] };
+  "providers.list": { params: Record<string, never>; result: ProviderAuthStatus[] };
+  "providers.login": { params: { name: string; isolated?: boolean }; result: ProviderAuthStatus };
+  "providers.submitCode": { params: { name: string; code: string }; result: ProviderAuthStatus };
+  "providers.cancelLogin": { params: { name: string }; result: ProviderAuthStatus };
+  "providers.logout": { params: { name: string }; result: ProviderAuthStatus };
+  "providers.add": { params: { base: "antigravity" | "claude" | "codex" | "pi"; name: string }; result: ProviderAuthStatus[] };
+  "providers.remove": { params: { name: string }; result: ProviderAuthStatus[] };
   "compose.preview": {
     params: { agent: string; model: string; prompt: string; attachments?: Attachment[]; access?: Access; effort?: Effort };
     result: { argv: string[]; display: string };
@@ -1436,6 +1464,8 @@ export interface Events {
   "forge.changed": ForgeState;
   "services.changed": ServicesState;
   "keys.changed": KeyConfig;
+  "agents.changed": AgentDef[];
+  "providers.changed": { providers: ProviderAuthStatus[] };
 }
 
 export type EventName = keyof Events;

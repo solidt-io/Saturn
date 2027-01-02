@@ -15,6 +15,7 @@ import { Terminals } from "./terminal_link.ts";
 import { ImportService } from "./import.ts";
 import { McpService, TaskService } from "./mcp.ts";
 import { OrchestratorService } from "./orchestrator.ts";
+import { ProvidersService } from "./providers.ts";
 import { PushService, type PhoneSink, type PushCursor } from "./push.ts";
 import { SessionService } from "./sessions.ts";
 import { SettleService } from "./settle.ts";
@@ -98,6 +99,7 @@ export function startDesignServer(options: DesignServerOptions) {
   };
   push.setEmit(emit);
   const desktop = new DesktopService(paths, emit);
+  const providers = new ProvidersService(paths, emit);
   const devices = new DeviceService(paths, emit, (id) => catalog.session(id));
   const worktrees = new WorktreeService(catalog, paths);
   const wiki = new WikiService(catalog, paths, emit);
@@ -239,6 +241,7 @@ export function startDesignServer(options: DesignServerOptions) {
     if (tasks.supports(method)) return tasks.handle(method, params);
     if (mcp.supports(method)) return mcp.handle(method, params);
     if (method === "keys.set") return desktop.setKeys(params);
+    if (providers.supports(method)) return providers.handle(method, params);
     if (desktop.supports(method)) return desktop.handle(method, params);
     if (devices.supports(method)) return devices.handle(method, params);
     if (workers.supports(method)) return workers.handle(method, params);
@@ -403,6 +406,7 @@ export function startDesignServer(options: DesignServerOptions) {
       runtime.close();
       chats.close();
       devices.close();
+      providers.close();
       usage.close();
       runtime.close();
       service.close();

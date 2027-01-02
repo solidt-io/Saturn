@@ -145,14 +145,17 @@ export function agentsFromConfig(config: string): AgentDef[] {
     const idx = agents.findIndex((agent) => agent.name === name);
     const homeRaw = tableString(block, "home");
     const home = homeRaw ? expandHome(homeRaw) : undefined;
+    const baseName = tableString(block, "base");
     const chatHint = tableString(block, "chat");
-    const codex = !!home && (!chatHint || chatHint === "codex");
+    const codex = !!home && !baseName && (!chatHint || chatHint === "codex");
     const inherited =
       idx >= 0
         ? agents[idx]
-        : codex
-          ? agents.find((agent) => agent.name === "codex")
-          : undefined;
+        : baseName
+          ? agents.find((agent) => agent.name === baseName)
+          : codex
+            ? agents.find((agent) => agent.name === "codex")
+            : undefined;
     const run = tableString(block, "run") ?? inherited?.run;
     if (!run) continue;
     const models = tableModels(block) ?? inherited?.models ?? [];
@@ -169,7 +172,7 @@ export function agentsFromConfig(config: string): AgentDef[] {
       ...(chat ? { chat } : {}),
       ...(chat === "acp" && acp ? { acp } : {}),
       ...(chat === "acp" && resume ? { resume } : {}),
-      ...(home && chat !== "claude" && chat !== "acp" ? { home } : {}),
+      ...(home ? { home } : {}),
     };
     if (idx >= 0) agents[idx] = next;
     else agents.push(next);

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { SaturnPaths } from "./home.ts";
 
@@ -77,6 +78,19 @@ export function setTable(
   return `${trimmed}${trimmed ? "\n\n" : ""}${body.trimEnd()}\n`;
 }
 
+export function removeTable(config: string, table: string): string {
+  const escaped = table.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const block = new RegExp(`(?:^|\\n)\\[${escaped}\\][\\s\\S]*?(?=\\n\\[|$)`);
+  const next = config.replace(block, "").replace(/^\n+/, "").replace(/\n{3,}/g, "\n\n");
+  return next ? `${next.trimEnd()}\n` : "";
+}
+
+function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  return path;
+}
+
 export const DEFAULT_AGENTS: Record<string, { run: string; chat?: string; acp?: string }> = {
   claude: { run: "claude --model {model} {prompt}", chat: "claude" },
   codex: { run: "codex -m {model} {prompt}", chat: "codex" },
@@ -87,17 +101,29 @@ export const DEFAULT_AGENTS: Record<string, { run: string; chat?: string; acp?: 
 export function agentSpec(
   config: string,
   name: string,
-): { run: string; chat?: string; acp?: string } {
+): { run: string; chat?: string; acp?: string; home?: string; base?: string } {
   const block =
     config.split(/\n(?=\[)/).find((part) => part.startsWith(`[agents.${name}]`)) ?? "";
   const run = /^\s*run\s*=\s*"([^"]*)"/m.exec(block)?.[1];
   const chat = /^\s*chat\s*=\s*"([^"]*)"/m.exec(block)?.[1];
   const acp = /^\s*acp\s*=\s*"([^"]*)"/m.exec(block)?.[1];
-  const fallback = DEFAULT_AGENTS[name];
+  const base = /^\s*base\s*=\s*"([^"]*)"/m.exec(block)?.[1];
+  const homeRaw = /^\s*home\s*=\s*"([^"]*)"/m.exec(block)?.[1];
+  const home = homeRaw ? expandHome(homeRaw) : undefined;
+  const inferredBase =
+    base ??
+    (DEFAULT_AGENTS[name]
+      ? name
+      : home && (!chat || chat === "codex") && !run
+        ? "codex"
+        : undefined);
+  const fallback = inferredBase ? DEFAULT_AGENTS[inferredBase] : undefined;
   return {
     run: run ?? fallback?.run ?? "",
     chat: chat ?? fallback?.chat,
-    acp,
+    acp: acp ?? fallback?.acp,
+    ...(home ? { home } : {}),
+    ...(inferredBase ? { base: inferredBase } : {}),
   };
 }
 

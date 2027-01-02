@@ -1,8 +1,8 @@
 import {keyboard,setVimMode} from "../vimMode.ts";
 import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
-import type { CustomBinding } from "@saturn/protocol";
+import type { CustomBinding, ProviderAuthStatus } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
-import { activeSession, refreshUsage, setSt, st, toast } from "../state.ts";
+import { activeSession, call, refreshUsage, setSt, st, toast } from "../state.ts";
 import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Icon, PageTitle, type IconName } from "../ui/Icon.tsx";
@@ -350,45 +350,299 @@ function General() {
 }
 
 function Providers() {
-  onMount(() => !st.usage && void refreshUsage(false));
-  const agents = () => [...st.agents].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false) || a.name.localeCompare(b.name));
+  const [busy, setBusy] = createSignal<Record<string, boolean>>({});
+  const [codes, setCodes] = createSignal<Record<string, string>>({});
+  const [newBase, setNewBase] = createSignal<"antigravity" | "claude" | "codex" | "pi">("antigravity");
+  const [newName, setNewName] = createSignal("");
+  const [adding, setAdding] = createSignal(false);
+
+  const loadProviders = async () => {
+    try {
+      const list = await call("providers.list", {});
+      setSt("providers", list);
+    } catch {
+      // ignore if daemon doesn't expose providers.list yet
+    }
+  };
+
+  onMount(() => {
+    if (!st.usage) void refreshUsage(false);
+    void loadProviders();
+  });
+
+  const statusMap = createMemo(() => {
+    const map = new Map<string, ProviderAuthStatus>();
+    for (const p of st.providers) map.set(p.name, p);
+    return map;
+  });
+
+  const agents = () =>
+    [...st.agents].sort((a, b) => Number(b.installed !== false) - Number(a.installed !== false) || a.name.localeCompare(b.name));
+
+  const setLoading = (name: string, on: boolean) => setBusy((prev) => ({ ...prev, [name]: on }));
+
+  const openUrl = (url: string) => {
+    if (window.saturnHost) void window.saturnHost.openExternal(url);
+    else window.open(url, "_blank", "noopener");
+  };
+
+  const signIn = async (name: string) => {
+    setLoading(name, true);
+    try {
+      const res = await call("providers.login", { name, isolated: true });
+      if (res.login?.url) {
+        openUrl(res.login.url);
+        toast(res.login.needsCode ? `Opened sign-in link for ${name}. Paste the code or callback URL below.` : `Opened sign-in link for ${name}.`);
+      } else if (res.signedIn) {
+        toast(`Signed in to ${name}`);
+      } else {
+        toast(`Started sign-in for ${name}`);
+      }
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setLoading(name, false);
+    }
+  };
+
+  const submitCode = async (name: string) => {
+    const code = (codes()[name] ?? "").trim();
+    if (!code) return;
+    setLoading(name, true);
+    try {
+      const res = await call("providers.submitCode", { name, code });
+      setCodes((prev) => ({ ...prev, [name]: "" }));
+      if (res.signedIn) toast(`Signed in to ${name}`);
+      else toast(`Submitted code for ${name}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setLoading(name, false);
+    }
+  };
+
+  const cancelLogin = async (name: string) => {
+    setLoading(name, true);
+    try {
+      await call("providers.cancelLogin", { name });
+      setCodes((prev) => ({ ...prev, [name]: "" }));
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setLoading(name, false);
+    }
+  };
+
+  const signOut = async (name: string) => {
+    setLoading(name, true);
+    try {
+      await call("providers.logout", { name });
+      toast(`Signed out of ${name}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e), "error");
+    } finally {
+      setLoading(name, false);
+    }
+  };
+
+  const addAccount = async (e: Event) => {
+    e.preventDefault();
+    const name = newName().trim();
+    if (!name) return;
+    setAdding(true);
+    try {
+      await call("providers.add", { base: newBase(), name });
+      setNewName("");
+      toast(`Added isolated ${newBase()} account "${name}"`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setAdding(false);
+    }
+  };
+
+  const removeAccount = async (name: string) => {
+    setLoading(name, true);
+    try {
+      await call("providers.remove", { name });
+      toast(`Removed account "${name}"`);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setLoading(name, false);
+    }
+  };
+
   return (
     <>
       <h2 class="label">Agents</h2>
       <div class="group">
         <For each={agents()} fallback={<div class="group-row muted">No agents configured.</div>}>
-          {(a) => (
-            <div class="group-row provider-row">
-              <span class={`dot ${a.installed === false ? "dot-off" : "dot-ok"}`} aria-hidden="true" />
-              <div class="grow">
-                <div class="provider-name">{a.name}</div>
-                <div class="provider-sub mono" title={a.run}>
-                  {a.run}
-                </div>
-              </div>
-              <span class="provider-tags">
-                <Show when={a.installed === false}>
-                  <span class="muted">Not installed</span>
-                </Show>
-                <Show when={a.home}>
-                  <span class="chip mono" title="The CODEX_HOME this agent signs in from">{a.home}</span>
-                </Show>
-                <Show when={a.chat}>
-                  <span class="chip">chat · {a.chat}</span>
-                </Show>
-                <Show when={a.models.length}>
-                  <span class="chip" title={a.models.join(", ")}>
-                    {a.models.length} {a.models.length === 1 ? "model" : "models"}
+          {(a) => {
+            const p = () => statusMap().get(a.name);
+            const canAuth = () => {
+              const k = p()?.kind;
+              return k === "antigravity" || k === "claude" || k === "codex" || k === "pi";
+            };
+            const dotClass = () => {
+              if (a.installed === false) return "dot-off";
+              if (canAuth() && p() && !p()!.signedIn) return "dot-warn";
+              return "dot-ok";
+            };
+            return (
+              <div class="group-row" style={{ "flex-direction": "column", "align-items": "stretch", gap: "8px" }}>
+                <div class="provider-row" style={{ display: "flex", "align-items": "center", gap: "10px", width: "100%" }}>
+                  <span class={`dot ${dotClass()}`} aria-hidden="true" />
+                  <div class="grow">
+                    <div class="provider-name">{a.name}</div>
+                    <div class="provider-sub mono" title={p()?.home ?? a.run}>
+                      <Show when={p()?.signedIn} fallback={a.run}>
+                        {p()!.account || "Signed in"}
+                        <Show when={p()?.home}> · {shortPath(p()!.home!, st.hello?.home ?? "")}</Show>
+                      </Show>
+                    </div>
+                  </div>
+                  <span class="provider-tags" style={{ display: "flex", "align-items": "center", gap: "6px", "flex-wrap": "wrap" }}>
+                    <Show when={a.installed === false}>
+                      <span class="muted">Not installed</span>
+                    </Show>
+                    <Show when={p()?.isolated || a.home}>
+                      <span class="chip mono" title={`Isolated Saturn provider folder: ${p()?.home ?? a.home}`}>
+                        isolated
+                      </span>
+                    </Show>
+                    <Show when={a.chat}>
+                      <span class="chip">chat · {a.chat}</span>
+                    </Show>
+                    <Show when={a.models.length}>
+                      <span class="chip" title={a.models.join(", ")}>
+                        {a.models.length} {a.models.length === 1 ? "model" : "models"}
+                      </span>
+                    </Show>
+                    <Show when={a.installed !== false && canAuth()}>
+                      <Show
+                        when={p()?.signedIn}
+                        fallback={
+                          <button
+                            type="button"
+                            class="btn small primary"
+                            disabled={!!busy()[a.name]}
+                            onClick={() => void signIn(a.name)}
+                          >
+                            {p()?.login ? "Restart sign-in" : "Sign in"}
+                          </button>
+                        }
+                      >
+                        <button
+                          type="button"
+                          class="btn small"
+                          disabled={!!busy()[a.name]}
+                          onClick={() => void signOut(a.name)}
+                        >
+                          Sign out
+                        </button>
+                      </Show>
+                    </Show>
+                    <Show when={p() && !p()!.builtin}>
+                      <button
+                        type="button"
+                        class="btn small"
+                        disabled={!!busy()[a.name]}
+                        onClick={() => void removeAccount(a.name)}
+                      >
+                        Remove
+                      </button>
+                    </Show>
                   </span>
+                </div>
+                <Show when={p()?.login}>
+                  {(login) => (
+                    <div
+                      style={{
+                        display: "flex",
+                        "flex-direction": "column",
+                        gap: "6px",
+                        padding: "8px 10px",
+                        "border-radius": "8px",
+                        background: "var(--surface-2, rgba(255,255,255,0.04))",
+                      }}
+                    >
+                      <div style={{ display: "flex", "align-items": "center", gap: "8px", "flex-wrap": "wrap" }}>
+                        <span class="muted" style={{ "font-size": "12px" }}>
+                          {login().needsCode
+                            ? "Sign in in your browser, then paste the authorization code or callback URL:"
+                            : "Complete sign-in in your browser…"}
+                        </span>
+                        <Show when={login().url}>
+                          {(url) => (
+                            <button type="button" class="btn small" onClick={() => openUrl(url())}>
+                              Open sign-in link
+                            </button>
+                          )}
+                        </Show>
+                        <button type="button" class="btn small" onClick={() => void cancelLogin(a.name)}>
+                          Cancel
+                        </button>
+                      </div>
+                      <Show when={login().needsCode}>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <input
+                            type="text"
+                            class="input grow mono"
+                            placeholder="Paste code or https://antigravity.google/oauth-callback?code=..."
+                            value={codes()[a.name] ?? ""}
+                            onInput={(e) => setCodes((prev) => ({ ...prev, [a.name]: e.currentTarget.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") void submitCode(a.name);
+                            }}
+                          />
+                          <button
+                            type="button"
+                            class="btn small primary"
+                            disabled={!!busy()[a.name] || !(codes()[a.name] ?? "").trim()}
+                            onClick={() => void submitCode(a.name)}
+                          >
+                            Complete sign-in
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                  )}
                 </Show>
-              </span>
-            </div>
-          )}
+              </div>
+            );
+          }}
         </For>
       </div>
+      <form
+        class="group"
+        style={{ padding: "10px 12px", display: "flex", gap: "8px", "align-items": "center", "flex-wrap": "wrap" }}
+        onSubmit={(e) => void addAccount(e)}
+      >
+        <span class="muted" style={{ "font-size": "12px" }}>Add isolated account:</span>
+        <select
+          class="select"
+          value={newBase()}
+          onChange={(e) => setNewBase(e.currentTarget.value as "antigravity" | "claude" | "codex" | "pi")}
+        >
+          <option value="antigravity">Antigravity</option>
+          <option value="claude">Claude</option>
+          <option value="codex">Codex</option>
+          <option value="pi">Pi</option>
+        </select>
+        <input
+          type="text"
+          class="input grow mono"
+          placeholder="e.g. antigravity-work or claude-privat"
+          value={newName()}
+          onInput={(e) => setNewName(e.currentTarget.value)}
+        />
+        <button type="submit" class="btn small primary" disabled={adding() || !newName().trim()}>
+          Add account
+        </button>
+      </form>
       <p class="hint">
-        Add one under <span class="mono">[agents.&lt;name&gt;]</span> in config.toml with the command that starts it; <span class="mono">{"{model}"}</span> and{" "}
-        <span class="mono">{"{prompt}"}</span> are filled in. For another Codex account, set only <span class="mono">home</span> to its CODEX_HOME.
+        Signing in from Saturn gives each provider its own isolated data folder under Saturn's data directory (separate from your terminal CLI and T3 Code).
       </p>
       <Plans />
       <h2 class="label">Forge accounts</h2>
