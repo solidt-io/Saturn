@@ -1,63 +1,89 @@
 name: Nightly
 
-# Builds Saturn with Nix and pushes it to the binary cache, so `saturn update` on another machine downloads the
-# build instead of compiling it. On main it then moves the `nightly` tag, which is what the nightly channel follows.
-# A pull request labelled `preview` is built the same way for `saturn update pr <n>`, without a tag.
+# Fast, frequent nightly releases: runs automatically after CI passes on main (and on schedule / manual dispatch).
+# Moves the `nightly` git tag and updates the `nightly` GitHub pre-release with the built Bun + Electron bundle.
 
 on:
+  workflow_run:
+    workflows: [CI]
+    branches: [main]
+    types: [completed]
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
-  pull_request:
-    types: [labeled, synchronize, reopened]
 
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-release
   cancel-in-progress: true
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'preview')
+  publish:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
-      # A pull request is built at its head, the commit `saturn update pr <n>` installs, not GitHub's merge commit.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-      - name: Anything new since the last nightly
-        id: new
+          ref: ${{ github.event.workflow_run.head_sha || 'main' }}
+
+      - name: Check if main moved since last nightly
+        id: check
         run: |
-          if [ "${{ github.event_name }}" = schedule ] && [ "$(git rev-parse -q --verify 'refs/tags/nightly^{commit}')" = "$(git rev-parse HEAD)" ]; then
-            echo "build=false" >> "$GITHUB_OUTPUT"
+          HEAD_SHA=$(git rev-parse HEAD)
+          NIGHTLY_SHA=$(git rev-parse -q --verify 'refs/tags/nightly^{commit}' || true)
+          if [ "${{ github.event_name }}" = "schedule" ] && [ "$HEAD_SHA" = "$NIGHTLY_SHA" ]; then
+            echo "publish=false" >> "$GITHUB_OUTPUT"
           else
-            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+            echo "sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+            echo "short=${HEAD_SHA:0:7}" >> "$GITHUB_OUTPUT"
           fi
-      - if: steps.new.outputs.build == 'true'
-        uses: cachix/install-nix-action@v31
-      # Set the CACHIX_NAME variable and the CACHIX_AUTH_TOKEN secret to push; without them this only checks that it builds.
-      - if: steps.new.outputs.build == 'true' && vars.CACHIX_NAME != ''
-        uses: cachix/cachix-action@v15
+
+      - if: steps.check.outputs.publish == 'true'
+        uses: oven-sh/setup-bun@v2
         with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - if: steps.new.outputs.build == 'true'
-        run: nix build .#saturn --print-build-logs
-      # Nightly only moves to a commit whose CI run passed: tests, e2e and the phone build.
-      - if: steps.new.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        name: Move the nightly tag
+          bun-version: 1.4.5
+
+      - if: steps.check.outputs.publish == 'true'
+        name: Build Saturn (TypeScript/Bun + Electron)
+        run: |
+          bun install --frozen-lockfile
+          bun run typecheck
+          bun run build
+
+      - if: steps.check.outputs.publish == 'true'
+        name: Package nightly archive
+        run: |
+          mkdir -p dist-release/saturn
+          cp -a package.json bun.lock tsconfig.base.json scripts LICENSE LICENSE-T3 dist-release/saturn/
+          mkdir -p dist-release/saturn/packages
+          cp -a packages/daemon packages/cli packages/protocol dist-release/saturn/packages/
+          mkdir -p dist-release/saturn/packages/desktop
+          cp -a packages/desktop/package.json packages/desktop/dist packages/desktop/dist-electron packages/desktop/electron dist-release/saturn/packages/desktop/
+          tar -czf saturn-nightly-${{ steps.check.outputs.short }}.tar.gz -C dist-release saturn
+
+      - if: steps.check.outputs.publish == 'true'
+        name: Move nightly tag and update GitHub pre-release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          runs=$(gh api "repos/${{ github.repository }}/commits/$(git rev-parse HEAD)/check-runs?per_page=100" \
-            --jq '[.check_runs[] | select(.name | test("^(check|e2e|mobile)")) | .conclusion]')
-          echo "CI on this commit: $runs"
-          if [ "$(echo "$runs" | jq 'length > 0 and all(. == "success")')" != true ]; then
-            echo "::error::CI has not passed on $(git rev-parse --short HEAD), so nightly stays where it is."
-            exit 1
-          fi
           git tag -f nightly HEAD
           git push -f origin refs/tags/nightly
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly saturn-nightly-${{ steps.check.outputs.short }}.tar.gz --clobber
+            gh release edit nightly \
+              --title "Saturn Nightly (${{ steps.check.outputs.short }})" \
+              --notes "Automated nightly build from \`main\` commit \`${{ steps.check.outputs.sha }}\`." \
+              --prerelease
+          else
+            gh release create nightly saturn-nightly-${{ steps.check.outputs.short }}.tar.gz \
+              --title "Saturn Nightly (${{ steps.check.outputs.short }})" \
+              --notes "Automated nightly build from \`main\` commit \`${{ steps.check.outputs.sha }}\`." \
+              --prerelease
+          fi
