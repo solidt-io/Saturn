@@ -587,11 +587,13 @@ describe("Saturn desktop", () => {
   });
 
   it("previews Markdown, expands math and quotes a Vim selection",async()=>{
-    await page.keyboard.press("Control+Alt+e");
     writeFileSync(join(repo,"math.md"),"# Math\n\n");
     const editor=page.getByRole("region",{name:"Session editor"});
-    await editor.getByLabel("File path").fill("math.md");
-    await editor.getByRole("button",{name:"Open",exact:true}).click();
+    await editor.waitFor({state:"hidden"});
+    await page.keyboard.press("Control+Alt+e");
+    const path = editor.getByLabel("File path");
+    await path.fill("math.md");
+    await path.press("Enter");
     const source=editor.getByRole("textbox",{name:"Text of math.md"});
     await source.focus();
     await page.keyboard.press("G");
@@ -1683,7 +1685,7 @@ describe("Saturn desktop", () => {
     await eventually("tool approved from parent",async () => (await client.call("chat.get",{id:waiting.id})).items.some(i=>i.kind==="assistant" && i.text==="ran it"));
     await client.call("sessions.archive",{id:waiting.id,archived:true});
     await row.getByRole("button", { name: "Open" }).click();
-    await page.locator(".chat:not(.hidden) .chat-user", { hasText: "second job" }).waitFor();
+    await page.locator(".chat:not(.hidden) .chat-user[data-message]", { hasText: "second job" }).waitFor();
     for (const k of kids) await client.call("sessions.archive", { id: k.id, archived: true });
     await page.locator(".projects .session", { hasText: "first message" }).first().click();
     await page.locator(".chat:not(.hidden) .chat-user", { hasText: "first message" }).waitFor();
