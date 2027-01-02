@@ -7,9 +7,9 @@
   "scripts": {
     "build:renderer": "bunx --bun vite build",
     "build:spaces": "bunx --bun vite build --config spaces.vite.config.ts",
-    "build": "bunx --bun vite build && cargo build -p saturn-desktop -p saturn-daemon",
-    "start": "bunx --bun vite build && cargo build -p saturn-daemon && cargo run -p saturn-desktop",
-    "dev": "cargo build -p saturn-daemon && SATURN_DEV_URL=http://localhost:5199 cargo run -p saturn-desktop",
+    "build": "bunx --bun vite build && cargo build -p saturn-desktop",
+    "start": "bunx --bun vite build && SATURN_DAEMON=../../packages/daemon/src/main.ts cargo run -p saturn-desktop",
+    "dev": "SATURN_DAEMON=../../packages/daemon/src/main.ts SATURN_DEV_URL=http://localhost:5199 cargo run -p saturn-desktop",
     "dev:renderer": "bunx --bun vite",
     "typecheck": "tsc -p .",
     "e2e": "bunx --bun vite build && bun test ./e2e/app.e2e.ts"

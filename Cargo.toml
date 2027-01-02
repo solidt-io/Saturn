@@ -10,11 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 saturn-client = { path = "crates/saturn-client" }
 saturn-base = { path = "crates/saturn-base" }
-saturn-chat = { path = "crates/saturn-chat" }
-saturn-forge = { path = "crates/saturn-forge" }
-saturn-repo = { path = "crates/saturn-repo" }
 saturn-tools = { path = "crates/saturn-tools" }
-saturn-cli = { path = "crates/saturn-cli" }
 aes-gcm = "0.10"
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
