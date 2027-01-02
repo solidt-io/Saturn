@@ -1,3 +1,4 @@
+import { BankedResets } from "./BankedResets.tsx";
 import { QuotaPanel } from "./QuotaPanel.tsx";
 import { planForecast } from "../quota.ts";
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
@@ -857,7 +858,7 @@ function LimitsTab() {
           : ["host", machine, plan.provider, plan.label]);
         const group = groups.get(key) ?? {plan,machine,hosts:[]};
         if (!group.hosts.includes(host)) group.hosts.push(host);
-        if (plan.fetchedAt > group.plan.fetchedAt) group.plan = plan;
+        if (plan.fetchedAt > group.plan.fetchedAt) { group.plan = plan; group.machine = machine; }
         groups.set(key,group);
       }
     }
@@ -880,6 +881,7 @@ function LimitsTab() {
         ])].sort()} />
         <button class="btn small" disabled={!scope() && !provider()} onClick={resetScope}>Clear filters</button>
       </div>
+      <BankedResets reports={reports()} />
       <QuotaPanel rows={predictions()} />
       <For each={reports().filter(r=>r.error || !r.windows.length)}>{r=>
         <div class="hint">{r.label} · {r.error || "No limits reported"}</div>}

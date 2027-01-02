@@ -289,7 +289,7 @@ describe("Saturn desktop", () => {
       const socket = (window as any).__localSocket as WebSocket;
       for (const [i, used] of [15, 22, 38, 42, 63, 74, 82].entries()) {
         const plans = [
-          { provider:"codex", label:"Codex Pro", accountKey:"demo", windows:[
+          { provider:"codex", label:"Codex Pro", accountKey:"demo", resetCredits:{count:2, expiresAt:now+72*hour}, windows:[
             { label:"5h", used, resetsAt:now + 2 * hour },
             { label:"week", used:31 + i, resetsAt:now + 48 * hour },
           ] },
@@ -313,6 +313,36 @@ describe("Saturn desktop", () => {
     if (process.env.SATURN_LIMIT_SHOT) {
       await page.locator(".toast").first().waitFor({state:"hidden"});
       await page.locator(".usage-page").screenshot({path:process.env.SATURN_LIMIT_SHOT});
+    }
+    const redeem = page.getByRole("button",{name:"Redeem reset"});
+    await page.evaluate(() => {
+      const w = window as any;
+      w.resetRequests = [];
+      const socket = w.__localSocket;
+      const send = socket.send.bind(socket);
+      socket.send = (raw:string) => {
+        const request = JSON.parse(raw);
+        if (request.method !== "usage.redeem") return send(raw);
+        w.resetRequests.push(request.params);
+        queueMicrotask(() => socket.dispatchEvent(new MessageEvent("message", {data: JSON.stringify({
+          id: request.id, result: {outcome:"nothingToReset",refreshed:true},
+        })})));
+      };
+      w.restoreSend = () => {socket.send = send;};
+    });
+    try {
+      await redeem.click();
+      const confirmation = page.getByRole("alertdialog",{name:"Use a reset credit?"});
+      await confirmation.getByText(/Codex Pro/).waitFor();
+      if (process.env.SATURN_RESET_SHOT) await page.screenshot({path:process.env.SATURN_RESET_SHOT});
+      await confirmation.getByText("Cancel").click();
+      expect(await page.evaluate(() => (window as any).resetRequests.length)).toBe(0);
+      await redeem.click();
+      await confirmation.getByText("Use credit").click();
+      await page.getByText(/No credit was used/).waitFor();
+      expect(await page.evaluate(() => (window as any).resetRequests)).toEqual([{provider:"codex",accountKey:"demo",count:2}]);
+    } finally {
+      await page.evaluate(() => (window as any).restoreSend());
     }
     await panel.getByRole("button",{name:"Claude Max 5h"}).click();
     expect(await panel.locator("header .q-badge").innerText()).toBe("On track");

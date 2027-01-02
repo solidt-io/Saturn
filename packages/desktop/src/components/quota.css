@@ -35,3 +35,6 @@
 .usage-plot .u-bar-label {color:var(--sec)}
 .usage-plot .u-bar-col:hover .u-bar-track {background:var(--sep)}
 @container(max-width:620px){.usage-plot .u-bars{gap:0}.usage-plot .u-bar-label{font-size:9px}}
+.banked-reset {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;padding:12px 16px}
+.banked-reset > span:first-of-type {color:var(--green)}
+.banked-reset button {margin-left:auto}
