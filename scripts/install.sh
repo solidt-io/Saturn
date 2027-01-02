@@ -33,20 +33,47 @@ cp -a packages/desktop/dist "$dest/ui.new"
 
 bun_bin=$(command -v bun)
 
+find_tool() {
+  local name=$1
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  local hit
+  hit=$(ls -d /nix/store/*-"$name"-*/bin/"$name" /nix/store/*-"$name"/bin/"$name" 2>/dev/null | sort -V | tail -n 1 || true)
+  [ -n "$hit" ] && echo "$hit"
+}
+
+electron_bin=$(find_tool electron || true)
+electron_bin=${electron_bin:-electron}
+
+extra_path=""
+for tool in ffmpeg grim slurp wf-recorder; do
+  t=$(find_tool "$tool" || true)
+  if [ -n "$t" ]; then
+    extra_path="${extra_path:+$extra_path:}$(dirname "$t")"
+  fi
+done
+bun_dir=$(dirname "$bun_bin")
+runtime_path="$bun_dir${extra_path:+:$extra_path}"
+
 cat >"$dest/app.new/bin/saturnd" <<EOF
 #!/bin/sh
+export PATH="$runtime_path:\$PATH"
 exec "$bun_bin" "$dest/app/packages/daemon/src/main.ts" "\$@"
 EOF
 
 cat >"$dest/app.new/bin/saturn" <<EOF
 #!/bin/sh
+export PATH="$runtime_path:\$PATH"
 exec "$bun_bin" "$dest/app/packages/cli/src/main.ts" "\$@"
 EOF
 
 cat >"$dest/app.new/bin/saturn-desktop" <<EOF
 #!/bin/sh
 unset ELECTRON_RUN_AS_NODE
-exec electron "$dest/app/packages/desktop/dist-electron/main.cjs" "\$@"
+export PATH="$runtime_path:\$PATH"
+exec "$electron_bin" "$dest/app/packages/desktop/dist-electron/main.cjs" "\$@"
 EOF
 
 chmod +x "$dest/app.new/bin/saturnd" "$dest/app.new/bin/saturn" "$dest/app.new/bin/saturn-desktop"
