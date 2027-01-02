@@ -268,6 +268,33 @@ function readPrices(): Record<string, Rates> {
   }
 }
 
+function resetScope() {
+  setScope("");
+  setProvider("");
+}
+
+function ScopeFilters(props: { providers: string[] }) {
+  return (
+    <>
+      <Show when={Object.keys(st.machines).length}>
+        <label>Environment
+          <select aria-label="Usage environment" value={scope()} onChange={(e) => { setScope(e.currentTarget.value); setProvider(""); }}>
+            <option value="">All environments</option>
+            <option value="local">{st.hello?.machine ?? "This machine"}</option>
+            <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
+          </select>
+        </label>
+      </Show>
+      <label>Provider
+        <select aria-label="Usage provider" value={provider()} onChange={(e) => setProvider(e.currentTarget.value)}>
+          <option value="">All providers</option>
+          <For each={props.providers}>{(p) => <option value={p}>{p}</option>}</For>
+        </select>
+      </label>
+    </>
+  );
+}
+
 function Agents() {
   const [metric, setMetric] = createSignal<"tokens" | "cost">("cost");
   const [shareMode, setShareMode] = createSignal(false);
@@ -276,7 +303,6 @@ function Agents() {
   const [hoveredBucket, setHoveredBucket] = createSignal<number | null>(null);
   const [showTinyModels, setShowTinyModels] = createSignal(false);
   const [model, setModel] = createSignal("");
-  let limits!: HTMLDivElement;
   let chart!: HTMLDivElement;
   const shortcut = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.isComposing || e.altKey || st.palette || st.composer || st.keysHelp ||
@@ -311,26 +337,6 @@ function Agents() {
   }
   const machines = () => (scope() ? [scope() === "local" ? null : scope().slice("remote:".length)] : liveMachines());
   const usageFor = (m: string | null) => (m ? st.machines[m]?.usage : st.usage);
-  // Keep unverified and failed reports separate, even at identical quota levels.
-  const reports = createMemo(() => {
-    const groups = new Map<string, {plan:PlanUsage; hosts:string[]}>();
-    for (const machine of machines()) {
-      const host = machine ?? st.hello?.machine ?? "Local";
-      for (const plan of usageFor(machine)?.plans ?? []) {
-        if (provider() && provider() !== plan.provider) continue;
-        const key = JSON.stringify(plan.accountKey && !plan.error
-          ? ["account", plan.accountKey]
-          : ["host", machine, plan.provider]);
-        const group = groups.get(key) ?? {plan,hosts:[]};
-        if (!group.hosts.includes(host)) group.hosts.push(host);
-        if (plan.fetchedAt > group.plan.fetchedAt) group.plan = plan;
-        groups.set(key,group);
-      }
-    }
-    return [...groups.values()].map(({plan,hosts}) => ({
-      ...plan, source: machines().length === 1 ? plan.source : hosts.join(", ") + " · " + plan.source,
-    }));
-  });
   const tick = useTicker(60_000);
   const rangeBounds = createMemo(() => {
     const now = tick();
@@ -460,18 +466,7 @@ function Agents() {
   const t = totals;
   return (
     <>
-      <div class="filters">
-        <Show when={Object.keys(st.machines).length > 0}>
-          <select aria-label="Usage environment" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
-            <option value="">All environments</option>
-            <option value="local">{st.hello?.machine ?? "This machine"}</option>
-            <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
-          </select>
-        </Show>
-        <select aria-label="Usage provider" value={provider()} onChange={(e) => setProvider(e.currentTarget.value)}>
-          <option value="">All providers</option>
-          <For each={providers()}>{(p) => <option value={p}>{p}</option>}</For>
-        </select>
+      <div class="filters usage-period">
         <Segmented
           label="Period"
           value={days()}
@@ -494,33 +489,41 @@ function Agents() {
       <Show when={spend()?.some((x) => !x.data) || (!scope() && Object.values(st.machines).some((m) => m.conn !== "open"))}>
         <p class="hint">Some environments are unavailable. Totals include responding machines only.</p>
       </Show>
-      <div class="filters">
+      <div class="usage-filters">
+        <ScopeFilters providers={providers()} />
         <Show when={sessions().size}>
-          <select aria-label="Usage session" value={session()} onChange={(e) => setSession(e.currentTarget.value)}>
-            <option value="">All sessions</option>
-            <For each={Array.from(sessions())}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select>
+          <label>Thread
+            <select aria-label="Usage session" value={session()} onChange={(e) => setSession(e.currentTarget.value)}>
+              <option value="">All threads</option>
+              <For each={Array.from(sessions())}>{([key, label]) => <option value={key}>{label}</option>}</For>
+            </select>
+          </label>
         </Show>
-        <select aria-label="Usage model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
-          <option value="">All models</option>
+        <label>Model
+          <select aria-label="Usage model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
+            <option value="">All models</option>
           <For each={Array.from(choices())}>{([key, label]) => <option value={key} selected={model() === key}>{label}</option>}</For>
-        </select>
+          </select>
+        </label>
+        <button class="btn small" disabled={!scope() && !provider() && !session() && !model()}
+          onClick={() => { resetScope(); setSession(""); setModel(""); setPinnedAgent(null); }}>Clear filters</button>
       </div>
       <div classList={{ "spend-body": true, stale: spend.loading }}>
+        <div class="tiles usage-summary">
+          <Tile
+            label="Estimated cost"
+            value={t().turns - t().unpriced > 0 ? dollars(t().cost) : "—"}
+            sub={t().unpriced ? `${t().unpriced} ${t().unpriced === 1 ? "record" : "records"} without a price` : undefined}
+          />
+          <Tile label="Processed tokens" value={compact(t().processed)} sub={compact(t().cacheRead) + " read from cache"} />
+          <Tile label="Cache hit" value={t().hit === null ? "—" : (t().hit! * 100).toFixed(1) + "%"} sub="Share of input tokens" />
+          <Tile label="Cache savings" value={savings().amount === null ? "—" : dollars(savings().amount!)}
+            sub={savings().missing ? compact(savings().missing) + " cached tokens without rates" : "Compared with full input price"} />
+          <Tile label="Usage records" value={compact(t().turns)} />
+        </div>
         <div ref={chart} class="group chart-card">
           <div class="group-row group-title">
-            <div style={{ display: "flex", "align-items": "baseline", gap: "10px" }}>
-              <b class="u-big-total">
-                {metric() === "cost"
-                  ? t().turns - t().unpriced > 0
-                    ? dollars(t().cost)
-                    : "—"
-                  : compact(t().processed) + " tokens"}
-              </b>
-              <span class="muted small">
-                {metric() === "cost" ? "Estimated cost" : "Processed tokens"} · {hourly() ? "hourly" : "daily"} split by agent
-              </span>
-            </div>
+            <h2 class="label">{metric() === "cost" ? "Estimated cost" : "Tokens"} by agent · {hourly() ? "hourly" : "daily"}</h2>
             <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
               <button
                 type="button"
@@ -529,7 +532,7 @@ function Agents() {
                 title="Switch between amounts and percentage shares"
                 onClick={() => setShareMode((v) => !v)}
               >
-                %
+                % share
               </button>
               <Segmented
                 label="Usage metric"
@@ -545,7 +548,7 @@ function Agents() {
           <div class="group-row" style={{ "flex-direction": "column", "align-items": "stretch", gap: "10px" }}>
             <Show
               when={stacked().buckets.some((b) => b.total > 0)}
-              fallback={<span class="hint">No agent usage in this period.</span>}
+              fallback={<span class="hint">{spend.loading ? "Loading usage…" : t().turns && metric() === "cost" ? "No cost to plot. Select Tokens to see activity." : "No usage for this period and filter selection."}</span>}
             >
               <div class="u-legend">
                 <For each={stacked().agents}>
@@ -633,52 +636,43 @@ function Agents() {
             </Show>
           </div>
         </div>
-        <div class="tiles">
-          <Tile
-            label="API estimate"
-            value={t().turns - t().unpriced > 0 ? dollars(t().cost) : "—"}
-            sub={t().unpriced ? `${t().unpriced} ${t().unpriced === 1 ? "record" : "records"} without a price` : undefined}
-          />
-          <Tile label="Processed tokens" value={compact(t().processed)} sub={compact(t().cacheRead) + " read from cache"} />
-          <Tile label="Cache hit" value={t().hit === null ? "—" : (t().hit! * 100).toFixed(1) + "%"} sub="Share of input tokens" />
-          <Tile label="Cache savings" value={savings().amount === null ? "—" : dollars(savings().amount!)}
-            sub={savings().missing ? compact(savings().missing) + " cached tokens without rates" : "Compared with full input price"} />
-          <Tile label="Usage records" value={compact(t().turns)} />
-        </div>
-        <div class="tiles">
-          <For each={tokenKinds}>{(k) => <Tile label={rateLabels[k]} value={compact(t()[k])} />}</For>
-        </div>
-        <Show
-          when={models().length}
-          fallback={<div class="hint">No agent usage {days() === "today" ? "today" : "in this period"}. Chats started from Saturn count here.</div>}
-        >
+        <details class="usage-breakdown">
+          <summary>Token breakdown</summary>
+          <div class="tiles">
+            <For each={tokenKinds}>{(k) => <Tile label={rateLabels[k]} value={compact(t()[k])} />}</For>
+          </div>
+        </details>
+        <Show when={models().length}>
           <div class="group">
-            <table class="spend-table">
-              <thead>
-                <tr>
-                  <th>Agent</th>
-                  <th>Model</th>
-                  <th class="num">Records</th>
-                  <th class="num">Non-cached + writes</th>
-                  <th class="num">Cache read</th>
-                  <th class="num">Cost</th>
-                </tr>
-              </thead>
-              <tbody>
-                <For each={showTinyModels() ? models() : modelPartition().main}>
-                  {(r) => (
-                    <tr>
-                      <td>{r.agent}</td>
-                      <td class="muted">{r.model}</td>
-                      <td class="num">{compact(r.turns)}</td>
-                      <td class="num">{compact(r.fresh)}</td>
-                      <td class="num">{compact(r.cache)}</td>
-                      <td class="num">{r.cost === null ? "—" : dollars(r.cost)}</td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
+            <h2 class="group-row group-title label">Usage by model</h2>
+            <div class="usage-table-scroll">
+              <table class="spend-table">
+                <thead>
+                  <tr>
+                    <th>Agent</th>
+                    <th>Model</th>
+                    <th class="num">Records</th>
+                    <th class="num">Non-cached + writes</th>
+                    <th class="num">Cache read</th>
+                    <th class="num">Cost</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <For each={showTinyModels() ? models() : modelPartition().main}>
+                    {(r) => (
+                      <tr>
+                        <td>{r.agent}</td>
+                        <td class="muted">{r.model}</td>
+                        <td class="num">{compact(r.turns)}</td>
+                        <td class="num">{compact(r.fresh)}</td>
+                        <td class="num">{compact(r.cache)}</td>
+                        <td class="num">{r.cost === null ? "—" : dollars(r.cost)}</td>
+                      </tr>
+                    )}
+                  </For>
+                </tbody>
+              </table>
+            </div>
             <Show when={modelPartition().tiny.length > 0}>
               <div class="group-row">
                 <button class="linkish small" onClick={() => setShowTinyModels((v) => !v)}>
@@ -731,9 +725,6 @@ function Agents() {
             </details>
           </div>
         </Show>
-      </div>
-      <div ref={limits} class="usage-limits">
-        <Plans reports={reports()} />
       </div>
     </>
   );
@@ -919,21 +910,26 @@ function LimitsTab() {
   const tick = useTicker(60_000);
   const machines = () => (scope() ? [scope() === "local" ? null : scope().slice("remote:".length)] : liveMachines());
   const usageFor = (m: string | null) => (m ? st.machines[m]?.usage : st.usage);
+  // Keep unverified and failed reports separate, even at identical quota levels.
   const reports = createMemo(() => {
-    const out: PlanUsage[] = [];
-    const seen = new Set<string>();
-    for (const m of machines()) {
-      for (const plan of usageFor(m)?.plans ?? []) {
+    const groups = new Map<string, {plan:PlanUsage; hosts:string[]}>();
+    for (const machine of machines()) {
+      const host = machine ?? st.hello?.machine ?? "Local";
+      for (const plan of usageFor(machine)?.plans ?? []) {
         if (provider() && provider() !== plan.provider) continue;
-        const key = plan.accountKey ? `${plan.provider}:${plan.accountKey}` : `${m ?? "local"}:${plan.provider}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(plan);
+        const key = JSON.stringify(plan.accountKey && !plan.error
+          ? ["account", plan.provider, plan.accountKey]
+          : ["host", machine, plan.provider]);
+        const group = groups.get(key) ?? {plan,hosts:[]};
+        if (!group.hosts.includes(host)) group.hosts.push(host);
+        if (plan.fetchedAt > group.plan.fetchedAt) group.plan = plan;
+        groups.set(key,group);
       }
     }
-    return out;
+    return [...groups.values()].map(({plan,hosts}) => ({
+      ...plan, source: machines().length === 1 ? plan.source : hosts.join(", ") + " · " + plan.source,
+    }));
   });
-
   // Persist readings so detailed forecasts build real history over time.
   createEffect(() => {
     for (const plan of reports()) {
@@ -970,16 +966,16 @@ function LimitsTab() {
             { id: "detailed", label: "Detailed" },
           ]}
         />
-        <Show when={Object.keys(st.machines).length > 0}>
-          <select aria-label="Limits environment" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
-            <option value="">All environments</option>
-            <option value="local">{st.hello?.machine ?? "This machine"}</option>
-            <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
-          </select>
-        </Show>
+      </div>
+      <div class="usage-filters">
+        <ScopeFilters providers={[...new Set([
+          ...machines().flatMap(m => usageFor(m)?.plans.map(p => p.provider) ?? []),
+          ...(provider() ? [provider()] : []),
+        ])].sort()} />
+        <button class="btn small" disabled={!scope() && !provider()} onClick={resetScope}>Clear filters</button>
       </div>
       <div class="groups">
-        <For each={reports()} fallback={<div class="hint">No plan limits reported yet. Sign in to Claude, Codex, Antigravity or Vibe.</div>}>
+        <For each={reports()} fallback={<div class="hint">{provider() || scope() ? "No limits reported for these filters. Clear filters to see all plans." : "No plan limits reported yet. Sign in to a provider to see its limits."}</div>}>
           {(plan) => {
             const now = tick();
             const color = providerColor(plan.provider);
@@ -1031,7 +1027,7 @@ function LimitsTab() {
                 <div class="group-row group-title">
                   <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
                     <span class="u-legend-dot" style={{ background: color }} />
-                    <b>{plan.label}</b>
+                    <b>{plan.label}</b><span class="muted small">{plan.source} · {clock(plan.fetchedAt)}</span>
                   </div>
                   <span class="muted small">{verdict()}</span>
                 </div>
@@ -1074,20 +1070,9 @@ function LimitsTab() {
 
 export function UsageView() {
   return (
-    <div class="page">
+    <div class="page usage-page">
       <div class="page-head">
         <PageTitle icon="usage">Usage</PageTitle>
-        <button class="icon-btn" aria-label="Close usage" onClick={() => setSt("view","terminal")}><Icon name="x" /></button>
-        <Segmented
-          label="Usage"
-          value={tab()}
-          onChange={setTab}
-          options={[
-            { id: "agents", label: "Usage" },
-            { id: "limits", label: "Limits" },
-            { id: "compute", label: "Compute" },
-          ]}
-        />
         <button
           class="icon-btn"
           onClick={() => {
@@ -1100,6 +1085,20 @@ export function UsageView() {
         >
           <Icon name="refresh" size={15} />
         </button>
+        <button class="icon-btn" aria-label="Close usage" onClick={() => setSt("view","terminal")}><Icon name="x" /></button>
+        <div class="usage-navigation">
+          <Segmented
+            label="Usage sections"
+            value={tab()}
+            onChange={setTab}
+            options={[
+              { id: "agents", label: "Overview" },
+              { id: "limits", label: "Limits" },
+              { id: "compute", label: "Machines" },
+            ]}
+          />
+          <span class="muted small">{tab() === "agents" ? "Estimated spend and token activity" : tab() === "limits" ? "Plan quotas, reset times and forecasts" : "CPU, memory and power history"}</span>
+        </div>
       </div>
       <Show when={tab() === "agents"}>
         <Agents />

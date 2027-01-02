@@ -1025,7 +1025,11 @@ describe("Saturn desktop", () => {
     expect(await page.getByRole("radio", { name: "Tokens" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("l");
     expect(await page.getByRole("radio", { name: "Limits" }).getAttribute("aria-checked")).toBe("true");
-    await page.getByRole("radio", { name: "Usage", exact:true }).click();
+    expect(await provider.inputValue()).toBe("fake");
+    await page.getByRole("button", {name:"Clear filters"}).click();
+    expect(await provider.inputValue()).toBe("");
+    expect(await environment.inputValue()).toBe("");
+    await page.getByRole("radio", { name: "Overview", exact:true }).click();
     await page.getByRole("radio", { name: "7d" }).click();
     await page.getByRole("radio", { name: "Cost" }).click();
     await page.locator(".usage-prices summary").click();
@@ -1037,9 +1041,9 @@ describe("Saturn desktop", () => {
     await row.getByText("$0.020").waitFor();
     await provider.selectOption("");
     await environment.selectOption("");
-    await page.getByRole("radio", { name: "Compute" }).click();
+    await page.getByRole("radio", { name: "Machines" }).click();
     await page.locator(".group-title", { hasText: "e2e" }).waitFor();
-    await page.getByRole("radio", { name: "Usage", exact:true }).click();
+    await page.getByRole("radio", { name: "Overview", exact:true }).click();
     await page.keyboard.press("Escape");
   });
 
