@@ -255,6 +255,46 @@ describe("Saturn desktop", () => {
     expect((await client.call("projects.list", {})).map((p) => p.name)).toContain("demo");
   });
 
+  it("warns before automatic stop and lets the user extend only this recording", async () => {
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(5000);
+    const existing = new Set((await sessions()).map(s => s.id));
+    try {
+      await tab.goto(page.url());
+      await tab.locator(".project-name", { hasText: "demo" }).first().click({ button: "right" });
+      await tab.getByText("New shell", { exact: true }).click();
+      await tab.locator(".term:visible").waitFor();
+      await tab.getByRole("button", { name: "Snapshots", exact: true }).click();
+      const bar = tab.getByRole("toolbar", { name: "Snapshots" });
+      await bar.getByLabel("Window or screen to capture").selectOption("0xfeed");
+      await tab.clock.install();
+      const record = bar.getByRole("button", { name: "Record", exact: true });
+      await record.click();
+      await bar.getByText(/Stop .* \/ 5:00/).waitFor();
+      await tab.clock.fastForward(270500);
+      const add = tab.getByRole("button", { name: "Add 5 min" });
+      await add.click();
+      expect(await add.isVisible()).toBe(false);
+      await tab.clock.fastForward(300000);
+      await add.waitFor();
+      await tab.clock.fastForward(31000);
+      const notice = tab.getByText(/Recording stopped at the 10-minute limit/);
+      await notice.waitFor();
+      await tab.clock.fastForward(10000);
+      expect(await notice.isVisible()).toBe(true);
+      await tab.getByRole("button", { name: "Dismiss", exact: true }).click();
+      await record.click();
+      await bar.getByText(/Stop .* \/ 5:00/).waitFor();
+      await bar.getByText("Discard recording").click();
+      expect(await notice.isVisible()).toBe(false);
+    } finally {
+      await tab.close();
+      for (const s of await sessions()) {
+        if (!existing.has(s.id) && s.kind === "shell") await client.call("sessions.settle", { id: s.id });
+      }
+    }
+  });
+
   it("retains task navigation and keeps Usage in the footer", async () => {
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
     await page.locator(".sidebar-foot").getByRole("button", {name:"Usage", exact:true}).click();

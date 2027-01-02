@@ -22,6 +22,8 @@ interface SnapState {
   draw: boolean;
   tool: DrawTool;
   recording: number | null;
+  limit: number;
+  stopNotice: string | null;
   countdown: number;
   working: string | null;
   list: Snapshot[];
@@ -37,6 +39,8 @@ const [snap, setSnap] = createStore<SnapState>({
   draw: false,
   tool: "pen",
   recording: null,
+  limit: 0,
+  stopNotice: null,
   countdown: 0,
   working: null,
   list: [],
@@ -45,6 +49,32 @@ export { snap };
 
 const [now, setNow] = createSignal(Date.now());
 export const elapsed = (): number => (snap.recording ? Math.max(0, Math.floor((now() - snap.recording) / 1000)) : 0);
+
+const MAX_SECONDS = 60 * 60;
+export const remaining = () => Math.max(0, snap.limit - elapsed());
+export const extraMinutes = () => Math.min(5, (MAX_SECONDS - snap.limit) / 60);
+export function extendRecording() {
+  if (snap.recording) setSnap("limit", snap.limit + extraMinutes() * 60);
+}
+export const dismissStopNotice = () => setSnap("stopNotice", null);
+
+function notifyRecording(message: string) {
+  // A system notification can reach someone drawing outside the Saturn window.
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification("Saturn", { body: message, tag: "saturn-recording", silent: true });
+    }
+  } catch {
+    // The in-app banner also works without a desktop notification service.
+  }
+}
+
+function automaticStop(reason: string, keepOnly = true) {
+  const message = "Recording stopped " + reason;
+  setSnap("stopNotice", message);
+  notifyRecording(message);
+  void stopRecording(false, keepOnly);
+}
 
 /** Pictures taken in this window, so the bar can show them without asking saturnd again. */
 const thumbs = new Map<string, string>();
@@ -112,11 +142,10 @@ export async function openSnapshots(sid: string): Promise<void> {
     }
     if (e.event === "escape") setDraw(false);
     if (e.event === "moved" && snap.recording) {
-      void stopRecording(false, true);
-      toast("Capture stopped because the window moved. Review the recording before sharing.");
+      automaticStop("because the window moved. Review the recording before sharing.");
     }
     if (e.event === "gone" || e.event === "closed") {
-      if (snap.recording) void stopRecording(false, true);
+      if (snap.recording) automaticStop("because the capture target closed or disappeared.");
       setSnap({ target: null, draw: false });
       if (e.event === "gone") toast("The capture target is no longer available");
       void refreshWindows();
@@ -326,12 +355,18 @@ export async function record(microphone: boolean, send = false): Promise<void> {
       return;
     }
     destination = { machine, sid, microphone, send };
-    setSnap("recording", Date.now());
-    setNow(Date.now());
-    const limit = Math.max(1, prefs().snap_limit) * 60;
+    const start = Date.now();
+    setNow(start);
+    setSnap({ recording: start, limit: Math.min(MAX_SECONDS, Math.max(1, prefs().snap_limit) * 60), stopNotice: null });
+    let warnedAt = 0;
     ticker = setInterval(() => {
       setNow(Date.now());
-      if (elapsed() >= limit) void stopRecording();
+      if (!remaining()) {
+        automaticStop("at the " + snap.limit / 60 + "-minute limit.", false);
+      } else if (remaining() <= 30 && warnedAt !== snap.limit) {
+        warnedAt = snap.limit;
+        notifyRecording("Recording stops in " + remaining() + " seconds." + (extraMinutes() ? " Extend it in Saturn." : ""));
+      }
     }, 500);
   } catch (e) {
     setSnap("draw", false);

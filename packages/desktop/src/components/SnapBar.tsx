@@ -12,6 +12,10 @@ import {
   discardPending,
   retryCapture,
   elapsed,
+  remaining,
+  extraMinutes,
+  extendRecording,
+  dismissStopNotice,
   globalControls,
   imageUrl,
   overlayCommand,
@@ -101,7 +105,7 @@ function RecordingControls() {
     <>
       <button class="btn small danger" onClick={() => void stopRecording()}>
         <Icon name="stop" size={12} />
-        Stop {clock(elapsed())}
+        Stop {clock(elapsed())} / {clock(snap.limit)}
       </button>
       <button class="btn small" onClick={() => void stopRecording(true)}>Discard recording</button>
     </>
@@ -110,13 +114,30 @@ function RecordingControls() {
 
 export function RecordingStatus() {
   return (
-    <Show when={snap.recording && snap.sid && (snap.sid !== focusedId() || st.view !== "terminal")}>
-      <div class="snapbar" role="toolbar" aria-label="Recording in progress">
-        <Icon name="record" size={12} class="rec-dot" />
-        <button class="btn small" onClick={() => openSession(snap.sid!)}>Recording for {st.sessions[snap.sid!]?.title}</button>
-        <RecordingControls />
-      </div>
-    </Show>
+    <>
+      <Show when={snap.stopNotice}>
+        <div class="banner recording-notice" role="alert">
+          {snap.stopNotice}
+          <button class="btn small" onClick={dismissStopNotice}>Dismiss</button>
+        </div>
+      </Show>
+      <Show when={snap.recording && remaining() <= 30}>
+        <div class="banner recording-notice">
+          <span role="alert">Recording will stop automatically.</span>
+          <strong role="timer">{clock(remaining())}</strong>
+          <Show when={extraMinutes() > 0}>
+            <button class="btn small primary" onClick={extendRecording}>Add {extraMinutes()} min</button>
+          </Show>
+        </div>
+      </Show>
+      <Show when={snap.recording && snap.sid && (snap.sid !== focusedId() || st.view !== "terminal")}>
+        <div class="snapbar" role="toolbar" aria-label="Recording in progress">
+          <Icon name="record" size={12} class="rec-dot" />
+          <button class="btn small" onClick={() => openSession(snap.sid!)}>Recording for {st.sessions[snap.sid!]?.title}</button>
+          <RecordingControls />
+        </div>
+      </Show>
+    </>
   );
 }
 

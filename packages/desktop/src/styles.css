@@ -4193,6 +4193,15 @@ button.img-thumb:focus-visible {
 }
 
 /* Snapshots: the capture bar above a session */
+.recording-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: color-mix(in srgb, var(--orange) 18%, var(--win));
+  font-variant-numeric: tabular-nums;
+}
 .snapbar {
   flex: none;
   display: flex;
