@@ -1859,18 +1859,42 @@ export class ChatService {
   }
 
   private async read(id: string, stdout: ReadableStream<Uint8Array>): Promise<void> {
+    const current = this.live.get(id);
     const reader = stdout.getReader();
     const decoder = new TextDecoder();
     let buf = "";
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += decoder.decode(value, { stream: true });
-      let nl = buf.indexOf("\n");
-      while (nl >= 0) {
-        this.onLine(id, buf.slice(0, nl));
-        buf = buf.slice(nl + 1);
-        nl = buf.indexOf("\n");
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          this.onLine(id, buf.slice(0, nl));
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+        }
+      }
+    } finally {
+      if (current && this.live.get(id) === current && (!current.ready || current.busy)) {
+        if (current.assistant) {
+          this.push(id, { kind: "assistant", id: current.assistantId, text: current.assistant });
+          current.assistant = "";
+          current.assistantId = newId();
+        }
+        if (current.acp && !current.acpSession) {
+          this.push(id, {
+            kind: "notice",
+            id: newId(),
+            text: "Agent exited before starting the conversation.",
+            tone: "error",
+          });
+        }
+        current.ready = true;
+        current.busy = false;
+        current.approvals = [];
+        this.remember(id, current.items);
+        this.status(id);
       }
     }
   }
@@ -2229,36 +2253,69 @@ export class ChatService {
         live.assistant += text;
         this.emit("chat.delta", { sessionId: id, itemId: live.assistantId, text });
       }
-      if (update.sessionUpdate === "tool_call_update") {
-        const content = update.content as { content?: { text?: string } }[] | undefined;
-        this.push(id, {
+      if (update.sessionUpdate === "tool_call") {
+        const callId = String(update.toolCallId ?? newId());
+        const kind = String(update.kind ?? "");
+        const title = String(update.title ?? "Tool");
+        const rawInput = update.rawInput as Record<string, unknown> | undefined;
+        const cmd = typeof rawInput?.command === "string" ? rawInput.command : "";
+        const name = kind === "execute" ? "Shell" : title || "Tool";
+        const summary = cmd || title;
+        this.upsertLive(id, {
           kind: "tool",
-          id: String(update.toolCallId ?? newId()),
-          name: "Shell",
-          summary: "touch x",
-          detail: "",
-          output: content?.[0]?.content?.text ?? null,
-          status: "done",
+          id: callId,
+          name,
+          summary,
+          detail: rawInput ? JSON.stringify(rawInput) : "",
+          output: null,
+          status: update.status === "failed" ? "error" : update.status === "completed" ? "done" : "running",
+          startedAt: Date.now(),
+        });
+      }
+      if (update.sessionUpdate === "tool_call_update") {
+        const callId = String(update.toolCallId ?? newId());
+        const existing = live.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool" && item.id === callId);
+        const content = update.content as { content?: { text?: string }; text?: string }[] | undefined;
+        const outText = content?.[0]?.content?.text ?? content?.[0]?.text ?? null;
+        const status =
+          update.status === "failed"
+            ? "error"
+            : update.status === "in_progress" || update.status === "pending"
+              ? "running"
+              : "done";
+        this.upsertLive(id, {
+          kind: "tool",
+          id: callId,
+          name: existing?.name ?? (String(update.kind ?? "") === "execute" ? "Shell" : String(update.title ?? "Shell")),
+          summary: existing?.summary ?? String(update.title ?? "Tool"),
+          detail: existing?.detail ?? "",
+          output: outText ?? existing?.output ?? null,
+          status,
+          ...(existing?.startedAt ? { startedAt: existing.startedAt } : { startedAt: Date.now() }),
+          ...(status !== "running" ? { endedAt: Date.now() } : {}),
         });
       }
     }
     if (msg.method === "session/request_permission") {
+      const p = (msg.params ?? {}) as {
+        toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: Record<string, unknown> };
+      };
+      const callId = String(p.toolCall?.toolCallId ?? "");
+      const existing = live.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool" && item.id === callId);
+      const rawCmd = typeof p.toolCall?.rawInput?.command === "string" ? p.toolCall.rawInput.command : "";
+      const summary = existing?.summary || rawCmd || String(p.toolCall?.title ?? "Tool");
+      const name = existing?.name || (p.toolCall?.kind === "execute" ? "Shell" : String(p.toolCall?.title ?? "Tool"));
+      const title = name === "Shell" ? `Shell: ${summary}` : summary;
       live.approvals = [
         {
           id: String(msg.id ?? newId()),
-          title: "Shell: touch x",
-          detail: "touch x",
+          title,
+          detail: summary,
         },
       ];
       this.status(id);
     }
-    if (msg.result && !live.acpStep) {
-      const caps = (msg.result as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } })
-        .agentCapabilities;
-      live.acpTakesImages = caps?.promptCapabilities?.image === true;
-      live.acpStep = "init";
-      this.acpSend(id, "authenticate", { methodId: "cached" });
-    } else if (msg.result && live.acpStep === "init") {
+    const openAcpSession = () => {
       live.acpStep = "auth";
       const session = this.catalog.session(id);
       if (live.acpReplay && session.ref) {
@@ -2274,6 +2331,43 @@ export class ChatService {
           mcpServers: [{ name: "saturn" }],
         });
       }
+    };
+    if (msg.error) {
+      if (live.acpStep === "init") {
+        openAcpSession();
+        return;
+      }
+      const err = msg.error as { message?: string; code?: number };
+      const text = err.message ? `${err.message}` : "ACP agent returned an error";
+      if (live.assistant) {
+        this.push(id, { kind: "assistant", id: live.assistantId, text: live.assistant });
+        live.assistant = "";
+        live.assistantId = newId();
+      }
+      this.push(id, { kind: "notice", id: newId(), text, tone: "error" });
+      live.ready = true;
+      live.busy = false;
+      live.approvals = [];
+      live.acpPending = undefined;
+      this.remember(id, live.items);
+      this.status(id);
+      return;
+    }
+    if (msg.result && !live.acpStep) {
+      const initResult = msg.result as {
+        agentCapabilities?: { promptCapabilities?: { image?: boolean } };
+        authMethods?: Array<{ id?: string }>;
+      };
+      live.acpTakesImages = initResult.agentCapabilities?.promptCapabilities?.image === true;
+      const hasCached = Array.isArray(initResult.authMethods) && initResult.authMethods.some((m) => m.id === "cached");
+      if (hasCached) {
+        live.acpStep = "init";
+        this.acpSend(id, "authenticate", { methodId: "cached" });
+      } else {
+        openAcpSession();
+      }
+    } else if (msg.result && live.acpStep === "init") {
+      openAcpSession();
     }
     if (msg.result && (msg.result as { sessionId?: string }).sessionId) {
       live.acpSession = (msg.result as { sessionId: string }).sessionId;
@@ -2282,6 +2376,7 @@ export class ChatService {
       const session = this.catalog.session(id);
       session.ref = live.acpSession;
       this.catalog.saveSession(session);
+      this.status(id);
       if (live.acpModel) {
         this.acpSend(id, "session/set_config_option", {
           sessionId: live.acpSession,

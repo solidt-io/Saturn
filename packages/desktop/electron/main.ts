@@ -2,7 +2,6 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -11,10 +10,19 @@ import {
   WebContentsView,
 } from "electron";
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, openSync, readFileSync, readSync, closeSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
+import {
+  captureCheck,
+  captureDiscard,
+  captureRead,
+  captureRecord,
+  captureShoot,
+  captureStop,
+  captureWindows,
+} from "./capture.ts";
 
 type IpcRequest = {
   id: number;
@@ -52,25 +60,26 @@ function daemonUrl(): string {
   const portFile = join(stateDir(), "port");
   if (existsSync(portFile)) {
     const port = readFileSync(portFile, "utf8").trim();
-    if (port) return `ws://127.0.0.1:${port}/ws`;
+    if (port) return `ws://127.0.0.1:${port}`;
   }
-  return "ws://127.0.0.1:4777/ws";
+  return "ws://127.0.0.1:4777";
 }
 
 async function isDaemonUp(wsUrl: string): Promise<boolean> {
   try {
-    const httpUrl = wsUrl.replace(/^ws(s?):/, "http$1:").replace(/\/ws$/, "/health");
+    const httpUrl = wsUrl.replace(/^ws(s?):/, "http$1:").replace(/\/ws$/, "");
     const res = await fetch(httpUrl, { signal: AbortSignal.timeout(800) });
-    return res.ok;
+    return res.status === 401 || res.ok;
   } catch {
     return false;
   }
 }
 
-async function ensureDaemon(): Promise<{ url: string; token: string; error?: string }> {
+async function ensureDaemon(): Promise<{ url: string; token: string | null; local: boolean; error: string | null }> {
+  const local = !process.env.SATURN_URL;
   const initialUrl = daemonUrl();
-  if (process.env.SATURN_URL || (await isDaemonUp(initialUrl))) {
-    return { url: initialUrl, token: readToken() };
+  if (!local || (await isDaemonUp(initialUrl))) {
+    return { url: initialUrl, token: readToken() || null, local, error: null };
   }
 
   const repoRoot = resolve(__dirname, "../../..");
@@ -89,11 +98,11 @@ async function ensureDaemon(): Promise<{ url: string; token: string; error?: str
   while (Date.now() < deadline) {
     const url = daemonUrl();
     if (await isDaemonUp(url)) {
-      return { url, token: readToken() };
+      return { url, token: readToken() || null, local, error: null };
     }
     await new Promise((r) => setTimeout(r, 150));
   }
-  return { url: daemonUrl(), token: readToken(), error: `saturnd did not start from ${entry}` };
+  return { url: daemonUrl(), token: readToken() || null, local, error: `saturnd did not start from ${entry}` };
 }
 
 function startStaticServer(distDir: string): Promise<string> {
@@ -121,42 +130,59 @@ function startStaticServer(distDir: string): Promise<string> {
 
 let mainWindow: BrowserWindow | null = null;
 let browserView: WebContentsView | null = null;
+let browserAttached = false;
 let voiceProc: ChildProcess | null = null;
 let voiceId = 0;
 let voiceChunks: Buffer[] = [];
-const captureDir = join(tmpdir(), "saturn-electron-capture");
 
 function sendEvent(name: string, value: unknown): void {
   mainWindow?.webContents.send("saturn:event", name, value);
 }
 
 function ensureBrowserView(): WebContentsView {
-  if (browserView) return browserView;
-  browserView = new WebContentsView({
-    webPreferences: {
-      partition: "persist:saturn-browser",
-      contextIsolation: true,
-      sandbox: true,
-    },
-  });
-  const wc = browserView.webContents;
-  const emitNav = () => {
-    sendEvent("browser", {
-      event: "nav",
-      url: wc.getURL(),
-      title: wc.getTitle(),
-      back: wc.navigationHistory.canGoBack(),
-      forward: wc.navigationHistory.canGoForward(),
-      loading: wc.isLoading(),
+  if (!browserView) {
+    browserView = new WebContentsView({
+      webPreferences: {
+        partition: "persist:saturn-browser",
+        contextIsolation: true,
+        sandbox: true,
+      },
     });
-  };
-  wc.on("did-start-loading", emitNav);
-  wc.on("did-stop-loading", emitNav);
-  wc.on("did-navigate", emitNav);
-  wc.on("did-navigate-in-page", emitNav);
-  wc.on("page-title-updated", emitNav);
-  mainWindow?.contentView.addChildView(browserView);
+    const wc = browserView.webContents;
+    const emitState = () => {
+      sendEvent("browser", {
+        event: "state",
+        url: wc.getURL(),
+        title: wc.getTitle(),
+        loading: wc.isLoading(),
+        progress: wc.isLoading() ? 0.5 : 1,
+        back: wc.navigationHistory.canGoBack(),
+        forward: wc.navigationHistory.canGoForward(),
+      });
+    };
+    wc.on("did-start-loading", emitState);
+    wc.on("did-stop-loading", emitState);
+    wc.on("did-navigate", emitState);
+    wc.on("did-navigate-in-page", emitState);
+    wc.on("page-title-updated", emitState);
+  }
+  if (!browserAttached && mainWindow) {
+    mainWindow.contentView.addChildView(browserView);
+    browserAttached = true;
+  }
   return browserView;
+}
+
+function applyBrowserBounds(bounds: unknown): void {
+  if (!browserView || !Array.isArray(bounds) || bounds.length < 4) return;
+  const [x, y, width, height] = bounds.map((n) => Number(n));
+  if ([x, y, width, height].some((n) => !Number.isFinite(n))) return;
+  browserView.setBounds({
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.max(0, Math.round(width)),
+    height: Math.max(0, Math.round(height)),
+  });
 }
 
 async function handleIpc(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -200,7 +226,7 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       return data;
     }
     case "captureCheck":
-      return { screen: true, microphone: true, platform: process.platform };
+      return captureCheck();
     case "captureGlobal": {
       globalShortcut.unregisterAll();
       if (params.enabled) {
@@ -210,81 +236,58 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       }
       return null;
     }
-    case "captureWindows": {
-      const sources = await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 1, height: 1 } });
-      return sources.map((s) => ({
-        id: s.id,
-        title: s.name,
-        app: s.id.startsWith("screen:") ? "Screen" : s.name,
-      }));
-    }
+    case "captureWindows":
+      return captureWindows();
     case "captureOverlay":
     case "captureDraw":
     case "captureOverlayCommand":
       return null;
-    case "captureShoot": {
-      mkdirSync(captureDir, { recursive: true });
-      const target = String(params.target ?? "");
-      const sources = await desktopCapturer.getSources({
-        types: ["screen", "window"],
-        thumbnailSize: { width: 1920, height: 1080 },
-      });
-      const picked = sources.find((s) => s.id === target) ?? sources[0];
-      if (!picked) throw new Error("No capture source available");
-      const png = picked.thumbnail.toPNG();
-      const file = join(captureDir, `shot-${Date.now()}.png`);
-      writeFileSync(file, png);
-      return { file, mime: "image/png", bytes: png.length };
-    }
+    case "captureShoot":
+      return captureShoot(String(params.target ?? ""));
     case "captureRecord":
-    case "captureStop":
-      throw new Error("Screen recording is not yet implemented in the Electron host");
-    case "captureRead": {
-      const file = String(params.file ?? "");
-      const offset = Number(params.offset ?? 0);
-      const length = Number(params.length ?? 65536);
-      const fd = openSync(file, "r");
-      try {
-        const buf = Buffer.alloc(length);
-        const bytes = readSync(fd, buf, 0, length, offset);
-        return { data: buf.subarray(0, bytes).toString("base64"), eof: bytes < length };
-      } finally {
-        closeSync(fd);
-      }
-    }
-    case "captureDiscard": {
-      const file = String(params.file ?? "");
-      if (file && existsSync(file)) rmSync(file, { force: true });
+      await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone));
       return null;
-    }
+    case "captureStop":
+      return captureStop();
+    case "captureRead":
+      return captureRead(String(params.file ?? ""), Number(params.offset ?? 0), Number(params.length ?? 65536));
+    case "captureDiscard":
+      captureDiscard(String(params.file ?? ""));
+      return null;
     case "browser": {
       const op = String(params.op ?? "");
       if (op === "hide" || op === "close") {
-        if (browserView && mainWindow) {
+        if (browserView && mainWindow && browserAttached) {
           mainWindow.contentView.removeChildView(browserView);
-          if (op === "close") browserView = null;
+          browserAttached = false;
         }
+        if (op === "close") browserView = null;
         return null;
       }
       const view = ensureBrowserView();
-      if (op === "show" || op === "bounds") {
-        const b = params as { x?: number; y?: number; width?: number; height?: number };
-        if (typeof b.x === "number" && typeof b.y === "number" && typeof b.width === "number" && typeof b.height === "number") {
-          view.setBounds({
-            x: Math.round(b.x),
-            y: Math.round(b.y),
-            width: Math.max(0, Math.round(b.width)),
-            height: Math.max(0, Math.round(b.height)),
-          });
+      if (op === "show") {
+        applyBrowserBounds(params.bounds);
+        if (typeof params.url === "string" && params.url) {
+          await view.webContents.loadURL(params.url);
         }
+      } else if (op === "bounds") {
+        applyBrowserBounds(params.bounds);
       } else if (op === "navigate" && typeof params.url === "string") {
         await view.webContents.loadURL(params.url);
+      } else if (op === "zoom" && typeof params.level === "number") {
+        view.webContents.setZoomFactor(params.level);
       } else if (op === "back") {
         view.webContents.navigationHistory.goBack();
       } else if (op === "forward") {
         view.webContents.navigationHistory.goForward();
       } else if (op === "reload") {
         view.webContents.reload();
+      } else if (op === "stop") {
+        view.webContents.stop();
+      } else if (op === "focus") {
+        view.webContents.focus();
+      } else if (op === "inspect") {
+        view.webContents.openDevTools({ mode: "detach" });
       }
       return null;
     }

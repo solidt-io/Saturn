@@ -65,14 +65,20 @@ export function defaultAgents(): AgentDef[] {
       "codex",
     ),
     def("pi", "pi --model {model} {prompt}", [], "pi"),
-    def("antigravity", "agy --model {model} -i {prompt}", [
-      "gemini-4-neon",
-      "gemini-4-carbon",
-      "gemini-4-argon",
-      "gemini-3.8-flash",
-      "claude-opus-5-5",
-      "claude-sonnet-5-5",
-    ]),
+    def(
+      "antigravity",
+      "agy --model {model} -i {prompt}",
+      [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+      ],
+      "acp",
+      "agy acp",
+    ),
     def(
       "vibe",
       "env VIBE_ACTIVE_MODEL={model} vibe {prompt}",

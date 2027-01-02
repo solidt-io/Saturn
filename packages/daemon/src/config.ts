@@ -77,10 +77,11 @@ export function setTable(
   return `${trimmed}${trimmed ? "\n\n" : ""}${body.trimEnd()}\n`;
 }
 
-export const DEFAULT_AGENTS: Record<string, { run: string; chat?: string }> = {
+export const DEFAULT_AGENTS: Record<string, { run: string; chat?: string; acp?: string }> = {
   claude: { run: "claude --model {model} {prompt}", chat: "claude" },
   codex: { run: "codex -m {model} {prompt}", chat: "codex" },
   pi: { run: "pi --model {model} {prompt}", chat: "pi" },
+  antigravity: { run: "agy --model {model} -i {prompt}", chat: "acp", acp: "agy acp" },
 };
 
 export function agentSpec(
