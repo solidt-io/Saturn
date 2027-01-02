@@ -94,7 +94,7 @@ if (!args.includes("--input-format")) {
           const event = { type: "assistant", uuid: "stream-" + i, message: { id: "stream-" + i, role: "assistant", content: [{ type: "text", text: "Streamed row #" + i + "." }] } };
           out(event);
           log(event);
-          if (++i < 120) return;
+          if (++i < 160) return;
           clearInterval(timer);
           reply("Reached the end of the stream.");
         }, 50);

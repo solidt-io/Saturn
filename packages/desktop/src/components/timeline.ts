@@ -27,6 +27,7 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
   let mode: TimelineScrollMode = "following-end";
   let observation: TimelineRunObservation | null = null;
   let last = 0;
+  let height = 0;
   let held = false;
   let frame = 0;
   let restored = false;
@@ -51,7 +52,8 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
       }
     }
     if (mode === "following-end" && !held) bottom();
-    setOverflow(el.scrollHeight > el.clientHeight + 1);
+    height = el.scrollHeight;
+    setOverflow(height > el.clientHeight + 1);
     setAway(!nearEnd(el));
   };
   const schedule = () => {
@@ -77,10 +79,14 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
     const scroll = () => {
       if (!visible() || !restored || !el.clientHeight) return;
       const atEnd = nearEnd(el);
-      // Output can arrive between a scroll and its event, so only moving up means the reader left the end.
+      // Output can arrive between a scroll and its event: only moving up means the reader left the end, and moving
+      // down to where the end last was counts as reaching it.
       const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
       if (el.scrollTop < last - 1 && gap > 1) mode = "free-scrolling";
-      else if (atEnd) mode = "following-end";
+      else if (atEnd || (el.scrollTop > last && el.scrollTop + el.clientHeight >= height - 1)) {
+        mode = "following-end";
+        schedule();
+      }
       last = el.scrollTop;
       setAway(!atEnd);
       const rows = el.querySelectorAll<HTMLElement>("[data-message]");

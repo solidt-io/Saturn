@@ -1712,7 +1712,10 @@ describe("Saturn desktop", () => {
       await row(85).waitFor({ state: "attached" });
       expect(Math.abs((await top()) - left)).toBeLessThan(2);
 
-      await page.mouse.wheel(0, 20_000);
+      await eventually("scroll back to the end", async () => {
+        await page.mouse.wheel(0, 20_000);
+        return (await gap()) < 5;
+      });
       await chat.getByText("Reached the end of the stream.", { exact: true }).waitFor();
       await eventually("follow again from the end", async () => (await gap()) < 5);
     } finally {
