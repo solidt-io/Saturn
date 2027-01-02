@@ -10,7 +10,10 @@ import { ProvidersService } from "../src/providers.ts";
 describe("ProvidersService", () => {
   test("adds and removes isolated provider accounts across all bases", async () => {
     const root = mkdtempSync(join(tmpdir(), "saturn-providers-"));
+    const previousPath = process.env.PATH;
     try {
+      writeFileSync(join(root, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      process.env.PATH = root;
       const paths = saturnPaths(root);
       mkdirSync(paths.config, { recursive: true });
       mkdirSync(paths.data, { recursive: true });
@@ -54,6 +57,8 @@ describe("ProvidersService", () => {
       expect(events).toContain("agents.changed");
       svc.close();
     } finally {
+      if (previousPath === undefined) delete process.env.PATH;
+      else process.env.PATH = previousPath;
       rmSync(root, { recursive: true, force: true });
     }
   });

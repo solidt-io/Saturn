@@ -70,7 +70,7 @@ beforeAll(async () => {
   mkdirSync(config, { recursive: true });
   writeFileSync(
     join(config, "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.claude]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
   );
 
   mkdirSync(join(repo, "src"), { recursive: true });
