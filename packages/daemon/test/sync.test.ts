@@ -103,7 +103,7 @@ describe("sync export and import", () => {
     } finally {
       client.close();
       daemon.server.stop(true);
-      db.close();
+      daemon.close();
     }
   });
 });

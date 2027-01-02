@@ -170,7 +170,7 @@ describe("TypeScript design service", () => {
   });
 
   it("serves the same contract through SaturnClient", async () => {
-    const { server, service } = startDesignServer({
+    const { server, close } = startDesignServer({
       token: "secret",
       projects: new Set(["project"]),
       sessions: new Map([["session", "project"]]),
@@ -212,7 +212,7 @@ describe("TypeScript design service", () => {
     } finally {
       client.close();
       server.stop(true);
-      service.close();
+      close();
     }
   });
 

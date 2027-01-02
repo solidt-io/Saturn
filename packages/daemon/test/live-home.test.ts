@@ -65,7 +65,7 @@ describe("Bun daemon against a real saturnd home", () => {
   it("lists the Rust project and continues the same design", async () => {
     const paths = saturnPaths(home);
     const db = openSaturnDatabase(databasePath(paths));
-    const { server, service } = startDesignServer({
+    const { server, close } = startDesignServer({
       token: readSaturnToken(paths),
       database: db,
       paths,
@@ -99,7 +99,7 @@ describe("Bun daemon against a real saturnd home", () => {
     } finally {
       client.close();
       server.stop(true);
-      service.close();
+      close();
     }
   });
 });
