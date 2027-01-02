@@ -15,6 +15,7 @@ import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
+  OVERLAY_TITLE,
   captureCheck,
   captureDiscard,
   captureRead,
@@ -22,6 +23,11 @@ import {
   captureShoot,
   captureStop,
   captureWindows,
+  findOverlay,
+  findTarget,
+  focusWindow,
+  isRecording,
+  placeOverlay,
 } from "./capture.ts";
 
 type IpcRequest = {
@@ -129,6 +135,10 @@ function startStaticServer(distDir: string): Promise<string> {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let overlayWindow: BrowserWindow | null = null;
+let overlayPlaced: { over: string; under: string } | null = null;
+let overlayPoll: ReturnType<typeof setInterval> | null = null;
+let uiBaseUrl = "";
 let browserView: WebContentsView | null = null;
 let browserAttached = false;
 let voiceProc: ChildProcess | null = null;
@@ -137,6 +147,91 @@ let voiceChunks: Buffer[] = [];
 
 function sendEvent(name: string, value: unknown): void {
   mainWindow?.webContents.send("saturn:event", name, value);
+}
+
+function overlayEval(payload: Record<string, unknown>): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  void overlayWindow.webContents
+    .executeJavaScript(`window.__overlay?.(${JSON.stringify(payload)})`)
+    .catch(() => {});
+}
+
+function closeOverlay(): void {
+  if (overlayPoll) {
+    clearInterval(overlayPoll);
+    overlayPoll = null;
+  }
+  overlayPlaced = null;
+  if (overlayWindow && !overlayWindow.isDestroyed()) {
+    overlayWindow.destroy();
+  }
+  overlayWindow = null;
+}
+
+async function openOverlay(targetId: string): Promise<void> {
+  closeOverlay();
+  const under = findTarget(targetId);
+  if (!mainWindow || !uiBaseUrl) throw new Error("Main window is not ready.");
+
+  const win = new BrowserWindow({
+    title: OVERLAY_TITLE,
+    width: Math.max(100, under.size[0]),
+    height: Math.max(100, under.size[1]),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    hasShadow: false,
+    resizable: true,
+    backgroundColor: "#00000000",
+    parent: mainWindow,
+    webPreferences: {
+      preload: join(__dirname, "../electron/preload.cjs"),
+      contextIsolation: false,
+      nodeIntegration: false,
+    },
+  });
+  win.setMenuBarVisibility(false);
+  win.setIgnoreMouseEvents(true);
+  win.on("closed", () => {
+    if (overlayWindow === win) {
+      closeOverlay();
+      sendEvent("capture", { event: "closed" });
+    }
+  });
+  overlayWindow = win;
+  await win.loadURL(`${uiBaseUrl}/overlay.html`);
+
+  const overAddr = await findOverlay(3000);
+  if (!overAddr) {
+    closeOverlay();
+    throw new Error("The overlay did not show up.");
+  }
+  try {
+    placeOverlay(overAddr, under);
+  } catch (e) {
+    closeOverlay();
+    throw e;
+  }
+  focusWindow(under.address);
+  overlayPlaced = { over: overAddr, under: under.address };
+
+  let last = JSON.stringify([under.at, under.size, under.workspace.id]);
+  overlayPoll = setInterval(() => {
+    if (!overlayWindow || overlayWindow.isDestroyed() || !overlayPlaced) return;
+    try {
+      const c = findTarget(overlayPlaced.under);
+      const now = JSON.stringify([c.at, c.size, c.workspace.id]);
+      if (now !== last) {
+        if (isRecording()) sendEvent("capture", { event: "moved" });
+        placeOverlay(overlayPlaced.over, c);
+        last = now;
+      }
+    } catch {
+      closeOverlay();
+      sendEvent("capture", { event: "gone" });
+    }
+  }, 400);
 }
 
 function ensureBrowserView(): WebContentsView {
@@ -238,17 +333,56 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
     }
     case "captureWindows":
       return captureWindows();
-    case "captureOverlay":
-    case "captureDraw":
+    case "captureOverlay": {
+      const target = params.target;
+      if (!target || target === "null") {
+        closeOverlay();
+        return null;
+      }
+      await openOverlay(String(target));
+      return null;
+    }
+    case "captureDraw": {
+      const on = Boolean(params.draw);
+      if (overlayWindow && !overlayWindow.isDestroyed()) {
+        overlayWindow.setIgnoreMouseEvents(!on);
+        overlayEval(params);
+      }
+      if (overlayPlaced) {
+        focusWindow(on ? overlayPlaced.over : overlayPlaced.under);
+      }
+      return null;
+    }
     case "captureOverlayCommand":
+      overlayEval(params);
       return null;
-    case "captureShoot":
-      return captureShoot(String(params.target ?? ""));
-    case "captureRecord":
-      await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone));
+    case "captureShoot": {
+      overlayEval({ bare: true });
+      await new Promise((r) => setTimeout(r, 150));
+      try {
+        return captureShoot(String(params.target ?? ""));
+      } finally {
+        overlayEval({ bare: false });
+      }
+    }
+    case "captureRecord": {
+      overlayEval({ bare: true });
+      await new Promise((r) => setTimeout(r, 150));
+      try {
+        await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone));
+      } catch (e) {
+        overlayEval({ bare: false });
+        throw e;
+      }
       return null;
-    case "captureStop":
-      return captureStop();
+    }
+    case "captureStop": {
+      try {
+        return await captureStop();
+      } finally {
+        overlayEval({ bare: false });
+      }
+    }
     case "captureRead":
       return captureRead(String(params.file ?? ""), Number(params.offset ?? 0), Number(params.length ?? 65536));
     case "captureDiscard":
@@ -312,6 +446,14 @@ async function createWindow(): Promise<void> {
   mainWindow.setMenuBarVisibility(false);
 
   ipcMain.on("saturn:ipc", async (event, raw: string) => {
+    if (overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents) {
+      try {
+        sendEvent("capture", JSON.parse(raw));
+      } catch {
+        // ignore
+      }
+      return;
+    }
     let req: IpcRequest;
     try {
       req = JSON.parse(raw) as IpcRequest;
@@ -328,16 +470,18 @@ async function createWindow(): Promise<void> {
 
   const devUrl = process.env.SATURN_DEV_URL;
   if (devUrl) {
+    uiBaseUrl = devUrl.replace(/\/+$/, "");
     await mainWindow.loadURL(devUrl);
   } else {
     const distDir = resolve(__dirname, "../dist");
-    const url = await startStaticServer(distDir);
-    await mainWindow.loadURL(url);
+    uiBaseUrl = await startStaticServer(distDir);
+    await mainWindow.loadURL(uiBaseUrl);
   }
 }
 
 app.whenReady().then(createWindow);
 app.on("window-all-closed", () => {
+  closeOverlay();
   globalShortcut.unregisterAll();
   if (process.platform !== "darwin") app.quit();
 });

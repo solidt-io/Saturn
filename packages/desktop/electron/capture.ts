@@ -31,7 +31,7 @@ interface HyprWorkspace {
   name?: string;
 }
 
-interface HyprClient {
+export interface HyprClient {
   address: string;
   at: [number, number];
   size: [number, number];
@@ -57,7 +57,7 @@ interface HyprMonitor {
   specialWorkspace?: HyprWorkspace | null;
 }
 
-const OVERLAY_TITLE = "Saturn overlay";
+export const OVERLAY_TITLE = "Saturn overlay";
 const CAPTURE_DIR = join(tmpdir(), `saturn-capture-${process.pid}`);
 
 function findBin(name: string): string | null {
@@ -117,7 +117,7 @@ function clients(): HyprClient[] {
   return JSON.parse(out) as HyprClient[];
 }
 
-function findTarget(address: string): HyprClient {
+export function findTarget(address: string): HyprClient {
   if (address.startsWith("screen:")) {
     const hit = monitors()
       .map(monitorToClient)
@@ -128,6 +128,119 @@ function findTarget(address: string): HyprClient {
   const hit = clients().find((c) => c.address === address);
   if (!hit) throw new Error("That window is gone. Pick another one.");
   return hit;
+}
+
+let cachedLua: boolean | null = null;
+function hasLuaDispatchers(): boolean {
+  if (cachedLua !== null) return cachedLua;
+  try {
+    runCmd("hyprctl", ["eval", "assert(hl.dsp.window)"]);
+    cachedLua = true;
+  } catch {
+    cachedLua = false;
+  }
+  return cachedLua;
+}
+
+function luaWindow(address: string): string {
+  const digits = address.startsWith("0x") ? address.slice(2) : "";
+  if (!digits || !/^[0-9a-fA-F]+$/.test(digits)) {
+    throw new Error("Invalid Hyprland window address");
+  }
+  return `window="address:${address}"`;
+}
+
+function dispatchLegacy(cmds: string[]): void {
+  const batch = cmds.map((c) => `dispatch ${c}`).join(" ; ");
+  runCmd("hyprctl", ["--batch", batch]);
+}
+
+export function placeOverlay(overlayAddress: string, target: HyprClient): void {
+  if (hasLuaDispatchers()) {
+    const w = luaWindow(overlayAddress);
+    const cmd = (action: string, options: string) =>
+      runCmd("hyprctl", ["dispatch", `hl.dsp.window.${action}({${w},${options}})`]);
+    cmd("float", 'action="set"');
+    for (const [key, value] of [
+      ["no_anim", 1],
+      ["no_blur", 1],
+      ["border_size", 0],
+      ["no_shadow", 1],
+      ["rounding", 0],
+      ["opaque", 0],
+    ] as const) {
+      try {
+        cmd("set_prop", `prop="${key}",value="${value}"`);
+      } catch {
+        // older Hyprland ignores unknown props
+      }
+    }
+    cmd("move", `workspace=${target.workspace.id},follow=false`);
+    cmd("resize", `x=${target.size[0]},y=${target.size[1]},relative=false`);
+    cmd("move", `x=${target.at[0]},y=${target.at[1]},relative=false`);
+    return;
+  }
+  const a = `address:${overlayAddress}`;
+  dispatchLegacy([
+    `setfloating ${a}`,
+    `movetoworkspacesilent ${target.workspace.id},${a}`,
+    `resizewindowpixel exact ${target.size[0]} ${target.size[1]},${a}`,
+    `movewindowpixel exact ${target.at[0]} ${target.at[1]},${a}`,
+  ]);
+  try {
+    dispatchLegacy(
+      [
+        ["border_size", "0"],
+        ["no_shadow", "1"],
+        ["rounding", "0"],
+        ["no_blur", "1"],
+        ["no_anim", "1"],
+        ["opaque", "0"],
+      ].map(([k, v]) => `setprop ${a} ${k} ${v}`),
+    );
+  } catch {
+    // ignore unknown props
+  }
+}
+
+export function focusWindow(address: string): void {
+  if (address.startsWith("screen:")) {
+    try {
+      const appWin = clients().find((c) => c.pid === process.pid && c.title !== OVERLAY_TITLE && (c.mapped ?? true) && !c.hidden);
+      if (appWin) focusWindow(appWin.address);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  try {
+    if (hasLuaDispatchers()) {
+      const w = luaWindow(address);
+      runCmd("hyprctl", ["dispatch", `hl.dsp.focus({${w}})`]);
+    } else {
+      dispatchLegacy([`focuswindow address:${address}`]);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function findOverlay(waitMs = 3000): Promise<string | null> {
+  const end = Date.now() + waitMs;
+  while (Date.now() < end) {
+    try {
+      const hit = clients().find((c) => c.pid === process.pid && c.title === OVERLAY_TITLE);
+      if (hit) return hit.address;
+    } catch {
+      return null;
+    }
+    await new Promise((r) => setTimeout(r, 40));
+  }
+  return null;
+}
+
+export function isRecording(): boolean {
+  return activeRec !== null;
 }
 
 function ensureShowing(c: HyprClient): void {
