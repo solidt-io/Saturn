@@ -181,6 +181,31 @@ function closeOverlay(): void {
   overlayWindow = null;
 }
 
+function setOverlayInteractive(on: boolean): void {
+  if (!overlayWindow || overlayWindow.isDestroyed()) return;
+  if (on) {
+    if (!overlayWindow.isVisible()) overlayWindow.show();
+    overlayWindow.setFocusable(true);
+    overlayWindow.setIgnoreMouseEvents(false);
+    try {
+      const b = overlayWindow.getBounds();
+      overlayWindow.setShape([{ x: 0, y: 0, width: Math.max(1, b.width), height: Math.max(1, b.height) }]);
+    } catch {
+      // ignore on platforms without setShape
+    }
+    if (overlayPlaced) focusWindow(overlayPlaced.over);
+  } else {
+    overlayWindow.setIgnoreMouseEvents(true, { forward: true });
+    overlayWindow.setFocusable(false);
+    try {
+      overlayWindow.setShape([]);
+    } catch {
+      // ignore on platforms without setShape
+    }
+    if (overlayPlaced) focusWindow(overlayPlaced.under);
+  }
+}
+
 async function openOverlay(targetId: string): Promise<void> {
   closeOverlay();
   if (!mainWindow || !uiBaseUrl) throw new Error("Main window is not ready.");
@@ -240,7 +265,20 @@ async function openOverlay(targetId: string): Promise<void> {
     },
   });
   win.setMenuBarVisibility(false);
-  win.setIgnoreMouseEvents(true);
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.setFocusable(false);
+  try {
+    win.setShape([]);
+  } catch {
+    // ignore
+  }
+  win.webContents.on("before-input-event", (_event, input) => {
+    if (input.type === "keyDown" && input.key === "Escape") {
+      setOverlayInteractive(false);
+      win.hide();
+      sendEvent("capture", { event: "escape" });
+    }
+  });
   win.on("closed", () => {
     if (overlayWindow === win) {
       closeOverlay();
@@ -417,11 +455,8 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
     case "captureDraw": {
       const on = Boolean(params.draw);
       if (overlayWindow && !overlayWindow.isDestroyed()) {
-        overlayWindow.setIgnoreMouseEvents(!on);
+        setOverlayInteractive(on);
         overlayEval(params);
-      }
-      if (overlayPlaced) {
-        focusWindow(on ? overlayPlaced.over : overlayPlaced.under);
       }
       return null;
     }
@@ -463,7 +498,10 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       try {
         return await captureStop();
       } finally {
-        overlayEval({ bare: false });
+        overlayEval({ bare: false, draw: false });
+        setOverlayInteractive(false);
+        if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+        mainWindow?.focus();
       }
     }
     case "captureRead":
