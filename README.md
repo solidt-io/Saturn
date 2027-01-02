@@ -18,6 +18,12 @@ Saturn is built for people who already live in agent CLIs and want one place for
 
 Keyboard shortcuts and mouse controls both work. App shortcuts use `Ctrl+Shift` or `Alt`, so plain `Ctrl+<key>` still reaches the terminal.
 
+## Reporting a bug
+
+Open **Report a bug** from the thread menu, Settings or the command palette. Describe what you tried and what you expected. Review or delete the diagnostic details. They include connection and session state, tool counts and build information. Saturn leaves out messages, raw logs, file paths and account names.
+
+**Copy report** works offline. **Copy & open GitHub** opens a [public issue draft](https://github.com/solidt-io/Saturn/issues/new). Paste the report, add a title and check any screenshots for private details before submitting. If Saturn cannot open, use the same link directly.
+
 ## Trying it
 
 ### Build and run from source

@@ -318,6 +318,7 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
+  if (document.querySelector("dialog.bug-report[open]")) return false;
   // Keep native selection shortcuts available even while a session prefix is active.
   if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
     const key = e.key.toLowerCase();

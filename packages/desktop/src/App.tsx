@@ -1,3 +1,4 @@
+import { BugReport, reportOpen, setReportOpen } from "./components/BugReport.tsx";
 import { PageTitle } from "./ui/Icon.tsx";
 import { RecentThreads } from "./components/RecentThreads.tsx";
 import { SendToMachine } from "./components/SendToMachine.tsx";
@@ -86,7 +87,7 @@ function TitleBar() {
     if (!cur) return;
     showMenu(
       e.currentTarget as HTMLElement,
-      [...sessionMenu(cur), "sep", ...pluginPanes().map(p=>({label:"Open "+p.title+" pane",run:()=>openPluginPane(p.key)})), ...(cur.view==="chat" && !cur.parentId && !machineOf(cur.id)?[{label:"Personal workers…",run:()=>setWorkerParent(cur.id)}]:[]), { label: st.inspector ? "Hide Inspector" : "Show Inspector", hint: pretty(keyOf("inspector")), run: toggleInspector }],
+      [...sessionMenu(cur), "sep", { label: "Report a bug…", run: () => setReportOpen(true) }, ...pluginPanes().map(p=>({label:"Open "+p.title+" pane",run:()=>openPluginPane(p.key)})), ...(cur.view==="chat" && !cur.parentId && !machineOf(cur.id)?[{label:"Personal workers…",run:()=>setWorkerParent(cur.id)}]:[]), { label: st.inspector ? "Hide Inspector" : "Show Inspector", hint: pretty(keyOf("inspector")), run: toggleInspector }],
       "Session",
     );
   };
@@ -319,6 +320,7 @@ export function App() {
         </Show>
         <Slot name="statusbar" />
       </div>
+      <Show when={reportOpen()}><BugReport /></Show>
       <SendToMachine />
       <Show when={workerParent()}>{id=><Workers parent={id()}/>}</Show>
       <Show when={st.palette}>

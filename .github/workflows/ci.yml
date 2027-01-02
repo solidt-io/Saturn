@@ -38,6 +38,7 @@ jobs:
         env:
           SATURN_E2E_BROWSER: chromium
           SATURN_E2E_TRACE: ${{ runner.temp }}/trace-chromium.zip
+      - run: bun --filter @saturn/desktop smoke
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

@@ -81,7 +81,7 @@ describe("SATURN_HOME design daemon", () => {
   it("serves design methods against the existing saturn.db", async () => {
     const { paths } = fixtureHome();
     const db = openSaturnDatabase(databasePath(paths));
-    const { server, service } = startDesignServer({
+    const { server, close } = startDesignServer({
       token: readSaturnToken(paths),
       database: db,
       paths,
@@ -138,7 +138,7 @@ describe("SATURN_HOME design daemon", () => {
     } finally {
       client.close();
       server.stop(true);
-      service.close();
+      close();
     }
   });
 
@@ -147,7 +147,7 @@ describe("SATURN_HOME design daemon", () => {
     const folder = join(home, "app");
     mkdirSync(folder, { recursive: true });
     const db = openSaturnDatabase(databasePath(paths));
-    const { server, service } = startDesignServer({
+    const { server, close } = startDesignServer({
       token: readSaturnToken(paths),
       database: db,
       paths,
@@ -179,7 +179,7 @@ describe("SATURN_HOME design daemon", () => {
     } finally {
       client.close();
       server.stop(true);
-      service.close();
+      close();
     }
   });
 });

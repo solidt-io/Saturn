@@ -5425,3 +5425,9 @@ body:has(.chat:not(.hidden)) .toast { bottom:auto; top:60px; }
 .file-lines button {font:inherit;height:20px;text-align:right;padding:0 8px;color:var(--ter)}
 .file-lines button:hover {color:var(--acc)}
 .host-warning {display:inline-flex;color:var(--orange,#e8a34b);flex:none;align-items:center}
+
+dialog.bug-report { margin: auto; color: inherit; }
+dialog.bug-report::backdrop { background: rgb(0 0 0 / 55%); }
+dialog.bug-report > * { flex: none; }
+dialog.bug-report textarea { width: 100%; resize: vertical; }
+dialog.bug-report textarea[spellcheck="false"] { font: 12px/1.5 monospace; }

@@ -166,5 +166,5 @@ describe("Hub remote terminals", () => {
       await hub.close();
       await remote.close();
     }
-  });
+  }, 30_000); // The two daemons start before several independent 5s readiness checks.
 });

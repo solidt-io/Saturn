@@ -1,11 +1,13 @@
+import { codexEnv } from "./codex-home.ts";
+export { sharedCodexHome } from "./codex-home.ts";
 /** Plan usage for signed-in agent CLIs, plus this machine's load. Port of crates/saturn-forge/src/usage.rs. */
 
 import { Database } from "bun:sqlite";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname, loadavg, platform as osPlatform, tmpdir, uptime as osUptime } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import type { Gpu, MachineStats, PlanUsage, Sample, Usage, UsageWindow } from "@saturn/protocol";
 import { readConfig, tableString } from "./config.ts";
 import type { CatalogService } from "./catalog.ts";
@@ -394,25 +396,6 @@ export function claudeLiveWindows(info: unknown): UsageWindow[] {
     push(out, label, used == null ? null : used * 100, reset == null ? null : reset * 1000);
   }
   return out;
-}
-
-/** Codex home whose threads this one links to, when only the login is its own. */
-export function sharedCodexHome(homeDir: string): string | null {
-  try {
-    const own = realpathSync(homeDir);
-    const sessions = realpathSync(join(own, "sessions"));
-    const shared = dirname(sessions);
-    return shared !== own ? shared : null;
-  } catch {
-    return null;
-  }
-}
-
-function codexEnv(homeDir: string): Record<string, string> {
-  const envVars: Record<string, string> = { CODEX_HOME: homeDir };
-  const shared = sharedCodexHome(homeDir);
-  if (shared) envVars.CODEX_SQLITE_HOME = shared;
-  return envVars;
 }
 
 type Probe = {
