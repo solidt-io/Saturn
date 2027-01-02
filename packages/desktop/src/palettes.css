@@ -1,6 +1,6 @@
 /* --- Theme Preset: Saturn Mono & Saturn Planet --- */
-:root[data-theme-preset="saturn-mono"][data-theme="dark"],
-:root[data-theme-preset="saturn-planet"][data-theme="dark"] {
+:root:where([data-theme-preset="saturn-mono"][data-theme="dark"]),
+:root:where([data-theme-preset="saturn-planet"][data-theme="dark"]) {
   --win: #0c0d0f;
   --side: #08090a;
   --content: #0c0d0f;
@@ -24,8 +24,8 @@
   --yellow: #e8c46a;
 }
 
-:root[data-theme-preset="saturn-mono"][data-theme="light"],
-:root[data-theme-preset="saturn-planet"][data-theme="light"] {
+:root:where([data-theme-preset="saturn-mono"][data-theme="light"]),
+:root:where([data-theme-preset="saturn-planet"][data-theme="light"]) {
   --win: #fafafb;
   --side: #f3f3f5;
   --content: #fafafb;
@@ -50,7 +50,7 @@
 }
 
 /* --- Theme Preset: Grove --- */
-:root[data-theme-preset="grove"][data-theme="dark"] {
+:root:where([data-theme-preset="grove"][data-theme="dark"]) {
   --win: #0e1310;
   --side: #090d0b;
   --content: #0e1310;
@@ -65,7 +65,7 @@
   --acc: #59c98d;
   --on-acc: #081c11;
 }
-:root[data-theme-preset="grove"][data-theme="light"] {
+:root:where([data-theme-preset="grove"][data-theme="light"]) {
   --win: #f8fbf9;
   --side: #eef3ef;
   --content: #f8fbf9;
@@ -82,7 +82,7 @@
 }
 
 /* --- Theme Preset: Ocean --- */
-:root[data-theme-preset="ocean"][data-theme="dark"] {
+:root:where([data-theme-preset="ocean"][data-theme="dark"]) {
   --win: #0d1219;
   --side: #080c11;
   --content: #0d1219;
@@ -97,7 +97,7 @@
   --acc: #4cc2ff;
   --on-acc: #051824;
 }
-:root[data-theme-preset="ocean"][data-theme="light"] {
+:root:where([data-theme-preset="ocean"][data-theme="light"]) {
   --win: #f8fbfe;
   --side: #edf3f8;
   --content: #f8fbfe;
@@ -114,7 +114,7 @@
 }
 
 /* --- Theme Preset: Ember --- */
-:root[data-theme-preset="ember"][data-theme="dark"] {
+:root:where([data-theme-preset="ember"][data-theme="dark"]) {
   --win: #130f0d;
   --side: #0d0a09;
   --content: #130f0d;
@@ -129,7 +129,7 @@
   --acc: #f09a56;
   --on-acc: #241204;
 }
-:root[data-theme-preset="ember"][data-theme="light"] {
+:root:where([data-theme-preset="ember"][data-theme="light"]) {
   --win: #fcf9f7;
   --side: #f5f0ec;
   --content: #fcf9f7;
@@ -146,7 +146,7 @@
 }
 
 /* --- Theme Preset: Iris --- */
-:root[data-theme-preset="iris"][data-theme="dark"] {
+:root:where([data-theme-preset="iris"][data-theme="dark"]) {
   --win: #100f17;
   --side: #0b0a10;
   --content: #100f17;
@@ -161,7 +161,7 @@
   --acc: #b592ff;
   --on-acc: #180c31;
 }
-:root[data-theme-preset="iris"][data-theme="light"] {
+:root:where([data-theme-preset="iris"][data-theme="light"]) {
   --win: #faf9fd;
   --side: #f2f0f8;
   --content: #faf9fd;

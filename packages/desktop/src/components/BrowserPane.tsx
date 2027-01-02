@@ -268,6 +268,11 @@ export function BrowserPane() {
         >
           <Icon name="pencil" size={14} />
         </button>
+        <button type="button" class="icon-btn small" disabled={!browser.live || browser.loading || browser.picking || liveAnnotate.active}
+          title="Select multiple elements and review a screenshot" aria-label="Annotate page"
+          onClick={() => setPicking(true, true)}>
+          <Icon name="camera" size={14} />
+        </button>
         <button type="button" class="icon-btn small" onClick={more} title="More" aria-label="Browser actions">
           <Icon name="more" size={14} />
         </button>

@@ -26,7 +26,7 @@
   --on-acc: #041628;
   color-scheme: dark;
 }
-:root[data-theme="light"] {
+:root:where([data-theme="light"]) {
   --win: #fbfbfc;
   --side: #eeeef0;
   --content: #ffffff;

@@ -591,6 +591,7 @@ describe("Saturn desktop", () => {
     const editor=page.getByRole("region",{name:"Session editor"});
     await editor.waitFor({state:"hidden"});
     await page.keyboard.press("Control+Alt+e");
+    await editor.getByRole("textbox",{name:"Text of example.txt"}).waitFor();
     const path = editor.getByLabel("File path");
     await path.fill("math.md");
     await path.press("Enter");
@@ -1972,7 +1973,9 @@ describe("Saturn desktop", () => {
     const busy = await start("keep working");
     const row = (text: string) => page.locator(".srow", { hasText: text });
     await page.locator(".srow.ph-working", { hasText: "keep working" }).locator(".phase", { hasText: "Working" }).waitFor();
-    await page.locator(".project-head", { has: page.getByRole("img", { name: "1 working", exact: true }) }).waitFor();
+    const working = page.locator(".project", {has:page.locator(".project-head .project-name",{hasText:/^Working$/})});
+    await working.locator(`[data-thread-id="${busy.id}"]`).waitFor();
+    expect(Number(await working.locator(".project-head .count").innerText())).toBe(await working.locator(".srow").count());
 
     await row("picture please").locator("button.session").click();
     const chat = page.locator(".chat:not(.hidden)");
@@ -2433,7 +2436,7 @@ describe("Saturn desktop", () => {
       (window as any).__captured("review.png", canvas.toDataURL().split(",")[1]);
     });
     await emit({event:"pick",id:batch,picks:[{...pick,css:{padding:"6px"}},{...pick,selector:"#cart",rect:[240,120,100,70]}],file:{file:"review.png",size:70,kind:"image"}});
-    const dialog=page.getByRole("dialog",{name:"Review page feedback"});
+    const dialog=page.getByRole("dialog",{name:/^Annotate http/});
     await dialog.getByLabel("Note 1").fill("Wider");
     await dialog.getByLabel("Note 2").fill("Smaller");
     const canvas=dialog.locator("canvas");
@@ -2444,9 +2447,10 @@ describe("Saturn desktop", () => {
       await page.mouse.move(r.x+r.width*.6,r.y+r.height*.6,{steps:5});
       await page.mouse.up();
     };
+    await dialog.getByRole("button",{name:/^Pen /}).click();
     await stroke();
     await dialog.getByRole("button",{name:"Undo"}).click();
-    await dialog.getByRole("button",{name:"Black out"}).click();
+    await dialog.getByRole("button",{name:/Cover up/}).click();
     await stroke();
     expect(await canvas.evaluate((el:HTMLCanvasElement)=>el.getContext("2d")!.getImageData(440,330,1,1).data[0])).toBe(20);
     await dialog.getByRole("button",{name:"Add to draft"}).click();
@@ -2462,7 +2466,7 @@ describe("Saturn desktop", () => {
     const privateId=(await ops()).filter(o=>o.op==="pick" && o.batch).at(-1)!.id!;
     await pane.getByRole("button",{name:"Draw and review"}).click();
     await emit({event:"pick",id:privateId,picks:[pick],file:{file:"review.png",size:70,kind:"image"}});
-    await dialog.getByLabel("Include page details").uncheck();
+    await dialog.getByLabel(/Include page URL/).uncheck();
     await dialog.getByLabel("Note 1").fill("Private feedback");
     await dialog.getByRole("button",{name:"Add to draft"}).click();
     await dialog.waitFor({state:"hidden"});
@@ -3193,7 +3197,7 @@ describe("Saturn desktop", () => {
     const dest = await client.call("compose.start", {projectId, agent:"fake", model:"", prompt:"green destination", view:"chat"});
     await page.locator(".sidebar .session", {hasText:"green destination"}).first().click();
     await page.locator(".chat-assistant:visible", {hasText:"echo: green destination"}).waitFor();
-    const draft = page.locator(".chat-input textarea:visible");
+    const draft = page.locator(".workspace-pane.current .chat-input textarea:visible");
     await draft.fill("Compare " + link);
     await draft.press("Enter");
     await page.getByRole("button", {name:"Include and send"}).click();
@@ -3205,7 +3209,7 @@ describe("Saturn desktop", () => {
     await reference.click();
     await page.locator(".chat-assistant:visible",{hasText:"echo: violet source"}).first().waitFor();
     await page.locator(".sidebar .session",{hasText:"green destination"}).first().click();
-    await draft.press("Control+a");
+    await draft.press("Control+Alt+a");
     await page.keyboard.press("s");
     await page.getByRole("heading", {name:"New side chat"}).waitFor();
     await page.getByLabel("Prompt", {exact:true}).fill("Discuss only");
@@ -3213,12 +3217,13 @@ describe("Saturn desktop", () => {
     await page.locator(".chat-assistant:visible", {hasText:"echo: Discuss only"}).waitFor();
     const side = (await sessions()).find(s => s.title.startsWith("Discuss only"))!;
     // The workspace prefix requires focus inside the newly opened side chat.
-    await draft.press("Control+a");
+    await draft.press("Control+Alt+a");
     await page.keyboard.press("p");
     const toolbar = page.getByRole("toolbar", {name:"Snapshots"});
     await toolbar.getByLabel("Window or screen to capture").selectOption("0xfeed");
     await toolbar.getByRole("button", {name:"Screenshot",exact:true}).click();
     const review = page.getByRole("dialog", {name:"Annotate screenshot"});
+    await review.getByPlaceholder("Add an overall note for the agent…").fill("Side chat screenshot");
     await review.getByRole("button", {name:"Add to draft"}).click();
     await page.locator(".chat-input:visible .img-thumb img").waitFor();
     await toolbar.getByRole("button", {name:"Close Snapshots"}).click();
@@ -3228,15 +3233,20 @@ describe("Saturn desktop", () => {
       for (const key of keys) await page.keyboard.press(key);
     };
     await draft.focus();
+    // Side chats share the first window. Open the editor separately, then split it into that window.
+    await prefix("e");
+    await page.locator(".file-browser:visible").waitFor();
+    expect(await page.locator(".workspace-pane:visible").count()).toBe(1);
+    await prefix("1");
+    await page.locator(".workspace-pane.current .chat-assistant:visible", {hasText:"echo: green destination"}).waitFor();
+    await page.locator(".chat-assistant:visible", {hasText:"echo: Discuss only"}).waitFor();
+    expect(await page.locator(".workspace-pane:visible").count()).toBe(2);
+    await prefix("2");
+    await page.locator(".file-browser:visible").waitFor();
     await prefix("1");
     await prefix("ve");
     await page.locator(".file-browser:visible").waitFor();
-    expect(await page.locator(".workspace-pane:visible").count()).toBe(2);
-    await prefix("2");
-    await page.locator(".chat-assistant:visible", {hasText:"echo: Discuss only"}).waitFor();
-    expect(await page.locator(".workspace-pane:visible").count()).toBe(1);
-    await prefix("1");
-    await page.locator(".file-browser:visible").waitFor();
+    expect(await page.locator(".workspace-pane:visible").count()).toBe(3);
     if (process.env.SATURN_TEST_VIEWS) {
       const shot = async (name:string) => page.screenshot({path:join(process.env.SATURN_TEST_VIEWS!,name+".png")});
       await shot("split");
@@ -3413,6 +3423,8 @@ describe("Saturn desktop", () => {
     await daemon.exited;
     await page.getByText("Lost connection to saturnd. Retrying…").waitFor();
     await startDaemon(port);
+    client = new SaturnClient(`ws://127.0.0.1:${port}`, readToken(home), false);
+    await client.connect();
     await page.locator(".machine-here .conn-open").waitFor({ timeout: 20_000 });
     await page.getByText("Lost connection to saturnd").waitFor({ state: "hidden" });
   });

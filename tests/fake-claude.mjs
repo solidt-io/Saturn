@@ -60,7 +60,10 @@ if (!args.includes("--input-format")) {
     if (m.type === "user") {
       const content = m.message.content;
       const blocks = Array.isArray(content) ? content : [{ type: "text", text: content }];
-      const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      const wireText = blocks.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      // Skill discovery adds a machine-specific preamble. Match fake prompts
+      // against the user text while retaining the original wire transcript.
+      const text = wireText.replace(/^(?:Do not load these disabled skill files: |Saturn skills available for this turn\.)[\s\S]*?\n\n/, "");
       // Reports what arrived, so a test sees the image made it through whole.
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
