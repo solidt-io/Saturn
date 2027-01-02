@@ -11,3 +11,4 @@ packages/desktop/artifacts/
 .cottontail-tmp/
 target/
 packages/desktop/dist-spaces/
+dist-electron/
