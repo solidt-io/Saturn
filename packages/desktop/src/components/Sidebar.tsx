@@ -843,7 +843,11 @@ export function Sidebar() {
       )
       .sort(sort);
     const you = all.filter((s) => NEEDS_YOU.includes(phase(pressing(s))));
-    const working = all.filter((s) => ["working", "background"].includes(phase(pressing(s))));
+    // An open shell alone is not agent activity. Keep it with its project.
+    const working = all.filter((s) => {
+      const session = pressing(s);
+      return session.kind === "agent" && ["working", "background"].includes(phase(session));
+    });
     return { you, working, ids: new Set([...you, ...working].map((s) => s.id)) };
   });
   const projectNameOf = (s: Session) => st.projects.find((x) => x.id === s.projectId)?.name;

@@ -745,6 +745,7 @@ export function AnnotationSurface(p: AnnotationSurfaceProps) {
                         if (editingCommentId() === c.id) commentInput = el;
                       }}
                       rows={2}
+                      aria-label={`Note ${idx() + 1}`}
                       placeholder={`Say what you want for #${idx() + 1}…`}
                       value={c.note}
                       onInput={(e) => updateCommentNote(c.id, e.currentTarget.value)}
