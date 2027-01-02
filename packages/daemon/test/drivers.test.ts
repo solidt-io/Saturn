@@ -12,6 +12,7 @@ import {
   codexModels,
   defaultAgents,
   mergeClaude,
+  parseAgyModels,
   parseClaudeModels,
 } from "../src/drivers/models.ts";
 import {
@@ -73,6 +74,18 @@ function session(partial: Partial<Session> & Pick<Session, "driver" | "ref">): S
 }
 
 describe("chat driver helpers", () => {
+  it("lists each agy model once, without its thinking level", () => {
+    const out = [
+      "Fetching available models...",
+      "gemini-4-neon-high\tGemini Neon (High)",
+      "gemini-4-neon-xhigh\tGemini Neon (XHigh)",
+      "gemini-pro-orchestrator\tOrchestrator (Carbon)",
+      "claude-opus-5-5-low\tClaude Opus 5.5 (Low)",
+      "",
+    ].join("\n");
+    expect(parseAgyModels(out)).toEqual(["gemini-4-neon", "gemini-pro-orchestrator", "claude-opus-5-5"]);
+  });
+
   it("parses proc stat lines whose name has spaces and parentheses", () => {
     const line = "42 (we (ird) name) S 7 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 98765 1000 10";
     expect(parseStat(42, line)).toEqual(proc(42, 7, "we (ird) name", 98765));

@@ -1,5 +1,6 @@
 import {useImageSend} from "./HeldSend.tsx";
 import { promptMenu } from "./PromptMenu.tsx";
+import { defaultModel } from "../favorites.ts";
 import {draftKey,draftInfo,updateDraft,emptyDraft} from "../newThreadDrafts.ts";
 import { readText,persist,recover } from "../composerRecovery.ts";
 import { PromptStash } from "./PromptStash.tsx";
@@ -276,7 +277,7 @@ export function Composer() {
   createEffect(
     on(agentDef, (def) => {
       if (!def) return;
-      if (!model() && def.models.length) setModel(def.models[0]);
+      if (!model() && def.models.length) setModel(defaultModel(def));
       else setModel(listedModel(def.models, model()));
     }),
   );
@@ -286,7 +287,7 @@ export function Composer() {
       const a = list.find((x) => x.name === agent()) ?? list[0];
       if (!a || a.name === agent()) return;
       setAgent(a.name);
-      setModel(a.models[0] ?? "");
+      setModel(defaultModel(a));
       setEffort(null);
     }),
   );

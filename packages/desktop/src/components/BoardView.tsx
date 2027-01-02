@@ -1,3 +1,4 @@
+import { defaultModel } from "../favorites.ts";
 import { Documents } from "../spaces/Documents.tsx";
 import { projectColor, setProjectColor } from "../projectColors.ts";
 import { ProjectPicker, Swatches } from "./ProjectPicker.tsx";
@@ -187,7 +188,7 @@ function SendRow(p: { task: BoardTask; sub: Subtask; onDone: () => void }) {
   const first = agents().find((a) => a.name === last?.agent) ?? agents()[0];
   const [agent, setAgent] = createSignal(first?.name ?? "");
   const [model, setModel] = createSignal(
-    first?.name === last?.agent ? listedModel(first.models, last?.model ?? "") : (first?.models[0] ?? ""),
+    first?.name === last?.agent ? listedModel(first.models, last?.model ?? "") : defaultModel(first),
   );
   const [branch, setBranch] = createSignal("");
   const [busy, setBusy] = createSignal(false);
@@ -219,7 +220,7 @@ function SendRow(p: { task: BoardTask; sub: Subtask; onDone: () => void }) {
           value={agent()}
           onChange={(e) => {
             setAgent(e.currentTarget.value);
-            setModel(def()?.models[0] ?? "");
+            setModel(defaultModel(def()));
           }}
           aria-label="Agent"
         >

@@ -18,6 +18,7 @@ const EFFORTS = new Set<Effort>([
   "persistent",
 ]);
 const CLAUDE_CACHE = new Map<string, { at: number; list: string[] }>();
+const AGY_CACHE = new Map<string, { at: number; list: string[] }>();
 
 function def(
   name: string,
@@ -71,8 +72,8 @@ export function defaultAgents(): AgentDef[] {
       [
         "gemini-4-neon",
         "gemini-4-carbon",
-        "gemini-4-argon",
-        "gemini-3.8-flash",
+        "gemini-helium",
+        "gemini-4-hydrogen",
         "claude-opus-5-5",
         "claude-sonnet-5-5",
       ],
@@ -430,6 +431,37 @@ async function claudeModels(bin: string): Promise<string[]> {
   return list;
 }
 
+/** `agy models` lists each model once per thinking level; `--model` and ACP take the id without it. */
+export function parseAgyModels(out: string): string[] {
+  const ids = out
+    .split("\n")
+    .filter((line) => line.includes("\t"))
+    .map((line) => line.split("\t")[0]!.trim().replace(/-(low|medium|high|xhigh)$/, ""))
+    .filter(Boolean);
+  return [...new Set(ids)];
+}
+
+async function agyModels(bin: string): Promise<string[]> {
+  const cached = AGY_CACHE.get(bin);
+  if (cached && Date.now() - cached.at < KEEP_MS) return cached.list;
+  let list: string[] = [];
+  try {
+    const proc = Bun.spawn([bin, "models"], {
+      cwd: "/tmp",
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      timeout: 10_000,
+    });
+    const out = await new Response(proc.stdout).text();
+    if ((await proc.exited) === 0) list = parseAgyModels(out);
+  } catch {
+    list = [];
+  }
+  AGY_CACHE.set(bin, { at: Date.now(), list });
+  return list;
+}
+
 function sameList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((item, i) => item === b[i]);
 }
@@ -437,6 +469,7 @@ function sameList(a: string[], b: string[]): boolean {
 /** Fills in what the installed CLIs report. A list written in config.toml stays as it is. */
 export async function fillModels(agents: AgentDef[]): Promise<void> {
   const defaults = defaultAgents();
+  const agy = defaults.find((item) => item.name === "antigravity")!;
   const found = await Promise.all(
     agents.map(async (agent) => {
       const own = defaults.find((item) => item.name === agent.name);
@@ -448,6 +481,10 @@ export async function fillModels(agents: AgentDef[]): Promise<void> {
       }
       if (agent.chat === "claude" && untouched) {
         return { list: mergeClaude(agent.models, await claudeModels(bin)), efforts: null };
+      }
+      if (bin.split("/").pop() === "agy" && sameList(agent.models, agy.models)) {
+        const list = await agyModels(bin);
+        return { list: list.length ? list : null, efforts: null };
       }
       if (agent.chat === "codex") {
         const home = agent.home || codexHome();
