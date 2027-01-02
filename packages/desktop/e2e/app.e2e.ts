@@ -144,6 +144,7 @@ beforeAll(async () => {
       window.WebSocket = class extends NativeSocket {
         constructor(address: string | URL, protocols?: string | string[]) {
           super(address, protocols);
+          if (String(address).startsWith(url + "?")) w.__localSocket = this;
           if (String(address).startsWith(machines[0].url + "?")) {
             remoteSockets.add(this);
             this.addEventListener("close",()=>remoteSockets.delete(this));
@@ -279,6 +280,47 @@ describe("Saturn desktop", () => {
       await tab.getByRole("button", {name:/Stop/}).click();
       expect(await tab.title()).toBe("stop");
     } finally { await tab.close(); }
+  });
+
+  it("projects plan limits from readings collected outside Usage", async () => {
+    await page.locator(".toast").first().waitFor({state:"hidden"});
+    await page.evaluate(() => {
+      const now = Date.now(), hour = 3600000;
+      const socket = (window as any).__localSocket as WebSocket;
+      for (const [i, used] of [15, 22, 38, 42, 63, 74, 82].entries()) {
+        const plans = [
+          { provider:"codex", label:"Codex Pro", accountKey:"demo", windows:[
+            { label:"5h", used, resetsAt:now + 2 * hour },
+            { label:"week", used:31 + i, resetsAt:now + 48 * hour },
+          ] },
+          { provider:"claude", label:"Claude Max", accountKey:"demo2", windows:[
+            { label:"5h", used:4 + 3*i, resetsAt:now + 1.5 * hour },
+            { label:"week", used:24 + i, resetsAt:now + 36 * hour },
+          ] },
+        ].map(p => ({...p, source:"CLI", error:null, fetchedAt:now - (6-i)*hour/2}));
+        socket.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({event:"usage.changed",data:{plans}})}));
+      }
+    });
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
+    await page.getByRole("radio",{name:"Limits",exact:true}).click();
+    await page.getByLabel("Usage environment").selectOption("local");
+    await page.getByText("Codex Pro",{exact:true}).first().waitFor();
+    const panel = page.locator(".quota-monitor");
+    await panel.getByText("At risk", {exact:true}).waitFor();
+    expect(await panel.locator("tbody tr").count()).toBe(4);
+    expect(await panel.locator("header b").innerText()).toContain("Codex Pro · 5h");
+    expect(await panel.locator(".q-advice").innerText()).toContain("9.00 pp/h");
+    if (process.env.SATURN_LIMIT_SHOT) {
+      await page.locator(".toast").first().waitFor({state:"hidden"});
+      await page.locator(".usage-page").screenshot({path:process.env.SATURN_LIMIT_SHOT});
+    }
+    await panel.getByRole("button",{name:"Claude Max 5h"}).click();
+    expect(await panel.locator("header .q-badge").innerText()).toBe("On track");
+    await panel.getByRole("img").hover();
+    await panel.locator(".q-tip").waitFor();
+    await page.getByRole("button",{name:"Clear filters"}).click();
+    await page.getByRole("radio",{name:"Overview",exact:true}).click();
+    await page.keyboard.press("Escape");
   });
 
   it("retains task navigation and keeps Usage in the footer", async () => {

@@ -1,3 +1,4 @@
+import { recordPlans } from "./quota.ts";
 import type { DrawTool } from "./drawTools.ts";
 import { observePrompt, finishTurn } from "./turnClock.ts";
 import { offerUndo } from "./threadUndo.ts";
@@ -589,9 +590,15 @@ export function loadBoard(): void {
   }, 50);
 }
 
+function receiveUsage(machine: string | null, u: Usage) {
+  recordPlans(u.plans, machine);
+  if (machine) setSt("machines", machine, "usage", u);
+  else setSt("usage", u);
+}
+
 export async function refreshUsage(refresh: boolean): Promise<void> {
   const u = await call("usage.get", { refresh }).catch(() => null);
-  if (u) setSt("usage", u);
+  if (u) receiveUsage(null, u);
 }
 
 export async function init(): Promise<void> {
@@ -698,10 +705,10 @@ function wire(c: SaturnClient, machine: string | null): void {
   });
   c.on("update.changed", (u) => setSt("updates", machine ?? "", reconcile(u)));
   if (machine) {
-    c.on("usage.changed", (u) => setSt("machines", machine, "usage", u));
+    c.on("usage.changed", (u) => receiveUsage(machine, u));
     return;
   }
-  c.on("usage.changed", (u) => setSt("usage", u));
+  c.on("usage.changed", (u) => receiveUsage(null, u));
   c.on("wiki.changed", (w) => setSt("wiki", w));
   c.on("wiki.pages", () => setSt("wikiRev", (n) => n + 1));
   c.on("plugins.changed", (p) => setSt("plugins", p));
@@ -877,7 +884,7 @@ export function updatesAvailable(): number {
 
 async function remoteUsage(name: string): Promise<void> {
   const u = await callOn(name, "usage.get", { refresh: false }).catch(() => null);
-  if (u) setSt("machines", name, "usage", u);
+  if (u) receiveUsage(name, u);
 }
 
 /** Streamed items are nearly always at the end. */
