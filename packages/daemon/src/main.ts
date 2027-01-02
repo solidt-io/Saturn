@@ -5,6 +5,7 @@ import {
   ensureSaturnToken,
   saturnPaths,
 } from "./home.ts";
+import { readConfig, tableInt, tableString } from "./config.ts";
 import { mkdirSync } from "node:fs";
 
 function flag(name: string): string | undefined {
@@ -13,8 +14,10 @@ function flag(name: string): string | undefined {
 }
 
 const paths = saturnPaths();
-const host = flag("--host") ?? "127.0.0.1";
-const port = Number(flag("--port") ?? "0");
+const config = readConfig(paths);
+const host = flag("--host") ?? tableString(config, "daemon", "host") ?? "127.0.0.1";
+const portFlag = flag("--port");
+const port = portFlag !== undefined ? Number(portFlag) : (tableInt(config, "daemon", "port") ?? 7317);
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
   console.error("saturnd: --port takes a number");
   process.exit(1);

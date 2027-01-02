@@ -7,7 +7,20 @@ set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 [ "$(uname -s)" = Linux ] || { echo "scripts/install.sh is for Linux" >&2; exit 1; }
 
-command -v bun >/dev/null || { echo "Saturn needs Bun 1.4 or newer: https://bun.sh" >&2; exit 1; }
+find_tool() {
+  local name=$1
+  if command -v "$name" >/dev/null 2>&1; then
+    command -v "$name"
+    return 0
+  fi
+  local hit
+  hit=$(ls -d /nix/store/*-"$name"-*/bin/"$name" /nix/store/*-"$name"/bin/"$name" 2>/dev/null | sort -V | tail -n 1 || true)
+  [ -n "$hit" ] && echo "$hit"
+}
+
+bun_bin=$(find_tool bun || true)
+[ -n "$bun_bin" ] || { echo "Saturn needs Bun 1.4 or newer: https://bun.sh" >&2; exit 1; }
+export PATH="$(dirname "$bun_bin"):$PATH"
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 dest=${SATURN_HOME:+$SATURN_HOME/data}
@@ -30,19 +43,6 @@ cp -a packages/daemon packages/cli packages/protocol "$dest/app.new/packages/"
 cp -a packages/desktop/package.json packages/desktop/dist packages/desktop/dist-electron packages/desktop/electron "$dest/app.new/packages/desktop/"
 cp -a node_modules "$dest/app.new/node_modules"
 cp -a packages/desktop/dist "$dest/ui.new"
-
-bun_bin=$(command -v bun)
-
-find_tool() {
-  local name=$1
-  if command -v "$name" >/dev/null 2>&1; then
-    command -v "$name"
-    return 0
-  fi
-  local hit
-  hit=$(ls -d /nix/store/*-"$name"-*/bin/"$name" /nix/store/*-"$name"/bin/"$name" 2>/dev/null | sort -V | tail -n 1 || true)
-  [ -n "$hit" ] && echo "$hit"
-}
 
 electron_bin=$(find_tool electron || true)
 electron_bin=${electron_bin:-electron}
@@ -120,7 +120,7 @@ cat >"$units/saturnd.service" <<EOF
 Description=Saturn daemon
 
 [Service]
-ExecStart=/bin/sh -c 'PATH="$bin:\$\$PATH" exec "$dest/app/bin/saturnd" --port 4777'
+ExecStart=/bin/sh -c 'PATH="$bin:\$\$PATH" exec "$dest/app/bin/saturnd"'
 KillMode=mixed
 Restart=on-failure
 RestartSec=2

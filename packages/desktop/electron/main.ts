@@ -72,7 +72,7 @@ function daemonUrl(): string {
     const port = readFileSync(portFile, "utf8").trim();
     if (port) return `ws://127.0.0.1:${port}`;
   }
-  return "ws://127.0.0.1:4777";
+  return "ws://127.0.0.1:7317";
 }
 
 async function isDaemonUp(wsUrl: string): Promise<boolean> {
@@ -100,7 +100,7 @@ async function ensureDaemon(): Promise<{ url: string; token: string | null; loca
   const bunBin = process.env.SATURN_BUN || "bun";
   mkdirSync(stateDir(), { recursive: true });
 
-  const child = spawn(bunBin, [entry, "--port", "4777"], {
+  const child = spawn(bunBin, [entry], {
     detached: true,
     stdio: "ignore",
     env: process.env,
