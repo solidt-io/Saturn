@@ -1,4 +1,4 @@
-import codexRates from "../../../crates/saturn-base/src/codex_rates.json" with { type: "json" };
+import codexRates from "./codex_rates.json" with { type: "json" };
 import type { Spend } from "./index.ts";
 
 export const tokenKinds = ["input", "output", "cacheRead", "cacheWrite"] as const;

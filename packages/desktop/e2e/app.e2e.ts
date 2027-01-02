@@ -2108,7 +2108,7 @@ describe("Saturn desktop", () => {
       await site.route("http://demo.test/**", route => route.fulfill({ contentType:"text/html", body:
         '<section id="buy" style="padding: 8px"><button data-secret="private" onclick="window.clicked=true">Buy</button><input value="private"><textarea>private</textarea><div contenteditable>private</div><script>window.secret="private"</script></section>' }));
       await site.goto("http://demo.test/items?key=private#private");
-      await site.addScriptTag({path:resolve(import.meta.dirname,"../../../crates/saturn-desktop/src/pick.js")});
+      await site.addScriptTag({path:resolve(import.meta.dirname,"../electron/pick.js")});
       await site.evaluate(()=>{
         const w=window as any;
         w.ipc={postMessage:(v:string)=>w.result=JSON.parse(v)};

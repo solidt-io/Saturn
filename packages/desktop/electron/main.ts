@@ -2,10 +2,12 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
   Menu,
+  screen,
   shell,
   WebContentsView,
 } from "electron";
@@ -20,12 +22,14 @@ import {
   captureDiscard,
   captureRead,
   captureRecord,
+  captureSavePng,
   captureShoot,
   captureStop,
   captureWindows,
   findOverlay,
   findTarget,
   focusWindow,
+  hasHyprland,
   isRecording,
   placeOverlay,
 } from "./capture.ts";
@@ -89,7 +93,10 @@ async function ensureDaemon(): Promise<{ url: string; token: string | null; loca
   }
 
   const repoRoot = resolve(__dirname, "../../..");
-  const entry = process.env.SATURN_DAEMON || join(repoRoot, "packages/daemon/src/main.ts");
+  const packagedEntry = process.resourcesPath ? join(process.resourcesPath, "daemon/src/main.ts") : "";
+  const entry =
+    process.env.SATURN_DAEMON ||
+    (packagedEntry && existsSync(packagedEntry) ? packagedEntry : join(repoRoot, "packages/daemon/src/main.ts"));
   const bunBin = process.env.SATURN_BUN || "bun";
   mkdirSync(stateDir(), { recursive: true });
 
@@ -141,9 +148,15 @@ let overlayPoll: ReturnType<typeof setInterval> | null = null;
 let uiBaseUrl = "";
 let browserView: WebContentsView | null = null;
 let browserAttached = false;
+let pickingId = 0;
 let voiceProc: ChildProcess | null = null;
 let voiceId = 0;
 let voiceChunks: Buffer[] = [];
+
+function pickScript(): string {
+  const file = join(__dirname, "../electron/pick.js");
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+}
 
 function sendEvent(name: string, value: unknown): void {
   mainWindow?.webContents.send("saturn:event", name, value);
@@ -170,8 +183,43 @@ function closeOverlay(): void {
 
 async function openOverlay(targetId: string): Promise<void> {
   closeOverlay();
-  const under = findTarget(targetId);
   if (!mainWindow || !uiBaseUrl) throw new Error("Main window is not ready.");
+
+  if (!hasHyprland()) {
+    const display = screen.getPrimaryDisplay();
+    const b = display.bounds;
+    const win = new BrowserWindow({
+      title: OVERLAY_TITLE,
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      skipTaskbar: true,
+      hasShadow: false,
+      backgroundColor: "#00000000",
+      webPreferences: {
+        preload: join(__dirname, "../electron/preload.cjs"),
+        contextIsolation: false,
+        nodeIntegration: false,
+      },
+    });
+    win.setMenuBarVisibility(false);
+    win.setIgnoreMouseEvents(true);
+    win.on("closed", () => {
+      if (overlayWindow === win) {
+        closeOverlay();
+        sendEvent("capture", { event: "closed" });
+      }
+    });
+    overlayWindow = win;
+    await win.loadURL(`${uiBaseUrl}/overlay.html`);
+    return;
+  }
+
+  const under = findTarget(targetId);
 
   const win = new BrowserWindow({
     title: OVERLAY_TITLE,
@@ -239,6 +287,7 @@ function ensureBrowserView(): WebContentsView {
     browserView = new WebContentsView({
       webPreferences: {
         partition: "persist:saturn-browser",
+        preload: join(__dirname, "../electron/browser-preload.cjs"),
         contextIsolation: true,
         sandbox: true,
       },
@@ -255,8 +304,16 @@ function ensureBrowserView(): WebContentsView {
         forward: wc.navigationHistory.canGoForward(),
       });
     };
+    const injectPick = () => {
+      const js = pickScript();
+      if (js) void wc.executeJavaScript(js).catch(() => {});
+    };
     wc.on("did-start-loading", emitState);
     wc.on("did-stop-loading", emitState);
+    wc.on("did-finish-load", () => {
+      emitState();
+      injectPick();
+    });
     wc.on("did-navigate", emitState);
     wc.on("did-navigate-in-page", emitState);
     wc.on("page-title-updated", emitState);
@@ -331,8 +388,23 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       }
       return null;
     }
-    case "captureWindows":
-      return captureWindows();
+    case "captureWindows": {
+      if (hasHyprland()) return captureWindows();
+      const sources = await desktopCapturer.getSources({
+        types: ["screen", "window"],
+        thumbnailSize: { width: 1, height: 1 },
+      });
+      const primary = screen.getPrimaryDisplay().size;
+      return sources.map((s) => ({
+        id: s.id,
+        title: s.id.startsWith("screen:") ? `Entire screen · ${s.name}` : s.name,
+        app: s.id.startsWith("screen:") ? "Display" : s.name,
+        workspace: "",
+        width: primary.width,
+        height: primary.height,
+        saturn: s.name === "Saturn",
+      }));
+    }
     case "captureOverlay": {
       const target = params.target;
       if (!target || target === "null") {
@@ -360,7 +432,18 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       overlayEval({ bare: true });
       await new Promise((r) => setTimeout(r, 150));
       try {
-        return captureShoot(String(params.target ?? ""));
+        if (hasHyprland()) {
+          return captureShoot(String(params.target ?? ""));
+        }
+        const target = String(params.target ?? "");
+        const primary = screen.getPrimaryDisplay().size;
+        const sources = await desktopCapturer.getSources({
+          types: ["screen", "window"],
+          thumbnailSize: { width: primary.width, height: primary.height },
+        });
+        const picked = sources.find((s) => s.id === target) ?? sources[0];
+        if (!picked) throw new Error("No capture source available.");
+        return captureSavePng(picked.thumbnail.toPNG());
       } finally {
         overlayEval({ bare: false });
       }
@@ -422,6 +505,22 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
         view.webContents.focus();
       } else if (op === "inspect") {
         view.webContents.openDevTools({ mode: "detach" });
+      } else if (op === "pick") {
+        const on = Boolean(params.on);
+        const id = Number(params.id ?? 0);
+        const batch = Boolean(params.batch);
+        pickingId = on ? id : 0;
+        const js = pickScript();
+        if (js) await view.webContents.executeJavaScript(js).catch(() => {});
+        await view.webContents.executeJavaScript(`window.__saturnPick?.(${on},${id},${batch})`).catch(() => {});
+        if (on) view.webContents.focus();
+      } else if (op === "review") {
+        const id = Number(params.id ?? 0);
+        if (id && pickingId === id) {
+          await view.webContents.executeJavaScript(`window.__saturnReview?.(${id})`).catch(() => {});
+        }
+      } else if (op === "clear") {
+        await view.webContents.session.clearStorageData();
       }
       return null;
     }
@@ -444,6 +543,43 @@ async function createWindow(): Promise<void> {
     },
   });
   mainWindow.setMenuBarVisibility(false);
+
+  ipcMain.on("saturn:browser-ipc", async (_event, raw: string) => {
+    let msg: Record<string, unknown>;
+    try {
+      msg = JSON.parse(raw) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    const ev = String(msg.event ?? "");
+    if (ev === "key") {
+      sendEvent("browser", msg);
+      return;
+    }
+    if (ev === "pickEnd") {
+      if (Number(msg.id ?? 0) === pickingId) pickingId = 0;
+      sendEvent("browser", msg);
+      return;
+    }
+    if (ev === "pick") {
+      const id = Number(msg.id ?? 0);
+      if (!id || id !== pickingId) return;
+      pickingId = 0;
+      const picks = Array.isArray(msg.picks) ? msg.picks : msg.pick ? [msg.pick] : [];
+      try {
+        const img = browserView ? await browserView.webContents.capturePage() : null;
+        const file = img ? captureSavePng(img.toPNG()) : undefined;
+        sendEvent("browser", { event: "pick", id, picks, ...(file ? { file } : {}) });
+      } catch (err) {
+        sendEvent("browser", {
+          event: "pick",
+          id,
+          picks,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  });
 
   ipcMain.on("saturn:ipc", async (event, raw: string) => {
     if (overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents) {

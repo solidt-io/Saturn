@@ -9,9 +9,22 @@
         "typescript": "5.9.3",
       },
     },
+    "packages/cli": {
+      "name": "@saturn/cli",
+      "version": "0.1.0",
+      "bin": {
+        "saturn": "./bin/saturn",
+      },
+      "dependencies": {
+        "@saturn/protocol": "workspace:*",
+      },
+    },
     "packages/daemon": {
       "name": "@saturn/daemon",
       "version": "0.1.0",
+      "bin": {
+        "saturn-designd": "./src/main.ts",
+      },
       "dependencies": {
         "@saturn/protocol": "workspace:*",
       },
@@ -569,6 +582,8 @@
     "@rolldown/binding-win32-x64-msvc": ["@rolldown/binding-win32-x64-msvc@1.2.19", "", { "os": "win32", "cpu": "x64" }, "sha512-y/sqRRc6d7hECzOFc5n3LSeqctmIp9mMjY1Kq4s14uLPd/LZ4z7i1zrW6fMtp2mPeuQIC4e6ULMcwQzMomqQag=="],
 
     "@rolldown/pluginutils": ["@rolldown/pluginutils@1.1.1", "", {}, "sha512-glFIJDvLNDtJhT9qrMFWLPbvS+skxgt4L0K8Ei2YtnhPysAJnsI7nyxSJxKj4ADeKX0OLjC4ntRkwpLOoS3rwA=="],
+
+    "@saturn/cli": ["@saturn/cli@workspace:packages/cli"],
 
     "@saturn/daemon": ["@saturn/daemon@workspace:packages/daemon"],
 

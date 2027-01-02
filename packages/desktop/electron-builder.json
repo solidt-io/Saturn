@@ -1,0 +1,32 @@
+{
+  "appId": "io.solidt.saturn",
+  "productName": "Saturn",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "dist-electron/**/*",
+    "electron/**/*",
+    "package.json"
+  ],
+  "extraMetadata": {
+    "main": "dist-electron/main.cjs"
+  },
+  "extraResources": [
+    { "from": "../daemon", "to": "daemon", "filter": ["src/**/*", "bin/**/*", "package.json"] },
+    { "from": "../cli", "to": "cli", "filter": ["src/**/*", "bin/**/*", "package.json"] },
+    { "from": "../protocol", "to": "protocol", "filter": ["src/**/*", "package.json"] }
+  ],
+  "linux": {
+    "category": "Development",
+    "target": ["AppImage", "deb"]
+  },
+  "mac": {
+    "category": "public.app-category.developer-tools",
+    "target": ["dmg", "zip"]
+  },
+  "win": {
+    "target": ["nsis"]
+  }
+}

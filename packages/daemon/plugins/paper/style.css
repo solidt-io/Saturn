@@ -1,0 +1,53 @@
+:root {
+  --win: #1d1b18;
+  --side: #25221e;
+  --content: #1a1815;
+  --elev: #2a2722;
+  --elev-2: #36322c;
+  --text: #ede6d8;
+  --sec: rgba(237, 230, 216, 0.62);
+  --ter: rgba(237, 230, 216, 0.36);
+  --sep: rgba(237, 230, 216, 0.09);
+  --sep-2: rgba(237, 230, 216, 0.15);
+  --fill: rgba(140, 128, 110, 0.26);
+  --fill-2: rgba(140, 128, 110, 0.14);
+  --hover: rgba(237, 230, 216, 0.06);
+  --term: #171512;
+  --btn: #45403a;
+  --green: #8fb573;
+  --red: #e0705f;
+  --orange: #e3a052;
+  --yellow: #e6c770;
+  --acc: #c8743a;
+  --term-foreground: #ede6d8;
+  --term-cursor: #c8743a;
+}
+:root[data-theme="light"] {
+  --win: #f6f1e7;
+  --side: #ede6d8;
+  --content: #fbf8f1;
+  --elev: #fffdf8;
+  --elev-2: #efe8da;
+  --text: #2b2620;
+  --sec: rgba(60, 50, 38, 0.66);
+  --ter: rgba(60, 50, 38, 0.38);
+  --sep: rgba(60, 45, 20, 0.1);
+  --sep-2: rgba(60, 45, 20, 0.17);
+  --fill: rgba(140, 120, 90, 0.16);
+  --fill-2: rgba(140, 120, 90, 0.08);
+  --hover: rgba(60, 45, 20, 0.04);
+  --term: #fbf8f1;
+  --btn: #fffdf8;
+  --green: #4f8a3a;
+  --red: #c0412f;
+  --orange: #b8661c;
+  --yellow: #a88414;
+  --acc: #b0581e;
+  --term-foreground: #2b2620;
+  --term-cursor: #b0581e;
+}
+.md,
+.wiki-preview {
+  font-family: "Iowan Old Style", "Charter", "Georgia", serif;
+  font-size: 14.5px;
+}

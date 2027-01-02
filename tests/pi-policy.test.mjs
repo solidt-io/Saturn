@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync, linkSync } from "node:fs";
 import { join } from "node:path";
-import register from "../crates/saturn-chat/src/pi-extension.js";
+import register from "../packages/daemon/src/pi-extension.js";
 
 function policy(mode, builtin = true) {
   let hook;

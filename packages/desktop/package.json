@@ -4,11 +4,13 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "main": "dist-electron/main.cjs",
   "scripts": {
     "build:renderer": "bunx --bun vite build",
     "build:electron": "bun build electron/main.ts --target=node --format=cjs --external=electron --outfile=dist-electron/main.cjs",
     "build:spaces": "bunx --bun vite build --config spaces.vite.config.ts",
     "build": "bun run build:renderer && bun run build:electron",
+    "package": "bun run build && bunx electron-builder --config electron-builder.json --publish never",
     "start": "bun run build && electron dist-electron/main.cjs",
     "dev": "bun run build:electron && SATURN_DEV_URL=http://localhost:5199 electron dist-electron/main.cjs",
     "dev:renderer": "bunx --bun vite",

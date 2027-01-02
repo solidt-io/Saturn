@@ -48,6 +48,7 @@ const BUILTIN: { id: string; manifest: string; css: string }[] = [
 
 function loadBuiltins(): void {
   const roots = [
+    join(import.meta.dir, "../plugins"),
     join(import.meta.dir, "../../../crates/saturn-tools/plugins"),
     join(import.meta.dir, "../../../../crates/saturn-tools/plugins"),
   ];

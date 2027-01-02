@@ -1,5 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -70,8 +70,15 @@ function findBin(name: string): string | null {
   return null;
 }
 
-function hasHyprland(): boolean {
+export function hasHyprland(): boolean {
   return Boolean(process.env.HYPRLAND_INSTANCE_SIGNATURE) && Boolean(findBin("hyprctl"));
+}
+
+export function captureSavePng(png: Buffer): CaptureFile {
+  mkdirSync(CAPTURE_DIR, { recursive: true });
+  const path = join(CAPTURE_DIR, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.png`);
+  writeFileSync(path, png);
+  return capturedFile(path, "image");
 }
 
 function runCmd(bin: string, args: string[]): string {
@@ -278,11 +285,18 @@ export function captureCheck(): CaptureCheck {
   const g = Boolean(findBin("grim"));
   const s = Boolean(findBin("slurp"));
   const r = Boolean(findBin("wf-recorder"));
-  const missing: string[] = [];
-  if (!h) missing.push("Hyprland");
-  if (!g) missing.push("grim");
-  if (!r) missing.push("wf-recorder");
-  return { region: h && g && s, screenshot: h && g, record: h && r, missing };
+  if (h && g) {
+    const missing: string[] = [];
+    if (!r) missing.push("wf-recorder");
+    return { region: s, screenshot: true, record: r, missing };
+  }
+  // Cross-platform fallback via Electron desktopCapturer (screenshots work on macOS/Windows/GNOME/KDE)
+  return {
+    region: false,
+    screenshot: true,
+    record: false,
+    missing: h ? ["grim", "wf-recorder"] : [],
+  };
 }
 
 export function captureWindows(): CaptureWindow[] {
