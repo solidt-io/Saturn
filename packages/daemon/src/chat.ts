@@ -763,10 +763,6 @@ export class ChatService {
       parentId: typeof params.parentId === "string" ? params.parentId : null,
       effort: typeof params.effort === "string" ? (params.effort as Session["effort"]) : null,
     };
-    if (view === "chat") {
-      const effort = session.effort && session.effort !== "default" ? session.effort : "medium";
-      session.modelLabel = `Opus 5.5 · ${effort} effort`;
-    }
     const pending = (params as { _pendingFiles?: { name: string; bytes: Buffer }[] })
       ._pendingFiles;
     const dir = join(this.paths.state, "tmp", session.id, "files");

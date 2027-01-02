@@ -1,6 +1,7 @@
 import { RowEditor } from "./ThreadRows.tsx";
 import { For, type JSX, Show, createMemo } from "solid-js";
 import type { SessionView } from "@saturn/protocol";
+import { defaultModel } from "../favorites.ts";
 import { type Cards, type ChatWidth, type Fold, type NewSession, type Prefs, type SendKey, type WhileBusy, prefs, setPref } from "../prefs.ts";
 import { st, toast } from "../state.ts";
 import { Segmented } from "../ui/Segmented.tsx";
@@ -36,7 +37,7 @@ export function ThreadPane() {
   const agent = () => st.agents.find((a) => a.name === prefs().default_agent);
   const forAgent = (name: string): Partial<Prefs> => {
     const a = st.agents.find((x) => x.name === name);
-    return { default_agent: name, default_model: a?.models[0] ?? "", default_view: a?.chat ? prefs().default_view : "terminal" };
+    return { default_agent: name, default_model: defaultModel(a), default_view: a?.chat ? prefs().default_view : "terminal" };
   };
   const fixed = (on: NewSession) => {
     const first = on === "fixed" && !agent() && agents()[0];

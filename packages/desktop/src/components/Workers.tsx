@@ -1,4 +1,5 @@
 import { Resources } from "./Resources.tsx";
+import { defaultModel } from "../favorites.ts";
 import { capacityStatus } from "../capacity.ts";
 import { For, Show, createSignal, onCleanup, onMount } from "solid-js";
 import type { WorkerTarget, WorkerJob, WorkerEntry, HubEnvironment, Methods } from "@saturn/protocol";
@@ -329,7 +330,7 @@ export function Workers(p: { parent: string }) {
                         const agent = agents()[0];
                         setTargets((prev) => [
                           ...prev,
-                          { machine: name, projectId: projects()[0].id, agent: agent.name, model: agent.models[0] ?? "" },
+                          { machine: name, projectId: projects()[0].id, agent: agent.name, model: defaultModel(agent) },
                         ]);
                       }}
                     />
@@ -402,7 +403,7 @@ export function Workers(p: { parent: string }) {
                       value={target()?.agent}
                       onChange={(e) => {
                         const agent = agents().find((a) => a.name === e.currentTarget.value)!;
-                        patch(name, { agent: agent.name, model: agent.models[0] ?? "" });
+                        patch(name, { agent: agent.name, model: defaultModel(agent) });
                       }}
                     >
                       <For each={agents()}>{(a) => <option value={a.name}>{a.name}</option>}</For>

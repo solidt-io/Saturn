@@ -1,22 +1,10 @@
-import { modelPickerModelKey } from "../t3/modelPickerKeys.ts";
 import { For, Show, createMemo, createSignal } from "solid-js";
+import { isFavorite, toggleFavorite } from "../favorites.ts";
 import type { AgentDef, ChatDriver, Effort } from "@saturn/protocol";
 import { Icon } from "../ui/Icon.tsx";
 import { Popover } from "../ui/Popover.tsx";
 import { normalizeSearchText, scoreQueryMatch } from "../t3/searchRanking.ts";
 import { st } from "../state.ts";
-
-const key = "saturn.favoriteModels";
-function readStars():Set<string> {
-  try {return new Set(JSON.parse(localStorage.getItem(key)??"[]"));}catch{return new Set();}
-}
-const [stars, setStars]=createSignal(readStars());
-function star(id:string) {
-  const next=new Set(stars());
-  if(!next.delete(id)) next.add(id);
-  setStars(next);
-  try {localStorage.setItem(key,JSON.stringify([...next]));}catch{}
-}
 
 export const effortLabels: Record<Effort, string> = {
   low: "Low",
@@ -132,7 +120,7 @@ export function ModelPicker(p: {
     const q = normalizeSearchText(query());
     const all = list.length ? list : [""];
     if (!q) {
-      const favorite=(m:string)=>Number(stars().has(modelPickerModelKey(shown()?.name??"",m)));
+      const favorite=(m:string)=>Number(isFavorite(shown()?.name??"",m));
       return [...all].sort((a,b)=>favorite(b)-favorite(a));
     }
     const rank = (name: string) => scoreQueryMatch({value:normalizeSearchText(name), query:q, exactBase:0,
@@ -215,7 +203,6 @@ export function ModelPicker(p: {
                 <div class="ns-model-list">
                   <For each={models()} fallback={<p class="muted small ns-no-models">No matching models</p>}>
                     {(model, i) => {
-                      const id=modelPickerModelKey(a.name,model);
                       const selected = () => p.agent === a.name && p.model === model;
                       return (
                         <div class="model-choice"><button type="button"
@@ -229,8 +216,9 @@ export function ModelPicker(p: {
                           <span>{nameOf(a.name, model)}</span>
                           <Show when={selected()}><Icon name="check" size={14} /></Show>
                         </button>
-                        <button type="button" class="icon-btn model-star" aria-label={"Favorite "+(model||a.name+" default")} aria-pressed={stars().has(id)}
-                          onClick={()=>star(id)}>{stars().has(id)?"★":"☆"}</button></div>
+                        <button type="button" class="icon-btn model-star" aria-label={"Favorite "+(model||a.name+" default")} aria-pressed={isFavorite(a.name,model)}
+                          title="New threads with this agent start with its favorite model"
+                          onClick={()=>toggleFavorite(a.name,model)}>{isFavorite(a.name,model)?"★":"☆"}</button></div>
                       );
                     }}
                   </For>

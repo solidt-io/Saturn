@@ -462,7 +462,7 @@ describe("saturnd", () => {
     const first = idle();
     const s = await client.call("compose.start", { projectId: project.id, agent: "acpfake", model: "m2", prompt: "hello", view: "chat" });
     sid = s.id;
-    expect(s).toMatchObject({ view: "chat", driver: "acp" });
+    expect(s).toMatchObject({ view: "chat", driver: "acp", model: "m2", modelLabel: null });
     await first;
     expect(await texts()).toEqual(["hello", "echo: hello (m2)"]);
 
@@ -509,7 +509,7 @@ describe("saturnd", () => {
 
     const before = await texts();
     const switched = await client.call("chat.switch", { id: sid, agent: "acpfake" });
-    expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, effort: null, refs: { fake: claudeRef } });
+    expect(switched).toMatchObject({ agent: "acpfake", driver: "acp", ref: null, model: null, modelLabel: null, effort: null, refs: { fake: claudeRef } });
     expect(await texts()).toEqual(before);
     expect((await client.call("chat.get", { id: sid })).busy).toBe(false);
 

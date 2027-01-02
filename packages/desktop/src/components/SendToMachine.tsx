@@ -1,5 +1,6 @@
 import { For, Show, createMemo, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { ChatItem, Session } from "@saturn/protocol";
+import { defaultModel } from "../favorites.ts";
 import { agentsOf, callOn, connOf, machineName, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import { prepareSnapshot, copySnapshot, release } from "../gitTransfer.ts";
 import { repoKey } from "../groups.ts";
@@ -103,7 +104,7 @@ function Transfer(p: {source: Source}) {
     }
     const name = machineName(dest.id);
     const def = chosen()!;
-    const model = src.session?.agent === def.name && def.models.includes(src.session.model ?? "") ? src.session.model! : def.models[0] ?? "";
+    const model = src.session?.agent === def.name && def.models.includes(src.session.model ?? "") ? src.session.model! : defaultModel(def);
     setBusy(true);
     setError("");
     try {

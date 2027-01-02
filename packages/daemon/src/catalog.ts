@@ -189,6 +189,10 @@ function ensureCatalogSchema(db: Database): void {
   ] as const) {
     if (!have.has(col)) db.run(`alter table sessions add column ${col} ${ty}`);
   }
+  // Chats used to be saved as "Opus 5.5" whatever their model; ACP agents never report a label of their own.
+  db.run(`update sessions set model_label = null
+    where model_label like 'Opus 5.5 · %'
+      and (driver = 'acp' or coalesce(model, '') not in ('', 'opus', 'claude-opus-5-5'))`);
   db.run(
     "create table if not exists kv (key text primary key, value text not null)",
   );
