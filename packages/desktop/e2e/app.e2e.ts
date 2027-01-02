@@ -840,6 +840,70 @@ describe("Saturn desktop", () => {
     expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
   });
 
+  it("completes repository pull requests in new and existing chats", async () => {
+    const config = join(home, "config", "config.toml");
+    const original = readFileSync(config, "utf8");
+    const requests: string[] = [];
+    const forge = Bun.serve({hostname:"127.0.0.1", port:0, fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== "/api/v1/repos/o/demo/pulls" || url.searchParams.get("state") !== "all") return new Response(null, {status:404});
+      const cursor = url.searchParams.get("page")!;
+      requests.push(cursor);
+      return Response.json(cursor === "1" ? Array.from({length:50}, (_,i) => ({
+        number: 82-i, title: i===49 ? "Recording tools" : "Change " + i, state:"open", draft:i===0,
+      })) : [{number:4, title:"Early feature", state:"closed", merged:true}]);
+    }});
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(5000);
+    const git = (...args:string[]) => execFileSync("git", args, {cwd:repo});
+    try {
+      const url = "http://127.0.0.1:" + forge.port;
+      writeFileSync(config, original + '\n[forge.pulls]\nkind = "forgejo"\nurl = "' + url + '"\n');
+      git("remote","add","origin",url+"/o/demo.git");
+      await tab.goto(page.url());
+      await tab.getByRole("button", {name:/^New thread/}).first().click();
+      const prompt = tab.getByRole("textbox", {name:"Prompt",exact:true});
+      await prompt.fill("Review #");
+      const menu = tab.getByRole("listbox",{name:"Message suggestions"});
+      await menu.getByRole("option",{name:/#82 .*draft/}).waitFor();
+      await menu.getByText("Load older pull requests").click();
+      await menu.getByRole("option",{name:/#4 Early feature merged/}).waitFor();
+      await prompt.fill("Review #record");
+      await prompt.press("Tab");
+      expect(await prompt.inputValue()).toBe("Review #33 ");
+      expect(requests).toEqual(["1","2"]);
+      await prompt.fill("");
+      await prompt.press("Escape");
+      const chat = page.locator(".chat:visible");
+      const input = chat.getByRole("textbox",{name:"Message",exact:true});
+      await input.fill("See #33");
+      await chat.getByRole("option",{name:/#33 Recording tools/}).waitFor();
+      await input.press("Enter");
+      expect(await input.inputValue()).toBe("See #33 ");
+      await input.fill("");
+      await chat.getByLabel("Rich text",{exact:true}).click();
+      const rich = chat.locator(".formatted-draft");
+      await rich.click();
+      await page.keyboard.type("See #33");
+      await chat.getByRole("option",{name:/#33 Recording tools/}).waitFor();
+      await rich.press("Tab");
+      expect(await rich.innerText()).toContain("See #33");
+      await chat.getByLabel("Rich text",{exact:true}).click();
+      await input.fill("abc#33");
+      expect(await chat.getByRole("listbox",{name:"Message suggestions"}).count()).toBe(0);
+      git("remote","set-url","origin",url+"/o/other.git");
+      await input.fill("#");
+      await chat.getByText("Pull requests unavailable for this repository").waitFor();
+      expect(await chat.getByRole("option",{name:/Recording tools/}).count()).toBe(0);
+      await input.fill("");
+    } finally {
+      await tab.close();
+      writeFileSync(config,original);
+      git("remote","remove","origin");
+      forge.stop(true);
+    }
+  });
+
   it("limits personal worker access to a selected chat",async()=>{
     await page.getByRole("button",{name:"Session actions"}).click();
     await page.getByText("Personal workers…",{exact:true}).click();

@@ -5197,6 +5197,7 @@ button.img-thumb:focus-visible {
   background: var(--elev); border: 1px solid var(--sep-2); border-radius: 12px;
   box-shadow: 0 8px 24px #0002; overscroll-behavior: contain;
 }
+.prompt-menu-status { padding: 8px 12px; color: var(--sec); font-size: 13px; }
 .prompt-menu button, .stash-entry { display: flex; align-items: center; gap: 12px; width: 100%; }
 .prompt-menu button { text-align: left; padding: 8px 12px; border-radius: 7px; }
 .prompt-menu button:hover { background: var(--fill); }

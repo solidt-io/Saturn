@@ -1,3 +1,4 @@
+import type { Result } from "@saturn/protocol";
 import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js";
 import { threadLink } from "../threadLinks.ts";
 import { call, callOn, machineOf, st, machineName } from "../state.ts";
@@ -7,6 +8,10 @@ import { listContinuationForEnter, listIndentForTab, listOutdentForTab } from ".
 
 import { composerCodeBlockRanges } from "../t3/codeFence.ts";
 
+function suggestionKey(prefix: string) {
+  return prefix.match(/(?:^|\s)(@[^\s@]*|\$[\w-]*|#[^\s#]*)$/)?.[1] ?? prefix.match(/^\s*(\/[\w-]*)$/)?.[1];
+}
+
 type Item = { id: string; label?:string; detail: string; run: () => void };
 export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, changed: () => void, commands: () => Item[], target:()=>string=()=>sessionId) {
   const [trigger, setTrigger] = createSignal<{start: number; end: number; key: string}>();
@@ -14,7 +19,7 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
   let richReplace: ((length:number,text:string)=>void) | undefined;
   const close = () => { richReplace = undefined; setTrigger(undefined); };
   const formatted = (prefix:string, replace:(length:number,text:string)=>void) => {
-    const key = prefix.match(/(?:^|\s)(@[^\s@]*|\$[\w-]*)$/)?.[1] ?? prefix.match(/^\s*(\/[\w-]*)$/)?.[1];
+    const key = suggestionKey(prefix);
     if (!key) return close();
     richReplace = replace;
     setTrigger({key,start:prefix.length-key.length,end:prefix.length});
@@ -23,7 +28,7 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
     const ta = input();
     const end = ta.selectionStart;
     const prefix = ta.value.slice(0, end);
-    const key = prefix.match(/(?:^|\s)(@[^\s@]*|\$[\w-]*)$/)?.[1] ?? prefix.match(/^\s*(\/[\w-]*)$/)?.[1];
+    const key = suggestionKey(prefix);
     if (!key || end !== ta.selectionEnd || composerCodeBlockRanges(prefix).some(r => r.end === end) || /\S/.test(ta.value.charAt(end))) return close();
     setTrigger({key, start: end - key.length, end});
   };
@@ -36,6 +41,36 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
   const [skills] = createResource(() => trigger()?.key.startsWith("$") ? target() : false, async id => {
     try {return (await callOn(machineOf(id),"skills.list",sessionId ? {sessionId} : {projectId:id})).skills.filter(s=>s.enabled);}
     catch {return [];}
+  });
+  const pullTarget = createMemo(() => trigger()?.key.startsWith("#") ? target() : "");
+  const [pulls, setPulls] = createSignal<Result<"composer.pulls">["pulls"]>([]);
+  const [pullStatus, setPullStatus] = createSignal("");
+  const [more, setMore] = createSignal<() => void>();
+  createEffect(() => {
+    const id = pullTarget();
+    let active = true;
+    onCleanup(() => { active = false; });
+    setPulls([]);
+    setMore(undefined);
+    setPullStatus("");
+    if (!id) return;
+    const load = async (cursor?: string) => {
+      setMore(undefined);
+      setPullStatus("Loading pull requests…");
+      try {
+        const page = await call("composer.pulls", sessionId ? {sessionId, cursor} : {projectId:id, cursor});
+        if (!active) return;
+        setPulls(previous => {
+          const seen = new Set(previous.map(pr => pr.number));
+          return [...previous, ...page.pulls.filter(pr => !seen.has(pr.number))];
+        });
+        setPullStatus("");
+        if (page.next) setMore(() => () => void load(page.next!));
+      } catch {
+        if (active) setPullStatus("Pull requests unavailable for this repository");
+      }
+    };
+    void load();
   });
   const fileKey=createMemo(()=>{
     const folder=path();
@@ -68,6 +103,24 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
   const items = createMemo(() => {
     const key = trigger()?.key;
     if (!key) return [];
+    if (key.startsWith("#")) {
+      const term = normalizeSearchText(key.slice(1));
+      const matches: Item[] = [];
+      for (const pr of pulls()) {
+        const number = String(pr.number);
+        if (term && !number.startsWith(term) && !normalizeSearchText(pr.title).includes(term)) continue;
+        const item = {
+          id: "#" + number, label: "#" + number + " " + pr.title,
+          detail: pr.draft && pr.state === "open" ? "draft" : pr.state,
+          run: () => replace("#" + number + " "),
+        };
+        if (term === number) matches.unshift(item);
+        else matches.push(item);
+      }
+      const load = more();
+      if (load) matches.push({id:"older", label:"Load older pull requests", detail:"", run:load});
+      return matches;
+    }
     const dir = path();
     const slash = key[0] === "/";
     const threads = key.startsWith("@thread:");
@@ -133,6 +186,7 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
     if (!rich && t && (ta.selectionStart !== t.end || ta.selectionEnd !== t.end || ta.value.slice(t.start,t.end) !== t.key)) close();
     const options = items();
     if (trigger() && e.key === "Escape") { close(); return true; }
+    if (pullTarget() && !options.length && pullStatus() === "Loading pull requests…" && (e.key === "Enter" || e.key === "Tab")) return true;
     if (options.length && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
       const index = options.findIndex(item => item.id === selected());
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -154,8 +208,11 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
     changed();
     return true;
   };
-  const Menu = () => <Show when={items().length}>
+  const Menu = () => <Show when={items().length || pullTarget()}>
     <div class="prompt-menu" ref={menu} role="listbox" aria-label="Message suggestions" data-escape="self">
+      <Show when={pullTarget() && (pullStatus() || !items().length)}>
+        <div class="prompt-menu-status" role="status">{pullStatus() || "No matching pull requests"}</div>
+      </Show>
       <For each={items()}>{item =>
         <button role="option" aria-selected={selected() === item.id} tabIndex={-1}
           onMouseDown={e => e.preventDefault()} onClick={() => choose(item)}>

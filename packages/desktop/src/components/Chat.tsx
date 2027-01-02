@@ -1627,7 +1627,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                   ? piSteer() ? "Steer Pi without interrupting the current turn…" : busyAction()==="Stop and send"
                     ? "The agent is working. Sending stops it and sends this…"
                     : "The agent is working. Your message waits until it is done…"
-                  : `Message ${session()?.agent ?? "the agent"} · @ files, $ skills, / commands`
+                  : `Message ${session()?.agent ?? "the agent"} · # PRs, @ files, $ skills, / commands`
             }
             onInput={(e) => {
               recalled = null;

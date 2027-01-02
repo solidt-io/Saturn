@@ -1371,6 +1371,10 @@ export interface Methods {
     };
     result: Session;
   };
+  "composer.pulls": {
+    params: ({ sessionId: string } | { projectId: string }) & { cursor?: string };
+    result: { pulls: Pick<ForgeListed, "number" | "title" | "state" | "draft">[]; next: string | null };
+  };
   "composer.paths": {params:({sessionId:string}|{projectId:string}) & {path:string};result:{name:string;directory:boolean}[]};
   "editor.search": { params: { sessionId: string; query: string }; result: {path:string;line:number;text:string}[] };
   "editor.list": { params: { sessionId: string; path: string }; result: {name: string; directory: boolean}[] };

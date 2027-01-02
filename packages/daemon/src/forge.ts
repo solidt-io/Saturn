@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -19,6 +20,7 @@ import type {
   ForgeReviewer,
   ForgeState,
   Project,
+  Result,
   Repo,
   ReviewState,
   Session,
@@ -721,6 +723,7 @@ export class ForgeService {
       method === "forge.reviewerCandidates" ||
       method === "forge.setReviewers" ||
       method === "forge.clone" ||
+      method === "composer.pulls" ||
       method === "forge.list" ||
       method === "forge.view" ||
       method === "forge.merge" ||
@@ -757,6 +760,13 @@ export class ForgeService {
     if (method === "forge.reviewerCandidates") return this.reviewerCandidates(params);
     if (method === "forge.setReviewers") return this.setReviewers(params);
     if (method === "forge.clone") return this.clone(params);
+    if (method === "composer.pulls") {
+      const cwd = params.sessionId
+        ? this.catalog.session(String(params.sessionId)).cwd
+        : this.catalog.project(String(params.projectId ?? "")).repos[0]?.path;
+      if (!cwd) throw new Error("Choose a project or a session");
+      return composerPulls(cwd, this.accounts(), String(params.cursor ?? ""));
+    }
     if (method === "forge.list") return this.list(params);
     if (method === "forge.view") return this.view(params);
     if (method === "forge.merge") return this.merge(params);
@@ -1666,6 +1676,40 @@ export function parseFjView(
       }),
     ),
   };
+}
+
+// The review inbox only covers selected PRs. Ask the checkout's own origin
+// for lightweight pages, without loading checks or blocking the daemon on gh.
+export async function composerPulls(cwd: string, accounts: ForgeAccountConfig[], cursor: string): Promise<Result<"composer.pulls">> {
+  const remotes = [tryGit(cwd, ["remote", "get-url", "origin"]), tryGit(cwd, ["config", "--get", "remote.origin.url"])];
+  for (const remote of remotes) {
+    const key = repoKey(remote);
+    if (!key) continue;
+    const [host, owner, name, ...rest] = key.split("/");
+    const account = accounts.find(a => a.host.toLowerCase().replace(/:\d+$/, "") === host);
+    if (!account || rest.length || !owner || !name || ![owner,name].every(part => /^[\w.-]+$/.test(part) && !/^\.{1,2}$/.test(part))) continue;
+    if (account.kind === "github") {
+      const query = 'query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title state isDraft}pageInfo{hasNextPage endCursor}}}}';
+      const args = ["api", "graphql", "--hostname", account.host, "-f", "query=" + query, "-f", "owner=" + owner, "-f", "name=" + name];
+      if (cursor) args.push("-f", "after=" + cursor);
+      const { stdout } = await promisify(execFile)("gh", args, {timeout: 20000, encoding: "utf8", env: {...process.env, GH_PROMPT_DISABLED:"1"}});
+      const {nodes, pageInfo} = JSON.parse(stdout).data.repository.pullRequests;
+      return {
+        pulls: nodes.map((pr: {number:number; title:string; state:string; isDraft:boolean}) =>
+          ({number:pr.number, title:pr.title, draft:pr.isDraft, state:ghState(pr.state)})),
+        next: pageInfo.hasNextPage ? pageInfo.endCursor : null,
+      };
+    }
+    const page = Number(cursor || 1);
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid page");
+    const api = new ForgejoApi(account.url, forgeToken(account));
+    const rows = await api.get<Record<string,unknown>[]>(`/repos/${owner}/${name}/pulls?state=all&sort=newest&limit=50&page=${page}`);
+    return {
+      pulls: rows.map(pr => ({number:Number(pr.number), title:String(pr.title), state:fjState(pr), draft:pr.draft === true})),
+      next: rows.length === 50 ? String(page + 1) : null,
+    };
+  }
+  throw new Error("No configured forge for this checkout");
 }
 
 async function listItems(account: ForgeAccountConfig, repo: string, pr: boolean, filter: Filter): Promise<ForgeListed[]> {

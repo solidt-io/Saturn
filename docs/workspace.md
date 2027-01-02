@@ -34,6 +34,8 @@ The desktop needs `parec`. The chosen daemon needs `ffmpeg`, `whisper-cli` and `
 
 ## Attachments and linked chats
 
+Type **#** in a new or existing chat to list pull requests for the current checkout’s origin. Type a number or a word from the title to filter the loaded results. Use **Load older pull requests** to include earlier pages. Choose with a click, Enter or Tab to insert a reference such as #33. Escape keeps the text unchanged. The lookup runs on the machine that owns the session or project and uses the configured GitHub or Forgejo account. New threads use the project’s first repository.
+
 Pasting an image into a new or existing chat adds a thumbnail and inserts a filename reference at the caret, replacing selected text. Removing the thumbnail removes its reference. Saturn hides the generated skills catalogue from echoed prompts and prompt history. The agent still receives the catalogue.
 
 The desktop composer streams up to ten files totalling 1 GiB per batch. Wait for the upload to finish before closing the session.

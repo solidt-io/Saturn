@@ -581,7 +581,7 @@ export function Composer() {
               rows={3}
               value={prompt()}
               aria-label="Prompt"
-              placeholder={asChat() ? "Ask anything, @ files, $ skills, / commands" : "Ask anything"}
+              placeholder={asChat() ? "Ask anything, # PRs, @ files, $ skills, / commands" : "Ask anything"}
               onInput={(e) => {
                 setPrompt(e.currentTarget.value);
                 menu.update();
