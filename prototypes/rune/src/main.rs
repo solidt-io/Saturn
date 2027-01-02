@@ -321,6 +321,9 @@ impl State {
 
     fn poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         let mut dirty = false;
+        if self.page != "design" {
+            self.design.panel = false;
+        }
         while let Some(result) = self.watcher.as_ref().and_then(Watcher::next_change) {
             settings::scripts::changed(self, result, tx);
             dirty = true;

@@ -220,12 +220,14 @@ async fn design_proposals_and_history_reject_stale_writes_and_preserve_strokes()
             .await?
             .is_null()
     );
+    let components = json!([{"id":"submit","kind":"button","text":"Ship","x":80,"y":50,"w":240,"h":64}]);
     let draft = d
         .call(
             "design.save",
-            json!({"projectId":d.project,"version":0,"strokes":[[[5,10],[35,80]]]}),
+            json!({"projectId":d.project,"version":0,"strokes":[[[5,10],[35,80]]],"components":components}),
         )
         .await?;
+    assert_eq!(draft["components"], components);
     assert_eq!(m.value("design_read", json!({})).await?, draft);
     let response=m.call("design_update",json!({"version":1,"html":"<button id=\"submit\">Ship</button>","purposes":{"submit":"Save form"}})).await?;
     assert!(response.contains("version 2"));
@@ -233,10 +235,12 @@ async fn design_proposals_and_history_reject_stale_writes_and_preserve_strokes()
         .await?;
     let updated = d.call("design.read", target.clone()).await?;
     assert_eq!(updated["strokes"], draft["strokes"]);
+    assert_eq!(updated["components"], components);
     assert_eq!(updated["purposes"]["submit"], "Save form");
     let css = "button {color:red}";
+    let proposed_components = json!([{"id":"submit","kind":"button","text":"Send","x":80,"y":50,"w":240,"h":64}]);
     assert!(
-        m.call("design_propose", json!({"version":2,"css":css}))
+        m.call("design_propose", json!({"version":2,"css":css,"components":proposed_components}))
             .await?
             .contains("for review")
     );
@@ -247,6 +251,7 @@ async fn design_proposals_and_history_reject_stale_writes_and_preserve_strokes()
     let selection = json!({"projectId":d.project,"proposal":proposals[0]["id"]});
     let mut proposed = updated.clone();
     proposed["css"] = json!(css);
+    proposed["components"] = proposed_components;
     assert_eq!(d.call("design.preview", selection.clone()).await?, proposed);
     assert_eq!(d.call("design.dismiss", selection).await?, true);
     assert!(rows(&d.call("design.proposals", target.clone()).await?).is_empty());

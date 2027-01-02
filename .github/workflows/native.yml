@@ -70,7 +70,7 @@ jobs:
       - name: Install native window test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xdotool libxkbcommon0 libwayland-client0 libvulkan1 mesa-vulkan-drivers ffmpeg
+          sudo apt-get install -y xvfb xdotool libxkbcommon0 libwayland-client0 libvulkan1 mesa-vulkan-drivers ffmpeg pulseaudio pulseaudio-utils
           python3 -m pip install websockets==17.0.1 python-xlib==0.33 'Pillow>=10'
       - name: Test the nested Rune workspace and the shared document renderer
         run: |
@@ -116,7 +116,7 @@ jobs:
           python3 -B prototypes/rune/bench/commands.py
           python3 -B prototypes/rune/bench/keyboard.py
           python3 -B prototypes/rune/bench/media.py
-          python3 -B prototypes/rune/bench/x11.py --no-shm
+          python3 -B prototypes/rune/bench/x11.py --no-shm --synthetic-audio
           python3 -B prototypes/rune/bench/mcp.py
       - name: Check the published Vibe server against an isolated loopback account
         if: github.event_name == 'workflow_dispatch'

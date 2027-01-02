@@ -280,6 +280,9 @@ impl State {
                 }
             }
             page if saturn_rune::ui::view_surface(page).is_some_and(|spec|spec.page()) => {
+                if page == "design" {
+                    self.design.panel = false;
+                }
                 self.page = action.to_owned();
                 if pages::enabled(self) {
                     pages::open(self, tx);
@@ -448,7 +451,7 @@ impl<'a> Frame<'a> {
             } else {
                 side_width.min(width)
             };
-        let requested = browser::width(s,width-rail) + 370. * (usize::from(s.ui.inspector && !components::disabled(s,"inspector")) + usize::from(s.ui.device)) as f32;
+        let requested = browser::width(s,width-rail) + design::panel::width(s,width-rail) + 370. * (usize::from(s.ui.inspector && !components::disabled(s,"inspector")) + usize::from(s.ui.device)) as f32;
         let dock_width = if width - rail - requested < 350. {
             0.
         } else {
@@ -508,7 +511,7 @@ impl<'a> Frame<'a> {
                 name if name.starts_with("panel:")=>Some(components::decorate(s,"panel",desktop::render(s,&name[6..]))),
                 "threads"=>Some(sidebar::history::render(s,self.cx)),
                 "usage" => Some(usage::render(s, self.cx)),
-                _ if pages::enabled(s) => Some(pages::render(s, self.cx)),
+                _ if pages::enabled(s) && !design::panel::visible(s) => Some(pages::render(s, self.cx)),
                 _ if s.active.is_none() => Some(home::render(s, self.cx)),
                 _ => None,
             };
@@ -594,7 +597,7 @@ impl<'a> Frame<'a> {
                 if pair {
                     let panes=self.paired(items)?;
                     let content=components::decorate(s,"splits",panes);
-                    return Some(fit(if s.ui.inspector || s.ui.device || browser::visible(s) {self.dock(content)}else{content}));
+                    return Some(fit(if s.ui.inspector || s.ui.device || browser::visible(s) || design::panel::visible(s) {self.dock(content)}else{content}));
                 }
                 let has_views = [Slot::Chat, Slot::Sidebar, Slot::Editor]
                     .iter()
@@ -776,7 +779,9 @@ impl<'a> Frame<'a> {
                 panel
             });
         }
-        browser::dock(s,self.cx.window_width()-self.rail,group,overlay)
+        let space = self.cx.window_width() - self.rail;
+        let group = browser::dock(s, space, group, overlay);
+        design::panel::dock(s, self.cx, space, group, overlay)
     }
 
     fn divider(&self, horizontal: bool, ratio: f32) -> El {
@@ -873,7 +878,7 @@ pub fn render(s: &State, cx: &mut Cx<State>) -> El {
         };
     // A custom layout can omit the stock chat/editor pair entirely.
     // Keep an explicitly opened dock reachable in that layout as well.
-    let tree=if !frame.docked && s.page.is_empty() && (browser::visible(s) || s.ui.inspector || s.ui.device) {
+    let tree=if !frame.docked && ((s.page.is_empty() && (browser::visible(s) || s.ui.inspector || s.ui.device)) || design::panel::visible(s)) {
         frame.dock(tree).w_full().h_full()
     }else{tree};
     let mut root = col()

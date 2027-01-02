@@ -3,6 +3,26 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub type Stroke = Vec<[u16; 2]>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ComponentKind {
+    Button,
+    Input,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesignComponent {
+    pub id: String,
+    pub kind: ComponentKind,
+    pub text: String,
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Document {
     pub version: u64,
@@ -10,6 +30,8 @@ pub struct Document {
     pub css: String,
     pub purposes: BTreeMap<String, String>,
     pub strokes: Vec<Stroke>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<DesignComponent>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -38,6 +60,31 @@ impl Document {
                 .any(|(id, text)| id.trim().is_empty() || id.len() > 128 || text.len() > 4096)
         {
             return Err("Invalid element purpose".into());
+        }
+        if self.components.len() > 100 {
+            return Err("Too many visual components".into());
+        }
+        let mut ids = BTreeSet::new();
+        for component in &self.components {
+            let valid_id = !component.id.is_empty()
+                && component.id.len() <= 128
+                && component
+                    .id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !valid_id || !ids.insert(&component.id) {
+                return Err("Visual component ids must be unique and url-safe".into());
+            }
+            if component.text.len() > 4096 {
+                return Err("Visual component text is too long".into());
+            }
+            if component.w == 0
+                || component.h == 0
+                || u32::from(component.x) + u32::from(component.w) > 1200
+                || u32::from(component.y) + u32::from(component.h) > 800
+            {
+                return Err("Visual component is outside the 1200 by 800 canvas".into());
+            }
         }
         if serde_json::to_vec(self).map_err(|e| e.to_string())?.len() > 1_000_000 {
             return Err("Design exceeds 1 MB".into());
@@ -106,12 +153,18 @@ impl Document {
             fields.push_back(Field::Sketch);
             local.strokes.clone()
         };
+        let components = merge_components(&base.components, &local.components, &remote.components)
+            .unwrap_or_else(|| {
+                fields.push_back(Field::Components);
+                local.components.clone()
+            });
         let mut candidate = Self {
             version: remote.version,
             html,
             css,
             purposes,
             strokes,
+            components,
         };
         if candidate.validate().is_err() {
             // The individual documents can be valid but larger than the wire
@@ -149,12 +202,102 @@ fn select<T: PartialEq>(
     local
 }
 
+fn merge_components(
+    base: &[DesignComponent],
+    local: &[DesignComponent],
+    remote: &[DesignComponent],
+) -> Option<Vec<DesignComponent>> {
+    if base == local || local == remote {
+        return Some(remote.to_vec());
+    }
+    if remote == base {
+        return Some(local.to_vec());
+    }
+    let by_id = |components: &[DesignComponent]| {
+        components
+            .iter()
+            .map(|component| (component.id.clone(), component.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let base_by_id = by_id(base);
+    let local_by_id = by_id(local);
+    let remote_by_id = by_id(remote);
+    if base_by_id.len() != base.len()
+        || local_by_id.len() != local.len()
+        || remote_by_id.len() != remote.len()
+    {
+        return None;
+    }
+    let ids = base_by_id
+        .keys()
+        .chain(local_by_id.keys())
+        .chain(remote_by_id.keys())
+        .cloned()
+        .collect::<BTreeSet<_>>();
+    let mut merged = BTreeMap::new();
+    for id in ids {
+        let before = base_by_id.get(&id);
+        let draft = local_by_id.get(&id);
+        let saved = remote_by_id.get(&id);
+        let value = if draft == before {
+            saved.cloned()
+        } else if saved == before || saved == draft {
+            draft.cloned()
+        } else {
+            return None;
+        };
+        if let Some(value) = value {
+            merged.insert(id, value);
+        }
+    }
+
+    let base_ids = base
+        .iter()
+        .map(|component| component.id.clone())
+        .collect::<Vec<_>>();
+    let local_base_order = local
+        .iter()
+        .map(|component| component.id.clone())
+        .filter(|id| base_ids.contains(id))
+        .collect::<Vec<_>>();
+    let remote_base_order = remote
+        .iter()
+        .map(|component| component.id.clone())
+        .filter(|id| base_ids.contains(id))
+        .collect::<Vec<_>>();
+    let local_order_changed = local_base_order != base_ids;
+    let remote_order_changed = remote_base_order != base_ids;
+    if local_order_changed && remote_order_changed && local_base_order != remote_base_order {
+        return None;
+    }
+    let prefer_local =
+        local_order_changed && (!remote_order_changed || local_base_order == remote_base_order);
+    let (preferred, secondary) = if prefer_local {
+        (local, remote)
+    } else {
+        (remote, local)
+    };
+    let mut ordered = Vec::new();
+    let mut seen = BTreeSet::new();
+    for component in preferred.iter().chain(secondary.iter()) {
+        if seen.contains(&component.id) {
+            continue;
+        }
+        if let Some(value) = merged.get(&component.id) {
+            ordered.push(value.clone());
+            seen.insert(component.id.clone());
+        }
+    }
+    Some(ordered)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Field {
     Html,
     Css,
     Purpose(String),
     Sketch,
+    Components,
     Whole,
 }
 
@@ -230,6 +373,11 @@ impl Conflict {
                 };
                 ("Sketch".into(), describe(local), describe(saved))
             }
+            Field::Components => text(
+                "Visual components".into(),
+                &serde_json::to_string(&local.components).unwrap_or_default(),
+                &serde_json::to_string(&saved.components).unwrap_or_default(),
+            ),
             Field::Whole => {
                 let describe = |doc: &Document| {
                     format!(
@@ -272,6 +420,7 @@ impl Conflict {
                     }
                 }
                 Field::Sketch => self.candidate.strokes = self.remote.strokes.clone(),
+                Field::Components => self.candidate.components = self.remote.components.clone(),
                 Field::Whole => self.candidate = self.remote.clone(),
             }
         }
@@ -393,5 +542,105 @@ mod tests {
         let before = base.clone();
         base.strokes.pop();
         assert!(Document::merge(&before, &base, &b).is_none());
+    }
+
+    #[test]
+    fn visual_components_survive_serialization_and_merge_independently() {
+        let component = DesignComponent {
+            id: "submit".into(),
+            kind: ComponentKind::Button,
+            text: "Ship".into(),
+            x: 80,
+            y: 50,
+            w: 240,
+            h: 64,
+        };
+        let mut base = Document::default();
+        base.components.push(component);
+        let mut local = base.clone();
+        local.components[0].text = "Local".into();
+        let mut remote = base.clone();
+        remote.version = 1;
+        remote.css = "button { color: red }".into();
+        let merged = Document::merge(&base, &local, &remote).unwrap();
+        assert_eq!(merged.components[0].text, "Local");
+        assert_eq!(merged.css, remote.css);
+        let decoded: Document =
+            serde_json::from_str(&serde_json::to_string(&merged).unwrap()).unwrap();
+        assert_eq!(decoded, merged);
+        let mut competing = remote.clone();
+        competing.components[0].text = "Remote".into();
+        assert!(Document::merge(&base, &local, &competing).is_none());
+        let mut invalid = merged.clone();
+        invalid.components.push(invalid.components[0].clone());
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn visual_component_edits_merge_by_id() {
+        let save = DesignComponent {
+            id: "save".into(),
+            kind: ComponentKind::Button,
+            text: "Save".into(),
+            x: 10,
+            y: 20,
+            w: 120,
+            h: 40,
+        };
+        let label = DesignComponent {
+            id: "label".into(),
+            kind: ComponentKind::Text,
+            text: "Label".into(),
+            x: 200,
+            y: 20,
+            w: 120,
+            h: 40,
+        };
+        let mut base = Document::default();
+        base.components = vec![save.clone(), label.clone()];
+        let mut local = base.clone();
+        local.components[0].text = "Local".into();
+        let mut remote = base.clone();
+        remote.version = 1;
+        remote.components[1].text = "Remote".into();
+        let merged = Document::merge(&base, &local, &remote).unwrap();
+        assert_eq!(merged.components[0].text, "Local");
+        assert_eq!(merged.components[1].text, "Remote");
+
+        let mut deleted = base.clone();
+        deleted.components.remove(0);
+        let merged = Document::merge(&base, &deleted, &remote).unwrap();
+        assert_eq!(merged.components.len(), 1);
+        assert_eq!(merged.components[0].id, "label");
+        assert_eq!(merged.components[0].text, "Remote");
+
+        let input = DesignComponent {
+            id: "input".into(),
+            kind: ComponentKind::Input,
+            text: "Search".into(),
+            x: 10,
+            y: 100,
+            w: 120,
+            h: 40,
+        };
+        let other = DesignComponent {
+            id: "other".into(),
+            kind: ComponentKind::Text,
+            text: "Other".into(),
+            x: 200,
+            y: 100,
+            w: 120,
+            h: 40,
+        };
+        let mut local_addition = base.clone();
+        local_addition.components.push(input.clone());
+        let mut remote_addition = base.clone();
+        remote_addition.components.push(other.clone());
+        let merged = Document::merge(&base, &local_addition, &remote_addition).unwrap();
+        assert_eq!(merged.components, vec![save, label, other, input]);
+
+        let mut competing = remote.clone();
+        competing.components[0].text = "Competing".into();
+        assert!(Document::merge(&base, &local, &competing).is_none());
     }
 }

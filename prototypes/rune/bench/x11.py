@@ -3,7 +3,8 @@
 
 Run like bench/media.py with python-xlib installed. The default exercise is
 2560x1440 at 60 fps. Use --no-shm for the 1080p fallback on older X servers.
-Only the authenticated Xvfb fixture and a temporary loopback daemon are used.
+--synthetic-audio adds a private PulseAudio server with a synthetic source.
+No desktop, microphone or system audio server is used.
 """
 import argparse
 import json
@@ -15,11 +16,12 @@ import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, nullcontext
 from itertools import accumulate, pairwise
 from pathlib import Path
 from unittest.mock import patch
 
+import synthetic_audio
 from daemon import call, eventually, local_daemon
 from media import Controls, helpers
 from native import Window
@@ -44,7 +46,7 @@ def private_display(win):
             return display.Display(name)
 
 
-def animate(conn, ready, done):
+def animate(conn, ready, done, start):
     screen = conn.screen()
     width, height = screen.width_in_pixels, screen.height_in_pixels // 4
     window = screen.root.create_window(0, screen.height_in_pixels - height, width, height,
@@ -58,7 +60,6 @@ def animate(conn, ready, done):
             page.fill_rectangle(text, x, y, 80 + (x + 7 * y) % 158, 10)
     pixels = window.create_pixmap(width, height, screen.root_depth)
     window.map()
-    start = time.monotonic()
     ticks = 0
     while not done.is_set():
         # Scroll synthetic text and move a white bar at one pixel per ms.
@@ -80,15 +81,21 @@ def animate(conn, ready, done):
 def record(win, args, session):
     ui = Controls(win)
     for key in ["home-thread-" + session, "tool-more", "menu-snapshots",
-                "media-source-0", "media-record"]:
+                "media-source-0"]:
         ui.press(key)
+    if args.synthetic_audio:
+        ui.press("media-mic")
+    ui.press("media-record")
     # Keep the application the same size across display resolutions.
     ui.resize(1552, 984)
     x, y = ui.center("media-start-recording")
     ready, done = threading.Event(), threading.Event()
-    with closing(private_display(win)) as conn, ThreadPoolExecutor(max_workers=1) as pool:
+    with closing(private_display(win)) as conn, ThreadPoolExecutor(max_workers=2) as pool:
         assert ("MIT-SHM" in conn.list_extensions()) != args.no_shm
-        motion = pool.submit(animate, conn, ready, done)
+        base = time.monotonic()
+        motion = pool.submit(animate, conn, ready, done, base)
+        if args.synthetic_audio:
+            sound = pool.submit(synthetic_audio.feed, win.root, base, done)
         try:
             assert ready.wait(5), "Xvfb did not present the first test pattern"
             start = time.monotonic()
@@ -96,23 +103,30 @@ def record(win, args, session):
             ui.show("media-stop")
             win.wait(max(0, start + args.seconds - time.monotonic()))
             elapsed = time.monotonic() - start
+            if args.synthetic_audio:
+                synthetic_audio.check_memory(win.root)
             win.key("ctrl+alt+r")
         finally:
             done.set()
             source_hz = motion.result(timeout=5)
+            if args.synthetic_audio:
+                sound.result(timeout=5)
     return elapsed, source_hz
 
 
-def measure(win, path, width, height, fps, elapsed, source_hz):
+def measure(win, path, width, height, fps, elapsed, source_hz, audio):
     probe = json.loads(win.run(
         "ffprobe", "-v", "error", "-show_entries",
-        "stream=codec_type,width,height,duration:frame=best_effort_timestamp_time", "-of", "json", path))
-    stream, = probe["streams"]
+        "stream=codec_type,width,height,duration,start_time:frame=media_type,best_effort_timestamp_time",
+        "-of", "json", path))
+    stream, *extra = probe["streams"]
+    assert [s["codec_type"] for s in extra] == (["audio"] if audio else [])
     assert stream["codec_type"] == "video"
     assert (stream["width"], stream["height"]) == (width, height)
     duration = float(stream["duration"])
     assert duration > 0
-    pts = [float(frame["best_effort_timestamp_time"]) for frame in probe["frames"]]
+    pts = [float(frame["best_effort_timestamp_time"]) for frame in probe["frames"]
+           if frame["media_type"] == "video"]
     # Do not let FFmpeg resample the recording to a nominal constant rate.
     rows = win.run("ffmpeg", "-v", "error", "-i", path, "-vf",
                    f"crop={width}:2:0:{height - 24},format=gray", "-fps_mode", "passthrough",
@@ -124,6 +138,9 @@ def measure(win, path, width, height, fps, elapsed, source_hz):
         assert len(lit) == BAR, "Missing or damaged motion marker"
         positions.append(lit[0])
     steps = [(b - a) % (width - BAR) for a, b in pairwise(positions)]
+    if audio:
+        screen_ms = list(accumulate(steps, initial=positions[0]))
+        synthetic_audio.measure(win, path, stream, extra[0], pts, screen_ms)
     gaps = [b - a for a, b in pairwise(pts)]
     moving = len(pts) - steps.count(0)
     p95 = sorted(steps)[int(len(steps) * 0.95)]
@@ -149,9 +166,10 @@ def exercise(args, root):
     (root / "config/config.toml").write_text("[daemon]\nshell='/bin/sh'\n")
     repo = root / "checkout"
     repo.mkdir()
-    with local_daemon(args.daemon, root) as url:
+    audio = synthetic_audio.private_audio(root) if args.synthetic_audio else nullcontext()
+    with audio, local_daemon(args.daemon, root) as url:
         token = (root / "state/token").read_text().strip()
-        env = helpers(root, SATURN_URL=url, SATURN_TOKEN=token)
+        env = helpers(root, synthetic_audio=args.synthetic_audio, SATURN_URL=url, SATURN_TOKEN=token)
         if args.no_shm:
             xvfb = shutil.which("Xvfb")
             assert xvfb
@@ -172,7 +190,7 @@ def exercise(args, root):
                 path = Path(clip["path"])
                 assert clip["kind"] == "video" and path.is_relative_to(root)
                 assert not (root / "mic-started").exists()
-                measure(win, path, w, h, args.fps, elapsed, source_hz)
+                measure(win, path, w, h, args.fps, elapsed, source_hz, args.synthetic_audio)
 
 
 def main():
@@ -183,7 +201,10 @@ def main():
     parser.add_argument("--fps", type=int, choices=[15, 30, 60])
     parser.add_argument("--seconds", type=int, default=6)
     parser.add_argument("--no-shm", action="store_true")
+    parser.add_argument("--synthetic-audio", action="store_true")
     args = parser.parse_args()
+    if args.synthetic_audio and args.seconds < 3:
+        parser.error("Use at least three seconds to check audio timing")
     if args.seconds <= 0:
         parser.error("--seconds must be positive")
     args.size = args.size or ("1920x1080" if args.no_shm else "2560x1440")

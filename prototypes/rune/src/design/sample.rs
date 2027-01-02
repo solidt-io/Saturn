@@ -70,6 +70,7 @@ p { font-size: 26px; color: #636175; }
                 "Open a folder and add it as a new project.".to_owned(),
             )]),
             strokes: vec![],
+            components: vec![],
         };
         let mut prior = doc.clone();
         prior.version = 1;

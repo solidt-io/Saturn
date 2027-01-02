@@ -65,6 +65,10 @@ if (!args.includes("--input-format")) {
       const images = blocks.filter((b) => b.type === "image").map((b) => `${b.source.media_type} ${Buffer.from(b.source.data, "base64").length}b`);
       log({ type: "user", uuid: `u${process.pid}-${n}`, message: { role: "user", content } });
       if (images.length) reply(`echo: ${text} [${images.join(", ")}]`);
+      else if (text === "/compact") {
+        reply("compacted");
+        out({ type: "system", subtype: "compact_boundary" });
+      }
       else if (text === "do the steps") void steps();
       else if (text.startsWith("Plan only.") && text.endsWith("Draft a release checklist")) {
         if (flag("--permission-mode") !== "plan" || flag("--tools") !== "Read,Glob,Grep") reply("Missing plan policy");

@@ -1,0 +1,16 @@
+{
+  "name": "@saturn/daemon",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "saturn-designd": "./src/main.ts"
+  },
+  "dependencies": {
+    "@saturn/protocol": "workspace:*"
+  }
+}

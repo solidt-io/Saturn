@@ -655,6 +655,7 @@ describe("Saturn desktop", () => {
     expect(await page.getByRole("button",{name:"Design canvas"}).count()).toBe(0);
     await page.keyboard.press("Escape");
     await page.getByRole("button",{name:"Design canvas"}).click();
+    await page.getByRole("button",{name:"Avanceret HTML/CSS",exact:true}).click();
     const source=page.getByLabel("Design source");
     await source.fill('<button id="ship" onclick="alert(1)">Ship</button><script>throw 1</script><iframe src="https://invalid.invalid"></iframe>');
     const frame=page.frameLocator('iframe[title="Design preview"]');
@@ -674,6 +675,7 @@ describe("Saturn desktop", () => {
     await page.getByRole("button",{name:"Back to session"}).click();
     await page.getByRole("button",{name:"Design canvas"}).click();
     await page.getByText("Revision 1",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Avanceret HTML/CSS",exact:true}).click();
     await page.getByText("Purpose",{exact:true}).click();
     expect(await page.getByLabel("Purpose of ship").inputValue()).toBe("Publish changes");
     expect(await sketch.locator("polyline").count()).toBe(2);
@@ -717,6 +719,43 @@ describe("Saturn desktop", () => {
     await page.getByText("Revision 6",{exact:true}).waitFor();
     expect(await client.call("design.proposals",{projectId})).toEqual([]);
     await page.keyboard.press("Escape");
+  });
+
+  it("moves, scales, saves and reloads visual components", async () => {
+    await page.locator(".navlink",{hasText:"Tasks"}).click();
+    await page.keyboard.press("Escape");
+    await page.getByRole("button",{name:"Design canvas"}).click();
+    const projectId = await page.getByLabel("Design project").inputValue();
+    const before = (await client.call("design.read", { projectId }))!;
+    await page.getByRole("button",{name:"Knap",exact:true}).click();
+    const hit = page.getByRole("button",{name:/^Vælg component-/});
+    await hit.waitFor();
+    const id = (await hit.getAttribute("aria-label"))!.replace("Vælg ", "");
+    await page.getByLabel("Tekst",{exact:true}).fill("Gem");
+    const box = (await hit.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 40, box.y + box.height / 2 + 30, { steps: 5 });
+    await page.mouse.up();
+    const handle = page.locator('[aria-label="Skalér komponent"]');
+    const grip = (await handle.boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width / 2 + 30, grip.y + grip.height / 2 + 20, { steps: 5 });
+    await page.mouse.up();
+    await page.getByText("Save design",{exact:true}).click();
+    await page.getByText(`Revision ${before.version + 1}`,{exact:true}).waitFor();
+    const saved = (await client.call("design.read", { projectId }))!;
+    const visual = saved.components!;
+    expect(visual).toHaveLength(1);
+    expect(visual[0].id).toBe(id);
+    expect(visual[0].text).toBe("Gem");
+    expect(visual[0].x).toBeGreaterThan(320);
+    expect(visual[0].w).toBeGreaterThan(240);
+    await page.getByRole("button",{name:"Reload",exact:true}).click();
+    await page.getByLabel("Tekst",{exact:true}).waitFor();
+    expect(await page.getByLabel("Tekst",{exact:true}).inputValue()).toBe("Gem");
+    await page.getByRole("button",{name:"Back to session"}).click();
   });
 
   it("starts an agent chat from the composer and talks to it", async () => {

@@ -11,6 +11,8 @@ Saturn has two parts:
 
 The daemon, CLI and native Linux host use Rust. The UI uses TypeScript.
 
+The design domain is being ported to TypeScript/Bun in `packages/daemon`. It provides versioned design documents, history, proposals and a WebSocket transport that can open the same `SATURN_HOME` token and `saturn.db` as saturnd. The Bun daemon also answers the desktop handshake, project and session listing, shell PTYs, workspace file review, and Claude-style chats. The Rust `saturnd` remains the default runtime until the remaining protocol surface is ported.
+
 ```
 crates/
   saturn-base/      protocol types, paths, config, git, images

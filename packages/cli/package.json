@@ -1,0 +1,18 @@
+{
+  "name": "@saturn/cli",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "saturn": "./bin/saturn"
+  },
+  "exports": {
+    ".": "./src/main.ts",
+    "./cli": "./src/cli.ts",
+    "./mcp": "./src/mcp.ts"
+  },
+  "dependencies": {
+    "@saturn/protocol": "workspace:*"
+  }
+}

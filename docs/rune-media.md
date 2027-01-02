@@ -50,7 +50,7 @@ For transcription and recording narration install `whisper-cli` and configure `S
 
 ### Linux recording behavior
 
-- X11 uses MIT-SHM 1.2 when available and falls back to GetImage. Three reusable frame buffers and a private Unix socket pair keep capture and encoding separate. If the encoder is busy, capture skips a frame to bound latency and memory. The faster encoder preset activates above the pixel rate of 3840 × 2160 at 30 fps.
+- X11 uses MIT-SHM 1.2 when available and falls back to GetImage. Three reusable frame buffers and a private Unix socket pair keep capture and encoding separate. If the encoder is busy, capture skips a frame to bound latency and memory. The faster encoder preset activates above the pixel rate of 3840 × 2160 at 30 fps. When recording the microphone, Saturn timestamps audio by sample count and limits FFmpeg’s audio/video synchronization queue to 200 ms when supported. This avoids buffering seconds of uncompressed 4K video.
 - On Hyprland, check the selected rectangle before starting. The recorder rounds edges inward and rejects invalid regions to prevent a provider from silently recording the entire output. Its 32 Mbit/s encoder target and low-latency presets trade some detail during rapid motion for smoother capture and smaller files. Moving or resizing the window during capture does not move the rectangle.
 - Use 1080p60 or 1440p60 for motion and 4K30 for fine text on a high-resolution display. Even when the display updates at 60 Hz, CPU encoding can drop frames at 4K60. Record a short sample with the intended microphone to check audio timing.
 
@@ -65,8 +65,9 @@ python3 -B bench/media.py
 python3 -B bench/x11.py --no-shm
 python3 -B bench/x11.py --size 2560x1440 --fps 60
 python3 -B bench/x11.py --size 3840x2160 --fps 60 --seconds 65
+python3 -B bench/x11.py --synthetic-audio --seconds 12
 ```
 
-The [motion test](../prototypes/rune/bench/x11.py) also needs python-xlib and a host fast enough for the target frame rate. It renders a changing time code on a synthetic X display and checks the decoded recording for lost motion, timestamp gaps, clock drift and freezes.
+The [motion test](../prototypes/rune/bench/x11.py) also needs python-xlib and a host fast enough for the target frame rate. It renders a changing time code on a synthetic X display and checks the decoded recording for lost motion, timestamp gaps, clock drift and freezes. With `--synthetic-audio`, install `pulseaudio`, `pactl` and FFmpeg with PulseAudio input. The test starts its own server without hardware modules. It checks the timing of decoded noise bursts against the motion marker and reads the encoder’s memory high-water mark on Linux before stopping. It never uses the system audio server.
 
 The [native harness](../prototypes/rune/bench/media.py) uses a private Xvfb display, temporary profiles, a real local daemon and controlled socket fixtures. It decodes the resulting PNG and MP4, checks history across restarts and exercises delivery, retry and machine isolation. Silent helpers replace microphone and speech services. The tests inject a synthetic audio stream and separately simulate a missing track. Real compositor placement, global portal bindings, physical audio, transcription models, macOS and Windows require separate platform checks.

@@ -17,6 +17,7 @@ pub(super) struct Target {
     drawable: u32,
     pid: Option<u32>,
     pub encoder: bool,
+    sync_limit: bool,
 }
 
 fn name(conn: &RustConnection, window: u32, utf8: u32) -> Option<String> {
@@ -48,14 +49,22 @@ fn pid(conn: &RustConnection, window: u32, pid_atom: u32) -> Option<u32> {
         .next()
 }
 
-pub(super) fn sources(display: String) -> Result<Vec<Source>> {
+pub(super) fn sources(display: String, worker: &Worker) -> Result<Vec<Source>> {
     let (conn, index) = RustConnection::connect(Some(&display))?;
     let root = conn.setup().roots[index].root;
+    // Probe once for the picker, before Start. A help subprocess during
+    // startup would delay the first frame and could consume an early Stop.
+    let encoder = available("ffmpeg");
+    let sync_limit = encoder
+        && worker
+            .list(Command::new("ffmpeg").args(["-hide_banner", "-h", "long"]))
+            .is_ok_and(|options| supports_sync_limit(&options));
     let desktop = Target {
         display,
         drawable: root,
         pid: None,
-        encoder: available("ffmpeg"),
+        encoder,
+        sync_limit,
     };
     let mut list = vec![Source {
         title: "Entire X11 display".into(),
@@ -244,6 +253,24 @@ fn preset(region: Region, fps: u32) -> &'static str {
     }
 }
 
+fn supports_sync_limit(options: &str) -> bool {
+    options
+        .lines()
+        .any(|line| line.split_whitespace().next() == Some("-shortest_buf_duration"))
+}
+
+fn microphone_output(cmd: &mut Command, sync_limit: bool) {
+    // Pulse may report irregular delivery times even for continuous audio.
+    // Timestamp the decoded samples consecutively before encoding AAC.
+    cmd.args(["-af", "asetpts=N/SR/TB", "-shortest"]);
+    // Recent FFmpeg defaults to ten seconds of uncompressed frames while
+    // waiting for sound. At 4K60 this can queue over 7 GiB before encoding.
+    // Older builds without this queue also lack its command-line option.
+    if sync_limit {
+        cmd.args(["-shortest_buf_duration", "0.2"]);
+    }
+}
+
 impl Target {
     pub fn picture(&self) -> Result<RgbaImage> {
         let surface = Surface::open(self, None)?;
@@ -289,7 +316,7 @@ impl Target {
         ]);
         if microphone {
             audio_input(worker, &mut cmd)?;
-            cmd.arg("-shortest");
+            microphone_output(&mut cmd, self.sync_limit);
         }
         // The video stream uses wall-clock timestamps. Avoid filling a
         // lookahead queue before the first keyframe, which can stall the
@@ -320,6 +347,25 @@ impl Target {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn microphone_output_bounds_the_sync_queue_on_supported_encoders() {
+        let options = "-shortest  end with first stream\n-shortest_buf_duration  max buffering";
+        for (help, supported) in [(options, true), ("-shortest  stop early", false)] {
+            let mut command = Command::new("ffmpeg");
+            microphone_output(&mut command, supports_sync_limit(help));
+            let args = command.get_args().collect::<Vec<_>>();
+            assert_eq!(args[0], "-af");
+            assert_eq!(args[1], "asetpts=N/SR/TB");
+            assert_eq!(args[2], "-shortest");
+            if supported {
+                assert_eq!(args[3], "-shortest_buf_duration");
+                assert_eq!(args[4], "0.2");
+            } else {
+                assert_eq!(args.len(), 3);
+            }
+        }
+    }
 
     #[test]
     fn encoder_speed_depends_on_captured_pixels_per_second() {

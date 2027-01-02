@@ -27,7 +27,7 @@ from native import Window
 from workspace import ROOT, OUT
 
 
-def helpers(root, *, multi_chunk=False, **env):
+def helpers(root, *, multi_chunk=False, synthetic_audio=False, **env):
     tools = root / "helpers"
     tools.mkdir()
 
@@ -53,8 +53,11 @@ time.sleep(20)
     binary = shutil.which("ffmpeg")
     if not binary or not shutil.which("ffprobe"):
         raise RuntimeError("The native media test requires FFmpeg and ffprobe")
-    install("ffmpeg", f"""import os,sys
-# Explicit audio tests replace the entire input before starting FFmpeg.
+    audio_socket = root / ("synthetic.socket" if synthetic_audio else "no-audio")
+    server = "unix:" + str(audio_socket)
+    install("ffmpeg", f"""import os,sys,stat
+# Explicit audio tests either use our private synthetic source or replace
+# the entire input before starting FFmpeg.
 # Never pass a request to an actual audio device.
 mode = {str(root / 'test-audio')!r}
 if 'pulse' in sys.argv and os.path.isfile(mode):
@@ -65,7 +68,16 @@ if 'pulse' in sys.argv and os.path.isfile(mode):
     assert kind in ('silent', 'missing')
     sys.argv[pos-1:pos+3] = [] if kind == 'missing' else [
         '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono']
-assert not set(sys.argv[1:]) & {{'pulse','avfoundation','dshow','alsa','x11grab'}}
+if 'pulse' in sys.argv:
+    if not {synthetic_audio!r} or os.environ.get('PULSE_SERVER') != {server!r}:
+        raise RuntimeError("Only fixture audio is permitted")
+    if not stat.S_ISSOCK(os.stat({str(audio_socket)!r}).st_mode):
+        raise RuntimeError("Private audio socket missing")
+    os.environ['PULSE_SOURCE'] = 'ticks'
+    with open({str(root / 'audio-encoder.pid')!r}, 'w') as f:
+        print(os.getpid(), file=f)
+if set(sys.argv[1:]) & {{'avfoundation','dshow','alsa','x11grab'}}:
+    raise RuntimeError("Device input is disabled")
 # Reserve valid MP4 header space to force a multi-chunk upload to the real
 # daemon even when a short, nearly static Xvfb recording compresses well.
 if {multi_chunk!r} and 'rawvideo' in sys.argv and sys.argv[-1].endswith('.mp4'):
@@ -75,7 +87,7 @@ os.execv({binary!r}, ['ffmpeg',*sys.argv[1:]])
     # Also collect unfinished MP4s if a failed assertion terminates the
     # client mid-recording before its normal temporary-file cleanup.
     return dict(PATH=str(tools) + os.pathsep + os.environ["PATH"], TMPDIR=str(root),
-                PULSE_SERVER="unix:" + str(root / "no-audio"),
+                PULSE_SERVER=server,
                 SDL_AUDIODRIVER="dummy", ALSA_CONFIG_PATH="/dev/null", **env)
 
 

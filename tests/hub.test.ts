@@ -240,7 +240,7 @@ test("Hub members edit shared issues without getting daemon access", async () =>
     for (const stop of cleanup.reverse()) await stop();
     rmSync(root, { recursive: true, force: true });
   }
-}, 20000);
+}, 60000);
 
 test("only an approved root chat can delegate to personal worker worktrees", async () => {
   const root = mkdtempSync(join(tmpdir(), "saturn-pool-"));

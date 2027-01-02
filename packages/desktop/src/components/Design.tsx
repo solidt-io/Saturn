@@ -5,6 +5,7 @@ import { call, currentProject, focusedId, machineName, openSession, st } from ".
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { mergeDesign, resolveProposal } from "@saturn/protocol/design";
 import { setHandoff } from "../snapshots.ts";
+import { VisualCanvas } from "./VisualCanvas.tsx";
 
 import { designPrompt, preview } from "@saturn/protocol/preview";
 
@@ -23,7 +24,7 @@ export function DesignCanvas(p: { back: () => void }) {
   const [error, setError] = createSignal("");
   const [draw, setDraw] = createSignal(true);
   const [agent, setAgent] = createSignal(focusedId() ?? "");
-  const [mode, setMode] = createSignal("HTML");
+  const [mode, setMode] = createSignal("Visual");
   const [stroke, setStroke] = createSignal<[number, number][]>([]);
   const chats = () => Object.values(st.sessions).filter((s) => s.projectId === project() && s.view === "chat" && !s.archived);
   const target = () => chats().find((s) => s.id === agent()) ?? chats()[0];
@@ -211,7 +212,9 @@ export function DesignCanvas(p: { back: () => void }) {
   let frame!: HTMLDivElement;
   const [scale, setScale] = createSignal(1);
   onMount(() => {
-    const observer = new ResizeObserver(() => setScale(frame.clientWidth / 1200));
+    const observer = new ResizeObserver(() => {
+      if (frame.clientWidth > 0) setScale(frame.clientWidth / 1200);
+    });
     observer.observe(frame);
     onCleanup(() => observer.disconnect());
   });
@@ -302,9 +305,9 @@ export function DesignCanvas(p: { back: () => void }) {
       <Show when={error()}>
         <div role="alert">{error()}</div>
       </Show>
-      <div class="design-work">
+      <div class="design-work" classList={{ "visual-active": mode() === "Visual" }}>
         <div>
-          <div class="design-bar">
+          <div class="design-bar" classList={{ hidden: mode() === "Visual" }}>
             <button class="btn" disabled={locked()} aria-pressed={draw() && !reviewing()} onClick={() => setDraw(!draw())}>
               {draw() && !reviewing() ? "Drawing on" : "Drawing off"}
             </button>
@@ -314,7 +317,7 @@ export function DesignCanvas(p: { back: () => void }) {
             <span class="grow" />
             <span class="muted">1200 × 800</span>
           </div>
-          <div class="design-frame" ref={frame}>
+          <div class="design-frame" ref={frame} classList={{ hidden: mode() === "Visual" }}>
             <iframe sandbox="" tabindex="-1" title="Design preview" srcdoc={output().source} style={{ transform: "scale(" + scale() + ")" }} />
             <svg
               aria-label="Sketch"
@@ -345,6 +348,9 @@ export function DesignCanvas(p: { back: () => void }) {
               </For>
             </svg>
           </div>
+          <Show when={mode() === "Visual"}>
+            <VisualCanvas doc={doc} locked={locked} edit={edit} onSelect={setSelectedId} onAdvanced={() => setMode("HTML")} />
+          </Show>
           <div class="design-bar">
             <Show when={target()} fallback={<span class="muted">Open a chat in this project to send a design.</span>}>
               <select aria-label="Design agent" value={target()?.id} onChange={(e) => setAgent(e.currentTarget.value)}>
@@ -356,9 +362,9 @@ export function DesignCanvas(p: { back: () => void }) {
             </Show>
           </div>
         </div>
-        <div class="design-source">
+        <div class="design-source" classList={{ hidden: mode() === "Visual" }}>
           <div class="design-bar">
-            <For each={["HTML", "CSS", "Purpose"]}>
+            <For each={["Visual", "HTML", "CSS", "Purpose"]}>
               {(m) => (
                 <button class="btn" aria-pressed={mode() === m} onClick={() => setMode(m)}>
                   {m}

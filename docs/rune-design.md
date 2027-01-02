@@ -4,6 +4,8 @@ The bundled [Design canvas package](../packages/rune/design/plugin.toml) contrib
 
 For side-by-side comparison, feedback and browser-sized previews, see [Review with Artifacts](rune-artifacts.md). Use **Export Artifacts** to save an offline HTML copy. Open **Import variant** from a clean design to bring a chosen version back as a local draft.
 
+**Artifact** in the session toolbar opens the same editor as a dock beside the current chat. **Browser** and **Artifact** are alternative dock modes, so switching between them does not open a second editor window. **Design canvas** remains available as the full-page editor. Closing Artifact returns to the chat without closing the session.
+
 ## Working on a design
 
 1. Open **Design** and choose the project. Its published revision appears next to **Save design**. Desktop HTML and CSS edits update the preview immediately. Tablet users can inspect both sources.

@@ -10,6 +10,7 @@
     "./reviewDiff": "./src/reviewDiff.ts",
     "./preview": "./src/preview.ts",
     "./design": "./src/mergeDesign.ts",
+    "./visual": "./src/visual.ts",
     "./usage": "./src/usageStats.ts",
     "./client": "./src/client.ts",
     "./format": "./src/format.ts",

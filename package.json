@@ -8,14 +8,15 @@
     "tests"
   ],
   "scripts": {
-    "daemon": "cargo run -q -p saturn-daemon --bin saturnd --",
-    "saturn": "cargo run -q -p saturn-cli --bin saturn --",
+    "daemon": "bun packages/daemon/src/main.ts",
+    "daemon:bun": "bun packages/daemon/src/main.ts",
+    "saturn": "bun packages/cli/src/main.ts",
     "desktop": "bun --filter @saturn/desktop start",
     "build": "bun --filter @saturn/desktop build",
-    "typecheck": "tsc -p tests && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck && bun --filter @saturn/mobile typecheck",
-    "test": "cargo build -p saturn-daemon -p saturn-cli && bun test",
-    "e2e": "cargo build -p saturn-daemon && bun --filter @saturn/desktop e2e",
-    "test:all": "cargo test --workspace && bun run test",
+    "typecheck": "tsc -p tests && tsc -p packages/daemon && tsc -p packages/cli && tsc -p packages/protocol && bun --filter @saturn/desktop typecheck && bun --filter @saturn/mobile typecheck",
+    "test": "bun test --max-concurrency=1",
+    "e2e": "bun --filter @saturn/desktop e2e",
+    "test:all": "bun run test",
     "test:rust": "bun run test:all"
   },
   "devDependencies": {

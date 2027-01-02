@@ -42,6 +42,11 @@ def exercise(args, ws, ui, project, thread, strokes):
         if not args.no_snapshots:
             win.snap(args.out / f"design-{name}.png")
 
+    ui.press("tool-artifact")
+    ui.show("artifact-slot")
+    ui.show("design-canvas")
+    ui.show("chat-slot")
+    ui.press("artifact-close")
     ui.press("tool-design")
     status("Revision 1")
     ui.press("design-Purpose")

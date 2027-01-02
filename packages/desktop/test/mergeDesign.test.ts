@@ -49,6 +49,49 @@ test("conflicting markup, purposes and undo require a decision", () => {
   expect(mergeDesign(base, local, { ...pen, purposes: { buy: "Review" } })).toBeUndefined();
   expect(mergeDesign(base, { ...local, strokes: [] }, pen)).toBeUndefined();
 });
+test("preserves visual components unless both sides change them", () => {
+  const component = { id: "save", kind: "button" as const, text: "Save", x: 10, y: 20, w: 120, h: 40 };
+  const visual = { ...base, components: [component] };
+  const local = { ...visual, html: "local" };
+  const remote = { ...visual, version: 2, css: "remote" };
+  expect(mergeDesign(visual, local, remote)?.components).toEqual([component]);
+  expect(mergeDesign(visual, { ...visual, components: [] }, remote)?.components).toEqual([]);
+  const other = { ...component, id: "other", text: "Other" };
+  expect(
+    mergeDesign(visual, { ...visual, components: [other] }, { ...remote, components: [{ ...component, text: "Remote" }] }),
+  ).toBeUndefined();
+});
+
+test("merges independent visual component edits without losing either side", () => {
+  const save = { id: "save", kind: "button" as const, text: "Save", x: 10, y: 20, w: 120, h: 40 };
+  const label = { id: "label", kind: "text" as const, text: "Label", x: 200, y: 20, w: 120, h: 40 };
+  const visual = { ...base, components: [save, label] };
+  const local = { ...visual, components: [{ ...save, text: "Local" }, label] };
+  const remote = { ...visual, components: [save, { ...label, text: "Remote" }] };
+  expect(mergeDesign(visual, local, remote)?.components).toEqual([
+    { ...save, text: "Local" },
+    { ...label, text: "Remote" },
+  ]);
+
+  const deleted = { ...visual, components: [label] };
+  const remoteEdit = { ...visual, components: [save, { ...label, text: "Remote" }] };
+  expect(mergeDesign(visual, deleted, remoteEdit)?.components).toEqual([{ ...label, text: "Remote" }]);
+
+  const input = { id: "input", kind: "input" as const, text: "Search", x: 10, y: 100, w: 120, h: 40 };
+  const other = { id: "other", kind: "text" as const, text: "Other", x: 200, y: 100, w: 120, h: 40 };
+  const localAddition = { ...visual, components: [save, label, input] };
+  const remoteAddition = { ...visual, components: [save, label, other] };
+  expect(mergeDesign(visual, localAddition, remoteAddition)?.components).toEqual([save, label, other, input]);
+
+  expect(
+    mergeDesign(
+      visual,
+      { ...visual, components: [{ ...save, text: "Local" }, label] },
+      { ...visual, components: [{ ...save, text: "Remote" }, label] },
+    ),
+  ).toBeUndefined();
+});
+
 test("desktop and mobile rebase agent proposals only with the correct original revision", async () => {
   const agent = { ...base, html: "new" };
   expect(await resolveProposal(agent, pen, async () => base)).toEqual({ ...pen, html: "new" });

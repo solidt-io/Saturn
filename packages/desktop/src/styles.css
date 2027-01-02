@@ -4728,6 +4728,25 @@ button.img-thumb:focus-visible {
 .design-bar select { min-width:0; flex:1; }
 .design-bar button[aria-pressed=true] { background:var(--acc); color:var(--on-acc); }
 .design-page [role=alert] { color:var(--orange); }
+.design-work.visual-active { grid-template-columns:minmax(0,1fr); }
+.visual-editor { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.visual-palette { flex-wrap:wrap; }
+.visual-editor-grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(220px,280px); gap:14px; align-items:start; }
+.visual-frame { position:relative; overflow:hidden; background:white; aspect-ratio:3/2; border-radius:8px; }
+.visual-canvas { position:relative; width:1200px; height:800px; transform-origin:top left; touch-action:none; }
+.visual-canvas iframe { position:absolute; inset:0; width:1200px; height:800px; border:0; pointer-events:none; }
+.visual-hit-layer { position:absolute; inset:0; pointer-events:none; }
+.visual-hit { position:absolute; pointer-events:auto; border:2px solid transparent; border-radius:4px; cursor:move; touch-action:none; }
+.visual-hit:hover,.visual-hit.selected { border-color:var(--acc); }
+.visual-hit.selected { background:color-mix(in srgb,var(--acc) 8%,transparent); }
+.visual-resize-handle { position:absolute; right:-7px; bottom:-7px; width:14px; height:14px; border:2px solid var(--on-acc); border-radius:3px; background:var(--acc); cursor:nwse-resize; touch-action:none; }
+.visual-inspector { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.visual-inspector-body { display:flex; flex-direction:column; gap:10px; }
+.visual-inspector-body label,.visual-geometry label { display:flex; flex-direction:column; gap:4px; color:var(--sec); font-size:12px; }
+.visual-inspector textarea,.visual-inspector input { width:100%; min-width:0; }
+.visual-geometry { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+.visual-geometry input { padding:5px; }
+@media(max-width:1100px) { .visual-editor-grid { grid-template-columns:1fr; } }
 
 .worker-row { display:flex; flex-wrap:wrap; gap:8px; padding:10px 0; border:0; border-top:1px solid var(--sep); min-width:0; }
 .worker-row label { display:flex; align-items:center; gap:6px; width:100%; }

@@ -659,6 +659,56 @@ export interface ForgeOpened {
   note: string | null;
 }
 
+/** Browse types from crates/saturn-forge/src/browse.rs. Inbox `ForgeDetail` stays the review payload. */
+export type ForgeItemState = "open" | "closed" | "merged";
+
+export interface ForgeListed extends ForgeItem {
+  state: ForgeItemState;
+}
+
+export interface ForgeCheck {
+  name: string;
+  state: CiState;
+}
+
+export interface ForgeBrowseReviewer {
+  login: string;
+  state: "approved" | "changes" | "commented" | "requested";
+}
+
+export interface ForgeBrowseComment {
+  author: string | null;
+  body: string;
+  createdAt: number;
+}
+
+export interface ForgeBrowseDetail {
+  forge: string;
+  repo: string;
+  number: number;
+  kind: "review" | "pr" | "issue";
+  title: string;
+  url: string;
+  author: string | null;
+  state: ForgeItemState;
+  draft: boolean;
+  body: string;
+  createdAt: number;
+  updatedAt: number;
+  branch: string | null;
+  base: string | null;
+  fork: boolean;
+  additions: number | null;
+  deletions: number | null;
+  changedFiles: number | null;
+  labels: string[];
+  assignees: string[];
+  milestone: string | null;
+  reviewers: ForgeBrowseReviewer[];
+  checks: ForgeCheck[];
+  comments: ForgeBrowseComment[];
+}
+
 export type ServiceState = "running" | "restarting" | "paused" | "exited" | "created" | "dead" | "missing";
 
 export interface ServiceInfo {
@@ -968,12 +1018,25 @@ export interface HubEnvironment {
   online: boolean;
 }
 
+export type DesignComponentKind = "button" | "input" | "text";
+
+export interface DesignComponent {
+  id: string;
+  kind: DesignComponentKind;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface Design {
   version: number;
   html: string;
   css: string;
   purposes: Record<string, string>;
   strokes: [number, number][][];
+  components?: DesignComponent[];
 }
 export interface WorkerEntry {
   base?: string | null;
@@ -1080,13 +1143,13 @@ export interface Methods {
   "workers.start": {params:{parent:string;prompt:string;machine?:string;wait?:number;sameCommit?:boolean};result:{job:string;session:string;machine:string;branch:string;base?:string|null}};
   "workers.send": {params:{parent:string;job:string;prompt:string};result:boolean};
   "workers.result": {params:{parent:string;job:string;wait?:number};result:{machine:string;job:string;task:Task & {checkout?:{commit:string;dirty:boolean}}}};
-  "design.propose": { params: { session: string; version: number } & Partial<Pick<Design, "html" | "css" | "purposes">>; result: number };
-  "design.proposals": { params: { projectId: string }; result: { id: number; session: string; version: number }[] };
-  "design.preview": { params: { projectId: string; proposal: number }; result: Design };
-  "design.dismiss": { params: { projectId: string; proposal: number }; result: boolean };
-  "design.history": { params: { projectId: string }; result: number[] };
-  "design.read": { params: { projectId: string; version?: number; revision?: number }; result: Design | null };
-  "design.save": { params: { projectId: string; version: number; proposal?: number } & Partial<Design>; result: Design };
+  "design.propose": { params: { session: string; version: number } & Partial<Pick<Design, "html" | "css" | "purposes" | "components">>; result: number };
+  "design.proposals": { params: { projectId?: string; session?: string }; result: { id: number; session: string; version: number }[] };
+  "design.preview": { params: { projectId?: string; session?: string; proposal: number }; result: Design };
+  "design.dismiss": { params: { projectId?: string; session?: string; proposal: number }; result: boolean };
+  "design.history": { params: { projectId?: string; session?: string }; result: number[] };
+  "design.read": { params: { projectId?: string; session?: string; version?: number; revision?: number }; result: Design | null };
+  "design.save": { params: { projectId?: string; session?: string; version: number; proposal?: number } & Partial<Design>; result: Design };
   "hub.history.exclude": { params: {name: string; session: string; excluded: boolean}; result: boolean };
   "hub.history.list": { params: { name: string; includeExcluded?: boolean }; result: HistoryEntry[] };
   "hub.history.read": { params: { name: string; session: string }; result: { at: number; items: ChatItem[] } };
@@ -1155,7 +1218,7 @@ export interface Methods {
   "pair.link": { params: Record<string, never>; result: PairLink };
   "chat.send": { params: { upload?: string; id: string; text: string; images?: ImageUpload[] }; result: null };
   "chat.switch": { params: { id: string; agent: string; model?: string }; result: Session };
-  "chat.branch": { params: { id: string; message: string; before: boolean }; result: Session };
+  "chat.branch": { params: { id: string; message: string; before: boolean; fresh?: { expectedTarget: { createdAt: number; cwd: string; driver: ChatDriver | null; agent: string | null; model: string | null; effort: Effort | "default" | null; access: Access }; title: string } }; result: Session };
   "chat.access": { params: { id: string; access: Access }; result: Session };
   "chat.effort": { params: { id: string; effort: Effort | null }; result: Session };
   "images.get": { params: { id: string }; result: ImageUpload };
@@ -1296,7 +1359,7 @@ export interface Methods {
   "services.logs": { params: { sessionId: string; service: string; since?: string | null; tail?: number }; result: { lines: string[] } };
   "services.shell": { params: { sessionId: string; service: string }; result: Session };
   "keys.get": { params: Record<string, never>; result: KeyConfig };
-  "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[] }; result: KeyConfig };
+  "keys.set": { params: { bindings: Record<string, string>; custom: CustomBinding[]; expected?: KeyConfig }; result: KeyConfig };
   "forge.get": { params: { refresh?: boolean }; result: ForgeState };
   "forge.reviewerCandidates": { params: ForgeRef; result: {candidates: ForgeReviewer[]; warnings: string[]} };
   "forge.setReviewers": { params: ForgeRef & {reviewers: Pick<ForgeReviewer,"login"|"team">[]; requested: boolean}; result: null };
@@ -1306,6 +1369,13 @@ export interface Methods {
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
   "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };
+  "forge.list": { params: { forge: string; repo: string; kind: "pr" | "issue"; state?: "open" | "closed" | "all" }; result: ForgeListed[] };
+  "forge.view": { params: { forge: string; repo: string; number: number; kind: "pr" | "issue" }; result: ForgeBrowseDetail };
+  "forge.merge": { params: { forge: string; repo: string; number: number; method?: "merge" | "squash" | "rebase" }; result: null };
+  "forge.close": { params: { forge: string; repo: string; number: number; kind: "pr" | "issue"; reason?: string }; result: null };
+  "forge.reopen": { params: { forge: string; repo: string; number: number; kind: "pr" | "issue" }; result: null };
+  "forge.comment": { params: { forge: string; repo: string; number: number; kind: "pr" | "issue"; body: string }; result: null };
+  "forge.issue_create": { params: { forge: string; repo: string; title: string; body?: string }; result: unknown };
   /** `project` is an id, a name or the slug in refs; left out, every project. */
   "board.list": { params: { project?: string; session?: string }; result: BoardTask[] };
   "board.get": { params: { ref?: string; session?: string }; result: BoardTask };

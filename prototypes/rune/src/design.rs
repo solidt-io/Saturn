@@ -4,6 +4,7 @@ mod artifacts;
 mod compare;
 mod conflict;
 mod sample;
+pub(crate) mod panel;
 mod view;
 
 use std::collections::{BTreeMap, HashMap};
@@ -13,7 +14,7 @@ use crate::State;
 use rune_ui::{Cx, El, TextEdit, Tx};
 pub use sample::Sample;
 use saturn_base::protocol::SessionView;
-use saturn_design::{Document, Preview, Proposal, Stroke};
+use saturn_design::{DesignComponent, Document, Preview, Proposal, Stroke};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -37,6 +38,7 @@ struct Editor {
     css: TextEdit,
     purposes: BTreeMap<String, TextEdit>,
     strokes: Vec<Stroke>,
+    components: Vec<DesignComponent>,
     preview: Preview,
     version: u64,
 }
@@ -53,6 +55,7 @@ impl Editor {
             html: field(doc.html),
             css: field(doc.css),
             strokes: doc.strokes,
+            components: doc.components,
             preview,
             purposes: doc
                 .purposes
@@ -85,6 +88,7 @@ impl Editor {
             html: self.html.text.clone(),
             css: self.css.text.clone(),
             strokes: self.strokes.clone(),
+            components: self.components.clone(),
             purposes: self
                 .purposes
                 .iter()
@@ -146,6 +150,8 @@ pub struct Design {
     agent: Option<String>,
     width: f32,
     scale: f32,
+    pub(crate) panel: bool,
+    pub(crate) panel_width: f32,
 }
 
 impl Design {
@@ -185,6 +191,43 @@ impl Design {
 
 pub fn render(s: &State, cx: &mut Cx<State>) -> El {
     view::render(s, cx)
+}
+
+pub(crate) fn toggle_panel(s: &mut State, tx: &mut Tx) {
+    if panel::visible(s) {
+        close_panel(s, tx);
+        return;
+    }
+    if s.active.is_none() {
+        s.error = Some("Open a session to use Artifact mode.".into());
+        return;
+    }
+    if !crate::settings::packages::native(s, "design") {
+        s.error = Some("Enable the native design provider in Plugins first.".into());
+        return;
+    }
+    let reload = s.page != "design" || s.design.project.is_empty();
+    s.page = "design".into();
+    s.design.panel = true;
+    s.design.panel_width = s.number_preference("design_width", 720).clamp(360, 3000) as f32;
+    s.design.width = s.design.panel_width;
+    if reload {
+        crate::pages::open(s, tx);
+    } else {
+        tx.instant();
+    }
+}
+
+pub(crate) fn close_panel(s: &mut State, tx: &mut Tx) {
+    s.design.panel = false;
+    if s.page == "design" {
+        s.page.clear();
+    }
+    if s.active.is_some() {
+        s.dispatch("focus_chat", tx);
+    } else {
+        tx.instant();
+    }
 }
 
 pub(crate) fn offered(s: &State, action: &str) -> bool {

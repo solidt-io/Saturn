@@ -99,6 +99,60 @@ fn the_main_workspace_supports_zoom_rows_and_hiding_the_editor() {
 }
 
 #[test]
+fn artifact_is_a_docked_mode_and_design_page_remains_available() {
+    let mut rt = window(1800., 1100.);
+    dispatch(&mut rt, "artifact");
+    assert_eq!(rt.state.page, "design");
+    assert!(rt.find("artifact-slot").is_some());
+    assert!(rt.find("design-page").is_some());
+    assert!(rt.find("chat-slot").is_some());
+    assert!(rt.find("workspace-page").is_none());
+    dispatch(&mut rt, "artifact");
+    assert!(rt.state.page.is_empty());
+    assert!(rt.find("artifact-slot").is_none());
+    dispatch(&mut rt, "design");
+    assert_eq!(rt.state.page, "design");
+    assert!(!rt.state.design.panel);
+    assert!(rt.find("design-page").is_some());
+    assert!(rt.find("artifact-slot").is_none());
+}
+
+#[test]
+fn artifact_and_browser_replace_each_other_in_the_dock() {
+    let mut rt = window(1800., 1100.);
+    dispatch(&mut rt, "browser");
+    assert!(crate::browser::visible(&rt.state));
+    dispatch(&mut rt, "artifact");
+    assert!(design::panel::visible(&rt.state));
+    assert!(!crate::browser::visible(&rt.state));
+    assert!(rt.find("artifact-slot").is_some());
+    assert!(rt.find("browser-slot").is_none());
+    dispatch(&mut rt, "browser");
+    assert!(crate::browser::visible(&rt.state));
+    assert!(!design::panel::visible(&rt.state));
+    assert!(rt.find("browser-slot").is_some());
+    assert!(rt.find("artifact-slot").is_none());
+    dispatch(&mut rt, "artifact");
+    assert!(design::panel::visible(&rt.state));
+    dispatch(&mut rt, "artifact");
+    assert!(crate::browser::visible(&rt.state));
+    assert!(rt.find("browser-slot").is_some());
+    dispatch(&mut rt, "browser");
+}
+
+#[test]
+fn artifact_overlay_stays_reachable_on_a_narrow_window() {
+    let mut rt = window(460., 740.);
+    dispatch(&mut rt, "artifact");
+    assert!(design::panel::visible(&rt.state));
+    assert!(rt.find("artifact-slot").is_some());
+    assert!(rt.find("artifact-close").is_some());
+    dispatch(&mut rt, "artifact");
+    assert!(!design::panel::visible(&rt.state));
+    assert!(rt.find("artifact-slot").is_none());
+}
+
+#[test]
 fn compact_navigation_overlays_the_pane_and_closes_on_choice() {
     let mut rt = window(460., 740.);
     assert!(rt.find("rail-slot").is_none());

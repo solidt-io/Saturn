@@ -253,6 +253,7 @@ describe("saturnd", () => {
   it("resumes a limited night chat twice and consumes a single retry once", async () => {
     const { Database } = await import("bun:sqlite");
     const db = new Database(join(home, "state", "saturn.db"), {readwrite:true, create:false});
+    db.run("pragma busy_timeout = 5000");
     const ids: string[] = [];
     async function untilReady(id: string) {
       for (let i=0; i<400; i++) {

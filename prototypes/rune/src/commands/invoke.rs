@@ -105,6 +105,7 @@ pub fn dispatch(s:&mut State,action:&str,tx:&mut Tx)->bool{
         name if name.starts_with("design.") => crate::design::command(s,name,tx),
         "snapshots" | "dictation" | "recording.stop" | "recording.keep" | "recording.mark" | "recording.draw" => crate::media::dispatch(s, action, tx),
         "browser"=>browser::toggle(s,tx),
+        "artifact"=>crate::design::toggle_panel(s,tx),
         "workers"=>inspector::workers::open(s,tx),
         "review.workspace"|"review.repositories"=>crate::pages::review_command(s,action,tx),
         name if name.starts_with("browser.")=>browser::action(s,name,tx),

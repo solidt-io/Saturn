@@ -512,7 +512,7 @@ async fn run_action(
         "design.read" => Ok(c.call("design.read", json!({"session":parent,"revision":a.get("revision")})).await?.to_string()),
         "design.save" | "design.propose" => {
             let mut request=json!({"session":parent});
-            for key in ["version","html","css","purposes"] {
+            for key in ["version","html","css","purposes","components"] {
                 if let Some(value)=a.get(key){request[key]=value.clone();}
             }
             if name == "design.propose" {

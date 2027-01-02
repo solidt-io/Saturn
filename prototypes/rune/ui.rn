@@ -44,6 +44,7 @@ pub fn layout() {
     ui::tool("pencil", "Editor", "editor");
     ui::tool("device", "Emulator", "device");
     ui::tool("canvas", "Design canvas", "design");
+    ui::tool("sparkle", "Artifact", "artifact");
     ui::tool("inspector", "Inspector", "inspector");
 
     ui::row([

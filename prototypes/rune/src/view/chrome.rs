@@ -143,6 +143,8 @@ impl Frame<'_> {
             if action == "browser" && !browser::available(s){continue;}
             let on = if action == "browser" {
                 browser::visible(s)
+            } else if action == "artifact" {
+                design::panel::visible(s)
             } else if action == "device" {
                 s.ui.device
             } else if action == "terminal" {

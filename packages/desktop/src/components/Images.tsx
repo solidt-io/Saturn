@@ -194,7 +194,8 @@ function StoredImage(p: { id: string; machine: string | null }) {
   );
   // An agent that works on a screen leaves hundreds of images in one chat.
   onMount(() => {
-    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && (setNear(true), seen.disconnect()), { rootMargin: "400px" });
+    const root = box.closest(".chat-list");
+    const seen = new IntersectionObserver((es) => es.some((e) => e.isIntersecting) && (setNear(true), seen.disconnect()), { root, rootMargin: "400px" });
     seen.observe(box);
     onCleanup(() => seen.disconnect());
   });

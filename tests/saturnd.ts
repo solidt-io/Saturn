@@ -1,18 +1,17 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 
 const repo = resolve(import.meta.dirname, "..");
-const target = resolve(repo, process.env.CARGO_TARGET_DIR ?? "target");
 
-/** The Rust binaries under test: SATURN_DAEMON_BIN, else the debug build in the cargo target dir. The CLI sits next to saturnd. */
-export const saturnd = process.env.SATURN_DAEMON_BIN ?? join(target, "debug", "saturnd");
-export const saturn = join(dirname(saturnd), "saturn");
+/** The Bun daemon and CLI under test. SATURN_DAEMON_BIN / SATURN_CLI_BIN override the repo entrypoints. */
+export const saturnd = process.env.SATURN_DAEMON_BIN ?? join(repo, "packages/daemon/bin/saturnd");
+export const saturn = process.env.SATURN_CLI_BIN ?? join(repo, "packages/cli/bin/saturn");
 
 export function requireBinaries(...bins: string[]): void {
   for (const bin of bins) {
-    if (!existsSync(bin)) throw new Error(`No ${bin}. Run \`cargo build -p saturn-daemon -p saturn-cli\` or set SATURN_DAEMON_BIN.`);
+    if (!existsSync(bin)) throw new Error(`No ${bin}. The Bun daemon and CLI live under packages/.`);
   }
 }
 

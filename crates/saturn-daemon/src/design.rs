@@ -3,7 +3,19 @@ use crate::core::{Core, R};
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct VisualComponent {
+    id: String,
+    kind: String,
+    text: String,
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,6 +25,8 @@ struct Design {
     css: String,
     purposes: BTreeMap<String, String>,
     strokes: Vec<Vec<[u16; 2]>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    components: Vec<VisualComponent>,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +41,7 @@ struct Request {
     css: Option<String>,
     purposes: Option<BTreeMap<String, String>>,
     strokes: Option<Vec<Vec<[u16; 2]>>>,
+    components: Option<Vec<VisualComponent>>,
 }
 
 pub fn handle(c: &Core, params: Value, method: &str) -> R<Value> {
@@ -117,6 +132,9 @@ pub fn handle(c: &Core, params: Value, method: &str) -> R<Value> {
         if let Some(strokes) = a.strokes {
             doc.strokes = strokes;
         }
+        if let Some(components) = a.components {
+            doc.components = components;
+        }
         anyhow::ensure!(
             doc.strokes.len() <= 500
                 && doc.strokes.iter().map(Vec::len).sum::<usize>() <= 30000
@@ -134,6 +152,32 @@ pub fn handle(c: &Core, params: Value, method: &str) -> R<Value> {
                     && text.len() <= 4096),
             "Invalid element purpose"
         );
+        anyhow::ensure!(doc.components.len() <= 100, "Too many visual components");
+        let mut component_ids = BTreeSet::new();
+        for component in &doc.components {
+            anyhow::ensure!(
+                !component.id.is_empty()
+                    && component.id.len() <= 128
+                    && component
+                        .id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                    && component_ids.insert(component.id.clone()),
+                "Visual component ids must be unique and url-safe"
+            );
+            anyhow::ensure!(
+                matches!(component.kind.as_str(), "button" | "input" | "text"),
+                "Invalid visual component kind"
+            );
+            anyhow::ensure!(component.text.len() <= 4096, "Visual component text is too long");
+            anyhow::ensure!(
+                component.w > 0
+                    && component.h > 0
+                    && u32::from(component.x) + u32::from(component.w) <= 1200
+                    && u32::from(component.y) + u32::from(component.h) <= 800,
+                "Visual component is outside the 1200 by 800 canvas"
+            );
+        }
         if proposing {
             let session = a
                 .session

@@ -6,5 +6,7 @@ mod ink;
 mod preview;
 pub use ink::sketch;
 
-pub use document::{Conflict, Difference, Document, Proposal, Stroke};
+pub use document::{
+    ComponentKind, Conflict, DesignComponent, Difference, Document, Proposal, Stroke,
+};
 pub use preview::Preview;

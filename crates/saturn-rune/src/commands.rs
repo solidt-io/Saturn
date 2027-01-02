@@ -99,6 +99,7 @@ actions! {
     ("editor", "Session", "Show or hide the editor", "Ctrl+Alt+E", "editor"),
     ("inspector", "Session", "Show or hide the inspector", "Ctrl+Alt+I", "inspector"),
     ("browser", "Session", "Browser: open or close", "Ctrl+Shift+O", "browser"),
+    ("artifact", "Session", "Artifact mode", "", "artifact"),
     ("browser.address", "Browser", "Focus address", "", "browser.address"),
     ("browser.back", "Browser", "Go back", "", "browser.back"),
     ("browser.forward", "Browser", "Go forward", "", "browser.forward"),

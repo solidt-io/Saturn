@@ -136,7 +136,7 @@ pub(super) fn sources(worker: &Worker) -> Result<Vec<Source>> {
         } else if let Ok(display) = env::var("DISPLAY")
             && !display.is_empty()
         {
-            list.extend(x11::sources(display)?);
+            list.extend(x11::sources(display, worker)?);
         }
         if env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
             list.push(Source {
