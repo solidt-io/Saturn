@@ -1,4 +1,4 @@
-// T3 Code threadFind.ts, MIT. See LICENSE-T3.
+// T3 Code threadFind.ts.
 function clampThreadFindIndex(index: number, total: number): number {
   if (total <= 0 || !Number.isFinite(index) || index < 0) return 0;
   return Math.min(Math.trunc(index), total - 1);

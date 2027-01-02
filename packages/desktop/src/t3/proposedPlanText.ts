@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 import type { Nodes, PhrasingContent } from "mdast";
 import remarkParse from "remark-parse";
 import { unified } from "unified";

@@ -1,4 +1,4 @@
-// Adapted from T3 Code useThreadIntentPrefetch (MIT, LICENSE-T3).
+// Adapted from T3 Code useThreadIntentPrefetch.
 import {createSignal} from "solid-js";
 import {call,connOf,st} from "./state.ts";
 

@@ -2,7 +2,10 @@ import {lazy} from "solid-js";
 const AnnotateImage=lazy(()=>import("./AnnotateImage.tsx"));
 import { For, Show, createResource, createSignal, onCleanup, onMount } from "solid-js";
 import type { ImageUpload } from "@saturn/protocol";
-import { call, callOn, toast } from "../state.ts";
+import { call, callOn, focusedId, st, toast } from "../state.ts";
+import { setHandoff } from "../snapshots.ts";
+import { AnnotationSurface } from "./AnnotationSurface.tsx";
+import type { AnnotationTool } from "../t3/annotationMarks.ts";
 
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/gif,image/webp";
 export const IMAGE_TYPES = IMAGE_ACCEPT.split(",");
@@ -225,19 +228,85 @@ export function MessageImages(p: { ids: string[]; machine: string | null }) {
 }
 
 export function Lightbox() {
+  const [annotTool, setAnnotTool] = createSignal<AnnotationTool | null>(null);
   const close = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || !zoomed()) return;
-    e.preventDefault();
-    e.stopImmediatePropagation();
-    setZoomed(null);
+    if (!zoomed()) return;
+    if (e.key === "Escape" && !annotTool()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setZoomed(null);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey) {
+      const k = e.key.toLowerCase();
+      if (k === "c") {
+        e.preventDefault();
+        setAnnotTool("comment");
+      } else if (k === "p") {
+        e.preventDefault();
+        setAnnotTool("pen");
+      }
+    }
   };
   window.addEventListener("keydown", close, true);
   onCleanup(() => window.removeEventListener("keydown", close, true));
   return (
     <Show when={zoomed()}>
-      <div class="overlay lightbox" role="dialog" aria-modal="true" aria-label="Image" onClick={() => setZoomed(null)}>
-        <img src={zoomed()!} alt="" />
-      </div>
+      {(src) => (
+        <>
+          <div class="overlay lightbox" role="dialog" aria-modal="true" aria-label="Image" onClick={() => !annotTool() && setZoomed(null)}>
+            <div class="lightbox-bar" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                class="btn small primary"
+                title="Draw a box and comment straight into your message (Ctrl+Alt+C)"
+                onClick={() => setAnnotTool("comment")}
+              >
+                Point &amp; comment
+              </button>
+              <button type="button" class="btn small" title="Draw on image (Ctrl+Alt+P)" onClick={() => setAnnotTool("pen")}>
+                Draw
+              </button>
+              <button type="button" class="btn small" onClick={() => setZoomed(null)}>
+                Close
+              </button>
+            </div>
+            <img src={src()} alt="" onClick={(e) => e.stopPropagation()} />
+          </div>
+          <Show when={annotTool()}>
+            {(tool) => (
+              <AnnotationSurface
+                imageUrl={src()}
+                title="Point at what you mean"
+                storageKey={`lightbox:${src()}`}
+                initialTool={tool()}
+                submitLabel="Add to chat"
+                onClose={() => setAnnotTool(null)}
+                onSubmit={async ({ blob, comments, generalNote }) => {
+                  const sid = focusedId();
+                  if (!sid || !st.sessions[sid]) {
+                    toast("Open a chat first", "error");
+                    return;
+                  }
+                  const lines: string[] = [];
+                  if (generalNote) lines.push(generalNote);
+                  comments.forEach((c, idx) => {
+                    lines.push(`#${idx + 1} ${(c.note || "(marked region)").trim()}`);
+                  });
+                  setHandoff({
+                    sid,
+                    files: [new File([blob], "annotated-image.png", { type: "image/png" })],
+                    text: lines.join("\n\n").trim(),
+                  });
+                  setAnnotTool(null);
+                  setZoomed(null);
+                  toast("Added annotated image to chat draft");
+                }}
+              />
+            )}
+          </Show>
+        </>
+      )}
     </Show>
   );
 }

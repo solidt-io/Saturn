@@ -70,7 +70,7 @@ beforeAll(async () => {
   mkdirSync(config, { recursive: true });
   writeFileSync(
     join(config, "config.toml"),
-    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
+    `[daemon]\nshell = "/bin/sh"\nname = "it"\n\n[agents.echo]\nrun = "echo agent: {prompt}"\n\n[agents.claude]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.fake]\nrun = "${fake} --model {model} {prompt}"\nchat = "claude"\n\n[agents.acpfake]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp"\nresume = "${fakeAcp} --resume {ref}"\nmodels = ["m1", "m2"]\n\n[agents.acpimg]\nrun = "${fakeAcp} {prompt}"\nchat = "acp"\nacp = "${fakeAcp} --acp --images"\nresume = "${fakeAcp} --resume {ref}"\n\n[settle]\nrun = "head -c 33"\n\n[update]\nrepo = "${repo}"\nagents = false\n`,
   );
 
   mkdirSync(join(repo, "src"), { recursive: true });
@@ -627,17 +627,40 @@ describe("saturnd", () => {
 
     if (Bun.which("ffmpeg") && Bun.which("ffprobe")) {
       const clip = join(root, "sample.mp4");
-      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=4", "-c:v", "mpeg4", clip]);
-      await client.call("snapshots.write", {session:sid, name:"sample.mp4", data:readFileSync(clip).toString("base64")});
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:d=30:r=5", "-c:v", "mpeg4", clip]);
+      await client.call("snapshots.write", {session:sid, name:"sample.mp4", marks:[2000], data:readFileSync(clip).toString("base64")});
       await client.call("snapshots.write", {session:sid, name:"invalid.mp4", data:Buffer.from("broken").toString("base64")});
       await expect(client.call("snapshots.send",{session:sid,name:"invalid.mp4",microphone:false,cleanup:true})).rejects.toThrow();
       expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="invalid.mp4")).toBe(true);
       expect(await client.call("snapshots.send", {session:sid, name:"sample.mp4", microphone:false, cleanup:true})).toBe(true);
-      expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="sample.mp4")).toBe(false);
+      expect((await client.call("snapshots.list",{session:sid})).some(s=>s.name==="sample.mp4")).toBe(true);
       await done(sid, 3);
       const recording = (await users(sid)).at(-1)!;
-      expect(recording.text).toContain("1.00s, 3.00s");
-      expect(recording.images).toHaveLength(2);
+      expect(recording.text).toContain("2.20s");
+      expect(recording.text).toContain("28.50s");
+      expect(recording.text).toContain("Drawing times: 2.00s");
+      expect(recording.text).toContain("sample.mp4");
+      expect(recording.images).toHaveLength(11);
+      const original = join(home, "state", "tmp", sid, "snapshots", "sample.mp4");
+      expect(readFileSync(original)).toEqual(readFileSync(clip));
+      const marks = Array.from({ length: 75 }, (_, i) => 100 + i * 200);
+      const data = execFileSync("ffmpeg", ["-v", "error", "-i", clip, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "mjpeg", "-"]).toString("base64");
+      await client.call("snapshots.write", { session: sid, name: "many.mp4", marks, data: readFileSync(clip).toString("base64") });
+      for (const drawingIndex of marks.keys()) {
+        await client.call("snapshots.drawing", { session: sid, name: "many.mp4", drawingIndex, data });
+      }
+      await client.call("snapshots.send", { session: sid, name: "many.mp4", microphone: false });
+      await done(sid, 4);
+      const many = (await users(sid)).at(-1)!;
+      expect(many.text).toContain("75 JPEGs");
+      expect(many.images!.length).toBeGreaterThanOrEqual(75);
+      const gallery = join(home, "state", "tmp", sid, "snapshots", "many.mp4.drawings");
+      expect(readFileSync(join(gallery, "000075-14900ms.jpg")).toString("base64")).toBe(data);
+      expect((await client.call("snapshots.list", {session:sid})).some(s => s.name.endsWith(".jpg"))).toBe(false);
+      await client.call("sessions.settle", { id: sid });
+      expect(existsSync(gallery)).toBe(false);
+      expect(existsSync(original)).toBe(false);
+      expect(existsSync(original + ".marks.json")).toBe(false);
     }
 
     const acp = await client.call("compose.start", { projectId: project.id, agent: "acpimg", model: "", prompt: "see", images: [png], view: "chat" });

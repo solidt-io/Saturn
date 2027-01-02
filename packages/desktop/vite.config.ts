@@ -9,9 +9,9 @@ export default defineConfig({
   plugins: [
     solid(),
     {
-      name: "t3-license",
+      name: "saturn-license",
       generateBundle() {
-        this.emitFile({ type: "asset", fileName: "LICENSE-T3", source: readFileSync(resolve(import.meta.dirname, "../../LICENSE-T3")) });
+        this.emitFile({ type: "asset", fileName: "LICENSE", source: readFileSync(resolve(import.meta.dirname, "../../LICENSE")) });
       },
     },
   ],

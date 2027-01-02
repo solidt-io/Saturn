@@ -636,7 +636,7 @@ button.space-group:hover {
 :root[data-theme="light"] .task-space .board-card,
 :root[data-theme="light"] .task-add,
 :root[data-theme="light"] .task-switch button[aria-pressed="true"] {
-  background: #fff;
+  background: var(--elev);
 }
 
 :root[data-theme="light"] .task-space .board-col:not(.over) {

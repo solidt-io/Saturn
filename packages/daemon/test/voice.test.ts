@@ -41,7 +41,9 @@ describe("voice.transcribe", () => {
         { mode: 0o755 },
       );
       process.env.PATH = `${bin}:/usr/bin:/bin`;
-      process.env.SATURN_WHISPER_MODEL = "test-model";
+      const model = join(root, "test-model.bin");
+      writeFileSync(model, "fixture");
+      process.env.SATURN_WHISPER_MODEL = model;
 
       const paths = saturnPaths(home);
       mkdirSync(paths.state, { recursive: true });

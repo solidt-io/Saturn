@@ -1,4 +1,4 @@
-// Adapted from T3 Code SidebarDraftBlock (MIT, LICENSE-T3).
+// Adapted from T3 Code SidebarDraftBlock.
 import {For,Show,createMemo,createSignal} from "solid-js";
 import {machineName,setSt,st,toast} from "../state.ts";
 import {readText} from "../composerRecovery.ts";

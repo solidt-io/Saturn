@@ -1,7 +1,14 @@
+import { themePreset, type ThemePreset } from "./palettes.ts";
 import { batch, createSignal } from "solid-js";
 import type { AppConfig, SessionView, SyncPart } from "@saturn/protocol";
 
 export type Appearance = "system" | "light" | "dark";
+export type { ThemePreset };
+export type PageFrame = "inset" | "flat";
+export type NavPosition = "bottom" | "rail";
+export type UiFont = "dm-sans" | "system" | "inter" | "custom";
+export type MonoFont = "geist-mono" | "jetbrains" | "system";
+export type StepMarks = "squares" | "icons";
 export type SendKey = "enter" | "mod-enter";
 export type WhileBusy = "queue" | "steer";
 export type Fold = "collapsed" | "expanded" | "hidden";
@@ -18,6 +25,15 @@ export type SidebarOrder = "project" | "status";
  * config file and Environments can copy them to other machines. A setting equal to its default is left out of the file. */
 export const DEFAULTS = {
   appearance: "dark" as Appearance,
+  theme_preset: "saturn-mono" as ThemePreset,
+  page_frame: "inset" as PageFrame,
+  nav_position: "bottom" as NavPosition,
+  ui_font: "dm-sans" as UiFont,
+  ui_font_custom: "",
+  mono_font: "geist-mono" as MonoFont,
+  dithering: false,
+  step_marks: "squares" as StepMarks,
+  one_answer: true,
   machine_icons: {} as Record<string, string>,
   send_key: "enter" as SendKey,
   while_busy: "queue" as WhileBusy,
@@ -30,7 +46,10 @@ export const DEFAULTS = {
   default_model: "",
   default_view: "chat" as SessionView,
   confirm_archive: true,
-  sidebar_order: "project" as SidebarOrder,
+  sidebar_order: "status" as SidebarOrder,
+  sidebar_pin_active: true,
+  sidebar_github: false,
+  sidebar_collapsed: false,
   sound_input: false,
   sound_done: false,
   sync_parts: ["app", "keys", "plugins"] as SyncPart[],
@@ -40,6 +59,7 @@ export const DEFAULTS = {
   snap_delay: 0,
   snap_fps: 30,
   speech_language: "auto" as "auto" | "da" | "en",
+  voice_host: "",
   snap_limit: 5,
   snap_pen: "medium" as PenWidth,
   snap_color: "#ff3b30",
@@ -54,6 +74,11 @@ export type Prefs = typeof DEFAULTS;
 
 const ONE_OF: { [K in keyof Prefs]?: readonly string[] } = {
   appearance: ["system", "light", "dark"],
+  page_frame: ["inset", "flat"],
+  nav_position: ["bottom", "rail"],
+  ui_font: ["dm-sans", "system", "inter", "custom"],
+  mono_font: ["geist-mono", "jetbrains", "system"],
+  step_marks: ["squares", "icons"],
   send_key: ["enter", "mod-enter"],
   while_busy: ["queue", "steer"],
   tool_calls: ["collapsed", "expanded", "hidden"],
@@ -79,7 +104,7 @@ const plain = (v: unknown): v is Record<string, string> =>
 function clean(raw: AppConfig): Prefs {
   const out: Record<string, unknown> = { ...DEFAULTS };
   for (const k of Object.keys(DEFAULTS) as (keyof Prefs)[]) {
-    const v = raw[k];
+    const v = k === "theme_preset" ? themePreset(raw[k]) : raw[k];
     const d = DEFAULTS[k];
     if (
       Array.isArray(d)

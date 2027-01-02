@@ -1,4 +1,4 @@
-// From T3 Code readAloud.ts (MIT, LICENSE-T3).
+// From T3 Code readAloud.ts.
 const CLOSING_GUILLEMET = /(?:[ \u00a0\u202f]*»["'”’)\]]*)?/u.source;
 const CLOSING_MARKS = /["'”’“)\]）」』]*/u.source + CLOSING_GUILLEMET;
 const SPACED_END = `[.!?۔।॥]${CLOSING_MARKS}`;

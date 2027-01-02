@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 const PULL_REQUEST_CHANGE_BATCH_LIMIT = 15;
 /** Picks that differ from the host, keyed by candidate. Nothing is sent until Save. */
 export type SelectionDraft<T> = ReadonlyMap<string, { readonly item: T; readonly selected: boolean }>;

@@ -76,7 +76,7 @@ export function SnapshotsPane() {
             ]}
           />
         </Row>
-        <Row label="Stop after" hint="A recording you forget stops by itself.">
+        <Row label="Stop after" hint="Automatic stop time. Video uploads support up to 8 GiB.">
           <Segmented<string>
             label="Stop a recording after"
             value={n(prefs().snap_limit)}
@@ -85,6 +85,8 @@ export function SnapshotsPane() {
               { id: "1", label: "1 min" },
               { id: "5", label: "5 min" },
               { id: "15", label: "15 min" },
+              { id: "30", label: "30 min" },
+              { id: "60", label: "60 min" },
             ]}
           />
         </Row>
@@ -121,8 +123,10 @@ export function SnapshotsPane() {
         </Row>
       </div>
       <p class="hint">
-        Open the bar with the camera in a session's title bar or {pretty(keyOf("snapshots"))}. Pick a window, draw on it, and take screenshots or recordings.
-        They go to a tmp folder for the session on its machine, <span class="mono">&lt;state&gt;/tmp/&lt;session&gt;/snapshots</span>, where its agent can open
+        Open the bar with the camera in a session's title bar or {pretty(keyOf("snapshots"))}. Pick a screen or window, start recording, then select the pencil. Move to the bottom edge while drawing to show the tools.
+        P draws, H highlights, T highlights for 10 seconds, E erases, C clears everything and Ctrl+Z undoes a stroke.
+        Esc returns control to the desktop. Ctrl+Alt+R stops recording and removes the drawing layer.
+        Each completed stroke saves a picture. Record for agent prioritizes these pictures and includes the folder and MP4 paths. Recordings stay in a tmp folder for the session on its machine, <span class="mono">&lt;state&gt;/tmp/&lt;session&gt;/snapshots</span>, where its agent can open
         them, and the folder is deleted when you settle the session.
       </p>
     </>

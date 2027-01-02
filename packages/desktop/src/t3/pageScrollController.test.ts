@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 import { describe, expect, test } from "bun:test";
 
 import { getTimelinePageScrollKey } from "./pageScrollController";

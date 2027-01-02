@@ -1,4 +1,4 @@
-// Adapted from T3 Code MessagesTimeline.logic and orchestrationTimingCopy (MIT, LICENSE-T3).
+// Adapted from T3 Code MessagesTimeline.logic and orchestrationTimingCopy.
 import type { ChatItem } from "@saturn/protocol";
 
 export function duration(ms:number) {

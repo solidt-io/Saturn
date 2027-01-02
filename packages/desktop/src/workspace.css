@@ -10,7 +10,7 @@
   --red: #c52e49;
   --green: #148150;
 }
-.app {
+:is(.app, .spaces-shell) {
   --surface: linear-gradient(130deg, color-mix(in srgb, var(--space) 9%, var(--content)), var(--content) 80%);
   --paper: color-mix(in srgb, var(--space) 6%, var(--elev));
   --rail: linear-gradient(145deg, color-mix(in srgb, var(--space) 17%, transparent), transparent 90%);
@@ -19,7 +19,7 @@
   --lift: 0 2px 6px #0001;
   --accent-ink: color-mix(in srgb, var(--space) 66%, var(--text));
 }
-:root[data-theme="light"] .app {
+:root[data-theme="light"] :is(.app, .spaces-shell) {
   --surface: linear-gradient(
     140deg,
     color-mix(in srgb, var(--space) 10%, var(--win)),

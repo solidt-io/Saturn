@@ -799,7 +799,7 @@ export function TaskNavigation() {
   ] as const;
   const searching = () => !shared() && section() === "Work items";
   return (
-    <div class="task-nav" style={{ "--space": tint() }}>
+    <div class="task-nav">
       <button class="navlink to-threads" onClick={() => setSt("view", "terminal")}>
         <Icon name="back" />
         Threads
@@ -1174,9 +1174,9 @@ function LocalBoard() {
       "Board settings",
     );
   return (
-    <div class="task-space" style={{ "--space": tint() }}>
+    <div class="task-space">
       <div class="task-crumbs">
-        <span class="space-icon">
+        <span class="space-icon" style={{ background: tint() }}>
           <Icon name="board" />
         </span>
         <strong>{project() ? projectName(project()) : "All projects"}</strong>

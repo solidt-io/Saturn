@@ -1,6 +1,6 @@
 # Saturn desktop and T3 Code
 
-This comparison uses T3 Code revision `e54af8940fd98fd908fa83bc144f2af7280eb118` and Saturn main `15d6f2f041b2eeef761a7abf833a14ba4c5af1a7` with the desktop integration changes. The implementation uses Solid, the Saturn daemon, and the existing pane layout. See LICENSE-T3 for upstream code. Board and Usage follow the Saturn project.
+This comparison uses T3 Code revision `e54af8940fd98fd908fa83bc144f2af7280eb118` and Saturn main `15d6f2f041b2eeef761a7abf833a14ba4c5af1a7` with the desktop integration changes. The implementation uses Solid, the Saturn daemon, and the existing pane layout. Board and Usage follow the Saturn project.
 
 ## User workflows
 

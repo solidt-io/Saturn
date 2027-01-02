@@ -1,4 +1,3 @@
-// Adapted from T3 Code (MIT, see LICENSE-T3).
 /**
  * The text of a <sup> or <sub> number in Unicode script digits, so 10<sup>9</sup> stays distinct
  * from 109 in plain text. Signs can sit on either side, as in 10⁻³ and Ca²⁺, or stand alone when

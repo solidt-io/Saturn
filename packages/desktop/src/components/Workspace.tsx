@@ -96,7 +96,7 @@ export function Workspace() {
       items.push(
         "sep",
         { label: (keys().includes(id) ? "Focus · " : "Show · ") + session.title, run: () => openSession(id) },
-        { label: "Detach · " + session.title, run: () => detach(root, id) },
+        { label: (session.view==="chat" && !session.parentId ? "Move to Threads · " : "Detach · ") + session.title, run: () => detach(root, id) },
       );
     }
     const available = Object.values(st.sessions).filter((s) => canAttach(root, s.id) && (s.kind === "agent" || s.status !== "exited"));
@@ -160,6 +160,9 @@ export function Workspace() {
           </button>
           <Show when={keys().length === 1 && st.sessions[st.active!]?.view === "chat"}>
             <button class="side-chat-new" onClick={() => newChatTab(st.active!)}>Side chat</button>
+          </Show>
+          <Show when={current().active !== "main" && st.sessions[current().active]?.view==="chat" && !st.sessions[current().active]?.parentId}>
+            <button onClick={()=>detach(st.active!,current().active)}>Move to Threads</button>
           </Show>
           <span class="grow" />
           <select aria-label="Pane layout" value={all().mode} onChange={(e) => arrange(e.currentTarget.value as Mode)}>

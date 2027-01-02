@@ -1,4 +1,4 @@
-// Adapted from T3 Code MarkdownTable.tsx (MIT, LICENSE-T3).
+// Adapted from T3 Code MarkdownTable.tsx.
 import {createSignal,onCleanup} from "solid-js";
 import {chatMarkdownClipboardPayload,serializeTableElementForChat,serializeTableElementToCsv,
   serializeTableElementToHtml,serializeTableElementToMarkdown} from "../t3/markdownClipboard.ts";

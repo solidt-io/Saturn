@@ -1,16 +1,16 @@
+import { SkillsView } from "./SkillsView.tsx";
 import {keyboard,setVimMode} from "../vimMode.ts";
 import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import type { CustomBinding, ProviderAuthStatus } from "@saturn/protocol";
 import { ACTIONS, CUSTOM_ACTIONS, FIXED, VIEWS, combo, conflict, keyOf, pretty, saveKeys, validKeys } from "../keys.ts";
 import { activeSession, call, refreshUsage, setSt, st, toast } from "../state.ts";
-import { type Appearance, appearance, setAppearance } from "../theme.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Icon, PageTitle, type IconName } from "../ui/Icon.tsx";
 import { agoText, shortPath } from "../format.ts";
 import { EnvironmentsPane } from "./Machines.tsx";
 import { Plans } from "./UsageView.tsx";
 import { WikiForm } from "./WikiView.tsx";
-import { PluginsPane, ThemeSelect } from "./PluginsPane.tsx";
+import { PluginsPane } from "./PluginsPane.tsx";
 import { Row, ThreadPane, Toggle, set } from "./ThreadPane.tsx";
 import { type SidebarOrder, prefs } from "../prefs.ts";
 import { play } from "../sound.ts";
@@ -19,6 +19,8 @@ import { DeviceSettings } from "./DeviceSettings.tsx";
 import { SnapshotsPane } from "./SnapshotsPane.tsx";
 import { PhonePane } from "./PhonePane.tsx";
 import { WorktreesPane } from "./WorktreesPane.tsx";
+import { AppearanceSettings } from "./AppearanceSettings.tsx";
+import { VoiceSettings } from "./VoiceSettings.tsx";
 
 const MOD_KEYS = new Set(["Control", "Shift", "Alt", "Meta", "AltGraph", "CapsLock"]);
 
@@ -272,40 +274,14 @@ function Fact(p: { label: string; value: JSX.Element }) {
 function General() {
   return (
     <>
-      <div class="group">
-        <div class="form-row">
-          <span class="form-label">Appearance</span>
-          <span class="form-ctl">
-            <Segmented<Appearance>
-              label="Appearance"
-              value={appearance()}
-              onChange={setAppearance}
-              options={[
-                { id: "system", label: "System" },
-                { id: "light", label: "Light" },
-                { id: "dark", label: "Dark" },
-              ]}
-            />
-          </span>
-        </div>
-        <div class="form-row">
-          <span class="form-label">
-            Theme
-            <small>Themes are plugins; more under Plugins.</small>
-          </span>
-          <span class="form-ctl">
-            <ThemeSelect />
-          </span>
-        </div>
-      </div>
       <h2 class="label">Sidebar</h2>
       <div class="group">
         <Row
-          label="Sessions"
+          label="Boring sidebar (group by project)"
           hint={
             prefs().sidebar_order === "project"
-              ? "Under their project, newest first."
-              : "Those waiting on you first, then those working, then the rest."
+              ? "Chats sit under their project folder."
+              : "Sorted by what matters: Needs you, Groups, Working, then Idle."
           }
         >
           <Segmented<SidebarOrder>
@@ -313,9 +289,31 @@ function General() {
             value={prefs().sidebar_order}
             onChange={(v) => set({ sidebar_order: v })}
             options={[
-              { id: "project", label: "By project" },
               { id: "status", label: "By status" },
+              { id: "project", label: "By project" },
             ]}
+          />
+        </Row>
+        <Show when={prefs().sidebar_order === "project"}>
+          <Row
+            label="Keep Needs you and Working on top"
+            hint="Pin waiting and working chats above project folders."
+          >
+            <Toggle
+              label="Keep Needs you and Working on top"
+              checked={prefs().sidebar_pin_active}
+              onChange={(on) => set({ sidebar_pin_active: on })}
+            />
+          </Row>
+        </Show>
+        <Row
+          label="Your GitHub year"
+          hint="Show your GitHub contribution graph at the bottom of the sidebar (uses local `gh` CLI)."
+        >
+          <Toggle
+            label="Your GitHub year"
+            checked={prefs().sidebar_github}
+            onChange={(on) => set({ sidebar_github: on })}
           />
         </Row>
       </div>
@@ -642,7 +640,7 @@ function Providers() {
         </button>
       </form>
       <p class="hint">
-        Signing in from Saturn gives each provider its own isolated data folder under Saturn's data directory (separate from your terminal CLI and T3 Code).
+        Signing in from Saturn gives each provider its own isolated data folder under Saturn's data directory, separate from your terminal CLI.
       </p>
       <Plans />
       <h2 class="label">Forge accounts</h2>
@@ -686,10 +684,12 @@ function Wiki() {
 }
 
 export type Pane =
-  "general" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "worktrees" | "phone" | "wiki" | "plugins" | "keyboard";
+  "appearance" | "general" | "voice" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "worktrees" | "phone" | "skills" | "wiki" | "plugins" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
+  { id: "appearance", label: "Appearance", icon: "palette" },
   { id: "general", label: "General", icon: "gear" },
+  { id: "voice", label: "Voice", icon: "microphone" },
   { id: "thread", label: "Thread", icon: "chat" },
   { id: "browser", label: "Browser", icon: "globe" },
   { id: "device", label: "Emulator", icon: "device" },
@@ -698,12 +698,13 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "environments", label: "Environments", icon: "laptop" },
   { id: "worktrees", label: "Worktrees", icon: "branch" },
   { id: "phone", label: "Phone", icon: "phone" },
+  { id: "skills", label: "Skills", icon: "skills" },
   { id: "wiki", label: "LLM Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
 ];
 
-const [pane, setPane] = createSignal<Pane>("general");
+const [pane, setPane] = createSignal<Pane>("appearance");
 
 export function openSettings(p: Pane): void {
   setPane(p);
@@ -727,10 +728,19 @@ export function SettingsView() {
       <div class="page settings narrow-page">
         <div class="page-head">
           <PageTitle icon={current().icon}>{current().label}</PageTitle>
+          <button class="icon-btn" title="Close settings (Esc)" aria-label="Close settings" onClick={() => setSt("view", "terminal")}>
+            <Icon name="x" />
+          </button>
         </div>
         <Switch>
+          <Match when={pane() === "appearance"}>
+            <AppearanceSettings />
+          </Match>
           <Match when={pane() === "general"}>
             <General />
+          </Match>
+          <Match when={pane() === "voice"}>
+            <VoiceSettings />
           </Match>
           <Match when={pane() === "thread"}>
             <ThreadPane />
@@ -756,6 +766,7 @@ export function SettingsView() {
           <Match when={pane() === "phone"}>
             <PhonePane />
           </Match>
+          <Match when={pane() === "skills"}><SkillsView /></Match>
           <Match when={pane() === "wiki"}>
             <Wiki />
           </Match>

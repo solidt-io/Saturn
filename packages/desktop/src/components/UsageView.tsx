@@ -7,8 +7,9 @@ import { cacheSavings, periodStart, type UsagePeriod, modelKey, priced, processe
 import { gb, until } from "../format.ts";
 import { Icon, PageTitle } from "../ui/Icon.tsx";
 import { AreaChart } from "../ui/Chart.tsx";
-import type { Bar, Point } from "../ui/Chart.tsx";
+import type { Point } from "../ui/Chart.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
+import { evenPaceUsedPercent, forecastLimits, readLimitSamples, recordLimitSample, windowPeriodMs, type LimitPoint } from "../t3/limitForecast.ts";
 
 const SPANS: [string, number][] = [
   ["5h", 5 * 3600_000],
@@ -28,12 +29,13 @@ export function level(w: UsageWindow, now = Date.now()): { tone: "ok" | "warn" |
 
 function Meter(p: { w: UsageWindow }) {
   const l = createMemo(() => level(p.w));
+  const pace = createMemo(() => evenPaceUsedPercent(p.w.label, p.w.resetsAt));
   return (
     <div class="usage-meter" title={`${p.w.label}: ${Math.round(p.w.used)}% used`}>
       <div class="meter-top">
         <span>{p.w.label}</span>
         <span>
-          <b>{Math.round(p.w.used)}% used</b> · {Math.round(100 - p.w.used)}% left
+          <b>{Math.round(Math.max(0, 100 - p.w.used))}% left</b> · {Math.round(p.w.used)}% used
           <Show when={p.w.resetsAt}>
             <span class="muted" title={new Date(p.w.resetsAt!).toLocaleString()}>
               {" "}
@@ -44,6 +46,13 @@ function Meter(p: { w: UsageWindow }) {
       </div>
       <div class="meter" role="meter" aria-label={`${p.w.label} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(p.w.used)}>
         <div class={`meter-fill tone-${l().tone}`} style={{ width: `${Math.min(100, p.w.used)}%` }} />
+        <Show when={pace() !== null}>
+          <span
+            class="meter-pace"
+            style={{ left: `${pace()!}%` }}
+            title={`Even pace: ${Math.round(pace()!)}% used by now`}
+          />
+        </Show>
       </div>
       <Show when={l().note}>
         <span class={`meter-note tone-${l().tone}`}>{l().note}</span>
@@ -117,14 +126,45 @@ const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const HERE = "\u0000here";
 
-type Tab = "agents" | "compute";
-type Days = UsagePeriod;
+type Tab = "agents" | "limits" | "compute";
+type Days = UsagePeriod | "custom";
 type Span = "1h" | "24h" | "7d";
+type LimitsMode = "simple" | "detailed";
 
 const [tab, setTab] = createSignal<Tab>("agents");
-const [days, setDays] = createSignal<Days>("7");
+const [days, setDays] = createSignal<Days>("30");
+const [customFrom, setCustomFrom] = createSignal(new Date(Date.now() - 14 * DAY).toISOString().slice(0, 10));
+const [customTo, setCustomTo] = createSignal(new Date().toISOString().slice(0, 10));
 const [span, setSpan] = createSignal<Span>("24h");
 const [picked, setPicked] = createSignal<string>(HERE);
+const [limitsMode, setLimitsMode] = createSignal<LimitsMode>(
+  (localStorage.getItem("saturn.limits.mode") === "detailed" ? "detailed" : "simple") as LimitsMode,
+);
+const saveLimitsMode = (m: LimitsMode) => {
+  setLimitsMode(m);
+  try {
+    localStorage.setItem("saturn.limits.mode", m);
+  } catch {}
+};
+
+const PROVIDER_COLORS = ["#3b82f6", "#a855f7", "#f59e0b", "#10b981", "#ec4899", "#06b6d4", "#ef4444"];
+function providerColor(name: string): string {
+  const known: Record<string, string> = {
+    claude: "#d97757",
+    codex: "#10a37f",
+    antigravity: "#4285f4",
+    gemini: "#4285f4",
+    pi: "#a855f7",
+    vibe: "#f59e0b",
+    mistral: "#f59e0b",
+    opencode: "#06b6d4",
+  };
+  const low = name.toLowerCase();
+  for (const [k, v] of Object.entries(known)) if (low.includes(k)) return v;
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  return PROVIDER_COLORS[hash % PROVIDER_COLORS.length];
+}
 
 const SPAN_MS: Record<Span, number> = { "1h": HOUR, "24h": DAY, "7d": 7 * DAY };
 
@@ -229,7 +269,12 @@ function readPrices(): Record<string, Rates> {
 }
 
 function Agents() {
-  const [metric, setMetric] = createSignal<"tokens" | "cost">("tokens");
+  const [metric, setMetric] = createSignal<"tokens" | "cost">("cost");
+  const [shareMode, setShareMode] = createSignal(false);
+  const [pinnedAgent, setPinnedAgent] = createSignal<string | null>(null);
+  const [hoveredAgent, setHoveredAgent] = createSignal<string | null>(null);
+  const [hoveredBucket, setHoveredBucket] = createSignal<number | null>(null);
+  const [showTinyModels, setShowTinyModels] = createSignal(false);
   const [model, setModel] = createSignal("");
   let limits!: HTMLDivElement;
   let chart!: HTMLDivElement;
@@ -244,14 +289,14 @@ function Agents() {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
-        limits.scrollIntoView({block:"start"});
+        setTab("limits");
         e.preventDefault();
         return;
       }
       if (key !== "c" && key !== "t") return;
       setMetric(key === "c" ? "cost" : "tokens");
     }
-    chart.scrollIntoView({block:"nearest"});
+    chart?.scrollIntoView({block:"nearest"});
     e.preventDefault();
   };
   window.addEventListener("keydown", shortcut);
@@ -287,7 +332,17 @@ function Agents() {
     }));
   });
   const tick = useTicker(60_000);
-  const since = createMemo(() => periodStart(days(), tick()));
+  const rangeBounds = createMemo(() => {
+    const now = tick();
+    if (days() === "custom") {
+      const fromMs = Date.parse(customFrom() + "T00:00:00") || now - 14 * DAY;
+      const toMs = (Date.parse(customTo() + "T23:59:59") || now) + 1000;
+      return { from: Math.min(fromMs, toMs), to: Math.max(fromMs, toMs) };
+    }
+    return { from: periodStart(days() as UsagePeriod, now), to: now };
+  });
+  const since = () => rangeBounds().from;
+  const untilBound = () => rangeBounds().to;
   const [spend] = createResource(
     () => ({ since: since(), on: machines(), t: tick(), revision: revision() }),
     async ({ since, on }) =>
@@ -334,31 +389,47 @@ function Agents() {
     if (!spend.loading && model() && !choices().has(model())) setModel("");
   });
   const rows = createMemo(() =>
-    scoped().filter((s) => !model() || modelKey(s) === model())
+    scoped()
+      .filter((s) => (!model() || modelKey(s) === model()) && s.hour <= untilBound())
       .map((s) => priced(s, prices()[modelKey(s)])),
   );
   const totals = createMemo(() => sumUsage(rows()));
   const savings = createMemo(() => cacheSavings(rows(), prices()));
   const hourly = () => days() === "today" || days() === "24h";
   const fresh = (s: Spend) => processed(s) - s.cacheRead;
-  const bars = createMemo((): Bar[] => {
+  const activeAgent = () => hoveredAgent() ?? pinnedAgent();
+  const stacked = createMemo(() => {
     const byHour = hourly();
-    const n = byHour ? Math.floor((Date.now() - since()) / HOUR) + 1 : Number(days());
     const start = since();
-    const sums = new Array<number>(n).fill(0);
-    for (const s of rows()) {
-      const i = byHour ? Math.floor((s.hour - start) / HOUR) : Math.round((dayStart(s.hour) - start) / DAY);
-      if (i >= 0 && i < n) sums[i] += metric() === "tokens" ? processed(s) : (s.cost ?? 0);
-    }
-    return sums.map((y, i) => {
+    const end = untilBound();
+    const n = byHour
+      ? Math.max(1, Math.floor((end - start) / HOUR) + 1)
+      : days() === "custom"
+        ? Math.max(1, Math.min(180, Math.round((dayStart(end) - dayStart(start)) / DAY) + 1))
+        : Number(days());
+    const totalsByAgent = new Map<string, number>();
+    const buckets: { label: string; sub: string; total: number; byAgent: Record<string, number> }[] = Array.from({ length: n }, (_, i) => {
       const day = new Date(start);
       const t = byHour ? start + i * HOUR : day.setDate(day.getDate() + i);
       return {
-        y,
-        label: byHour ? String(new Date(t).getHours()) : days() === "7" ? weekday(t) : String(new Date(t).getDate()),
+        label: byHour ? String(new Date(t).getHours()) : n <= 7 ? weekday(t) : String(new Date(t).getDate()),
         sub: byHour ? `${clock(t)}–${clock(t + HOUR)}` : date(t),
+        total: 0,
+        byAgent: {},
       };
     });
+    for (const s of rows()) {
+      const i = byHour ? Math.floor((s.hour - start) / HOUR) : Math.round((dayStart(s.hour) - dayStart(start)) / DAY);
+      if (i < 0 || i >= n) continue;
+      const val = metric() === "tokens" ? processed(s) : (s.cost ?? 0);
+      if (val <= 0) continue;
+      buckets[i].byAgent[s.agent] = (buckets[i].byAgent[s.agent] ?? 0) + val;
+      buckets[i].total += val;
+      totalsByAgent.set(s.agent, (totalsByAgent.get(s.agent) ?? 0) + val);
+    }
+    const agents = [...totalsByAgent.entries()].sort((a, b) => b[1] - a[1]).map(([a]) => a);
+    const maxTotal = Math.max(0.0001, ...buckets.map((b) => b.total));
+    return { buckets, agents, totalsByAgent, maxTotal };
   });
   const models = createMemo((): ModelRow[] => {
     const by = new Map<string, ModelRow>();
@@ -373,37 +444,33 @@ function Agents() {
     }
     return [...by.values()].sort((a, b) => (b.cost ?? 0) - (a.cost ?? 0) || b.fresh - a.fresh);
   });
+  const modelPartition = createMemo(() => {
+    const allModels = models();
+    const sum = allModels.reduce((acc, m) => acc + (metric() === "cost" ? (m.cost ?? 0) : m.fresh + m.cache), 0);
+    if (sum <= 0 || allModels.length <= 4) return { main: allModels, tiny: [] as ModelRow[] };
+    const main: ModelRow[] = [];
+    const tiny: ModelRow[] = [];
+    for (const m of allModels) {
+      const v = metric() === "cost" ? (m.cost ?? 0) : m.fresh + m.cache;
+      if (v / sum >= 0.01) main.push(m);
+      else tiny.push(m);
+    }
+    return { main: main.length ? main : allModels, tiny: main.length ? tiny : [] };
+  });
   const t = totals;
   return (
     <>
       <div class="filters">
-        <select aria-label="Usage environment" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
-          <option value="">All environments</option>
-          <option value="local">{st.hello?.machine ?? "This machine"}</option>
-          <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
-        </select>
+        <Show when={Object.keys(st.machines).length > 0}>
+          <select aria-label="Usage environment" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
+            <option value="">All environments</option>
+            <option value="local">{st.hello?.machine ?? "This machine"}</option>
+            <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
+          </select>
+        </Show>
         <select aria-label="Usage provider" value={provider()} onChange={(e) => setProvider(e.currentTarget.value)}>
           <option value="">All providers</option>
           <For each={providers()}>{(p) => <option value={p}>{p}</option>}</For>
-        </select>
-        <button class="btn" onClick={() => limits.scrollIntoView({block:"start"})}>Plan limits ↓</button>
-      </div>
-      <Show when={spend()?.some((x) => !x.data) || (!scope() && Object.values(st.machines).some((m) => m.conn !== "open"))}>
-        <p class="hint">Some environments are unavailable. Totals include responding machines only.</p>
-      </Show>
-      <h2 class="label">Activity</h2>
-      <Show when={sessions().size}>
-        <div class="filters">
-          <select aria-label="Usage session" value={session()} onChange={(e) => setSession(e.currentTarget.value)}>
-            <option value="">All sessions</option>
-            <For each={Array.from(sessions())}>{([key, label]) => <option value={key}>{label}</option>}</For>
-          </select>
-        </div>
-      </Show>
-      <div class="filters">
-        <select aria-label="Usage model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
-          <option value="">All models</option>
-          <For each={Array.from(choices())}>{([key, label]) => <option value={key} selected={model() === key}>{label}</option>}</For>
         </select>
         <Segmented
           label="Period"
@@ -411,33 +478,158 @@ function Agents() {
           onChange={setDays}
           options={[
             { id: "today", label: "Today" },
-            { id: "24h", label: "24 hours" },
-            { id: "7", label: "7 days" },
-            { id: "30", label: "30 days" },
-            { id: "90", label: "90 days" },
+            { id: "24h", label: "24h" },
+            { id: "7", label: "7d" },
+            { id: "30", label: "30d" },
+            { id: "90", label: "90d" },
+            { id: "custom", label: "Custom" },
           ]}
         />
+        <Show when={days() === "custom"}>
+          <input type="date" aria-label="From date" value={customFrom()} onInput={(e) => setCustomFrom(e.currentTarget.value)} />
+          <span class="muted small">to</span>
+          <input type="date" aria-label="To date" value={customTo()} onInput={(e) => setCustomTo(e.currentTarget.value)} />
+        </Show>
+      </div>
+      <Show when={spend()?.some((x) => !x.data) || (!scope() && Object.values(st.machines).some((m) => m.conn !== "open"))}>
+        <p class="hint">Some environments are unavailable. Totals include responding machines only.</p>
+      </Show>
+      <div class="filters">
+        <Show when={sessions().size}>
+          <select aria-label="Usage session" value={session()} onChange={(e) => setSession(e.currentTarget.value)}>
+            <option value="">All sessions</option>
+            <For each={Array.from(sessions())}>{([key, label]) => <option value={key}>{label}</option>}</For>
+          </select>
+        </Show>
+        <select aria-label="Usage model" value={model()} onChange={(e) => setModel(e.currentTarget.value)}>
+          <option value="">All models</option>
+          <For each={Array.from(choices())}>{([key, label]) => <option value={key} selected={model() === key}>{label}</option>}</For>
+        </select>
       </div>
       <div classList={{ "spend-body": true, stale: spend.loading }}>
         <div ref={chart} class="group chart-card">
           <div class="group-row group-title">
-            <b>
-              {metric() === "tokens" ? "Processed tokens" : "Estimated cost"} per {hourly() ? "hour" : "day"}
-            </b>
-            <Segmented
-              label="Usage metric"
-              value={metric()}
-              onChange={setMetric}
-              options={[
-                { id: "tokens", label: "Tokens" },
-                { id: "cost", label: "Cost" },
-              ]}
-            />
+            <div style={{ display: "flex", "align-items": "baseline", gap: "10px" }}>
+              <b class="u-big-total">
+                {metric() === "cost"
+                  ? t().turns - t().unpriced > 0
+                    ? dollars(t().cost)
+                    : "—"
+                  : compact(t().processed) + " tokens"}
+              </b>
+              <span class="muted small">
+                {metric() === "cost" ? "Estimated cost" : "Processed tokens"} · {hourly() ? "hourly" : "daily"} split by agent
+              </span>
+            </div>
+            <div style={{ display: "flex", "align-items": "center", gap: "6px" }}>
+              <button
+                type="button"
+                classList={{ "btn": true, small: true, primary: shareMode() }}
+                aria-pressed={shareMode()}
+                title="Switch between amounts and percentage shares"
+                onClick={() => setShareMode((v) => !v)}
+              >
+                %
+              </button>
+              <Segmented
+                label="Usage metric"
+                value={metric()}
+                onChange={setMetric}
+                options={[
+                  { id: "cost", label: "Cost" },
+                  { id: "tokens", label: "Tokens" },
+                ]}
+              />
+            </div>
           </div>
-          <div class="group-row">
-            <Show when={metric() === "tokens" || t().turns > t().unpriced} fallback={<span class="hint">No priced usage in this period.</span>}>
-              <AreaChart points={bars().map((b,x) => ({x, y:b.y}))} from={0} to={Math.max(1,bars().length-1)}
-                ticks={x => bars()[Math.round(x)]?.label ?? ""} time={x => bars()[x]?.sub ?? ""} fmt={metric() === "tokens" ? compact : dollars} label={metric() === "tokens" ? "Processed tokens" : "Estimated cost"} />
+          <div class="group-row" style={{ "flex-direction": "column", "align-items": "stretch", gap: "10px" }}>
+            <Show
+              when={stacked().buckets.some((b) => b.total > 0)}
+              fallback={<span class="hint">No agent usage in this period.</span>}
+            >
+              <div class="u-legend">
+                <For each={stacked().agents}>
+                  {(ag) => (
+                    <button
+                      type="button"
+                      classList={{ "u-legend-item": true, on: pinnedAgent() === ag, dim: !!activeAgent() && activeAgent() !== ag }}
+                      onMouseEnter={() => setHoveredAgent(ag)}
+                      onMouseLeave={() => setHoveredAgent(null)}
+                      onClick={() => setPinnedAgent((cur) => (cur === ag ? null : ag))}
+                    >
+                      <span class="u-legend-dot" style={{ background: providerColor(ag) }} />
+                      <span>{ag}</span>
+                      <span class="muted">
+                        {metric() === "cost" ? dollars(stacked().totalsByAgent.get(ag) ?? 0) : compact(stacked().totalsByAgent.get(ag) ?? 0)}
+                      </span>
+                    </button>
+                  )}
+                </For>
+              </div>
+              <div class="u-bars" onMouseLeave={() => setHoveredBucket(null)}>
+                <For each={stacked().buckets}>
+                  {(b, i) => {
+                    const fmt = (v: number) => (metric() === "cost" ? dollars(v) : compact(v));
+                    const active = () => hoveredBucket() === null || hoveredBucket() === i();
+                    return (
+                      <div
+                        classList={{ "u-bar-col": true, dim: !active() }}
+                        onMouseEnter={() => setHoveredBucket(i())}
+                        title={`${b.sub}: ${fmt(b.total)}`}
+                      >
+                        <div class="u-bar-track">
+                          <Show when={b.total > 0}>
+                            <div
+                              class="u-bar-stack"
+                              style={{ height: shareMode() ? "100%" : `${Math.max(3, (b.total / stacked().maxTotal) * 100)}%` }}
+                            >
+                              <For each={stacked().agents}>
+                                {(ag) => {
+                                  const v = () => b.byAgent[ag] ?? 0;
+                                  const pct = () => (b.total > 0 ? (v() / b.total) * 100 : 0);
+                                  return (
+                                    <Show when={v() > 0}>
+                                      <div
+                                        classList={{ "u-bar-fill": true, dim: !!activeAgent() && activeAgent() !== ag }}
+                                        style={{
+                                          height: `${pct()}%`,
+                                          background: providerColor(ag),
+                                          "border-top": `1.5px solid ${providerColor(ag)}`,
+                                        }}
+                                      />
+                                    </Show>
+                                  );
+                                }}
+                              </For>
+                            </div>
+                          </Show>
+                        </div>
+                        <span class="u-bar-label">{i() % Math.max(1, Math.ceil(stacked().buckets.length / 12)) === 0 ? b.label : ""}</span>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+              <Show when={hoveredBucket() !== null && stacked().buckets[hoveredBucket()!]}>
+                {(b) => (
+                  <div class="u-bar-tip">
+                    <b>{b().sub}</b>
+                    <span>{metric() === "cost" ? dollars(b().total) : compact(b().total) + " tokens"}</span>
+                    <For each={stacked().agents.filter((ag) => (b().byAgent[ag] ?? 0) > 0)}>
+                      {(ag) => {
+                        const v = b().byAgent[ag] ?? 0;
+                        const share = b().total > 0 ? Math.round((v / b().total) * 100) : 0;
+                        return (
+                          <span class="u-tip-chip">
+                            <i style={{ background: providerColor(ag) }} />
+                            {ag}: {metric() === "cost" ? dollars(v) : compact(v)} ({share}%)
+                          </span>
+                        );
+                      }}
+                    </For>
+                  </div>
+                )}
+              </Show>
             </Show>
           </div>
         </div>
@@ -473,7 +665,7 @@ function Agents() {
                 </tr>
               </thead>
               <tbody>
-                <For each={models()}>
+                <For each={showTinyModels() ? models() : modelPartition().main}>
                   {(r) => (
                     <tr>
                       <td>{r.agent}</td>
@@ -487,6 +679,13 @@ function Agents() {
                 </For>
               </tbody>
             </table>
+            <Show when={modelPartition().tiny.length > 0}>
+              <div class="group-row">
+                <button class="linkish small" onClick={() => setShowTinyModels((v) => !v)}>
+                  {showTinyModels() ? "Hide models under 1%" : `Show ${modelPartition().tiny.length} smaller model${modelPartition().tiny.length === 1 ? "" : "s"} (<1%)`}
+                </button>
+              </div>
+            </Show>
             <details class="usage-prices">
               <summary>Model prices</summary>
               <p class="hint">
@@ -651,6 +850,228 @@ function Compute() {
   );
 }
 
+function LimitForecastChart(p: {
+  history: readonly LimitPoint[];
+  projected: readonly LimitPoint[];
+  now: number;
+  since: number;
+  until: number;
+  color: string;
+  emptyAt: number | null;
+}) {
+  const W = 560;
+  const H = 136;
+  const PAD_L = 34;
+  const PAD_R = 12;
+  const PAD_T = 12;
+  const PAD_B = 22;
+  const span = Math.max(1, p.until - p.since);
+  const xOf = (t: number) => PAD_L + ((t - p.since) / span) * (W - PAD_L - PAD_R);
+  const yOf = (v: number) => PAD_T + (1 - Math.max(0, Math.min(100, v)) / 100) * (H - PAD_T - PAD_B);
+  const pathOf = (pts: readonly LimitPoint[]) =>
+    pts.map((pt, i) => `${i === 0 ? "M" : "L"}${xOf(pt.at).toFixed(1)},${yOf(pt.value).toFixed(1)}`).join(" ");
+  const areaOf = (pts: readonly LimitPoint[]) => {
+    if (pts.length < 2) return "";
+    const base = yOf(0).toFixed(1);
+    return `${pathOf(pts)} L${xOf(pts[pts.length - 1].at).toFixed(1)},${base} L${xOf(pts[0].at).toFixed(1)},${base} Z`;
+  };
+  const nowX = () => xOf(p.now);
+  return (
+    <svg class="limit-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label="Remaining quota forecast">
+      <For each={[0, 50, 100]}>
+        {(v) => (
+          <>
+            <line x1={PAD_L} y1={yOf(v)} x2={W - PAD_R} y2={yOf(v)} class="limit-grid" />
+            <text x={PAD_L - 6} y={yOf(v) + 3.5} text-anchor="end" class="limit-axis">
+              {v}%
+            </text>
+          </>
+        )}
+      </For>
+      <Show when={p.history.length > 1}>
+        <path d={areaOf(p.history)} fill={p.color} fill-opacity="0.14" />
+        <path d={pathOf(p.history)} fill="none" stroke={p.color} stroke-width="2" />
+      </Show>
+      <Show when={p.projected.length > 1}>
+        <path d={pathOf(p.projected)} fill="none" stroke={p.color} stroke-width="2" stroke-dasharray="5 4" stroke-opacity="0.75" />
+      </Show>
+      <line x1={nowX()} y1={PAD_T} x2={nowX()} y2={H - PAD_B} class="limit-now" />
+      <text x={nowX()} y={H - 5} text-anchor="middle" class="limit-axis">
+        Now
+      </text>
+      <Show when={p.emptyAt && p.emptyAt > p.now && p.emptyAt <= p.until}>
+        <circle cx={xOf(p.emptyAt!)} cy={yOf(0)} r="4" fill="var(--red)" />
+        <text x={Math.min(W - PAD_R - 4, xOf(p.emptyAt!))} y={PAD_T + 10} text-anchor="end" class="limit-empty-label">
+          Runs out {date(p.emptyAt!)}
+        </text>
+      </Show>
+      <text x={PAD_L} y={H - 5} text-anchor="start" class="limit-axis">
+        {date(p.since)}
+      </text>
+      <text x={W - PAD_R} y={H - 5} text-anchor="end" class="limit-axis">
+        {date(p.until)}
+      </text>
+    </svg>
+  );
+}
+
+function LimitsTab() {
+  const tick = useTicker(60_000);
+  const machines = () => (scope() ? [scope() === "local" ? null : scope().slice("remote:".length)] : liveMachines());
+  const usageFor = (m: string | null) => (m ? st.machines[m]?.usage : st.usage);
+  const reports = createMemo(() => {
+    const out: PlanUsage[] = [];
+    const seen = new Set<string>();
+    for (const m of machines()) {
+      for (const plan of usageFor(m)?.plans ?? []) {
+        if (provider() && provider() !== plan.provider) continue;
+        const key = plan.accountKey ? `${plan.provider}:${plan.accountKey}` : `${m ?? "local"}:${plan.provider}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(plan);
+      }
+    }
+    return out;
+  });
+
+  // Persist readings so detailed forecasts build real history over time.
+  createEffect(() => {
+    for (const plan of reports()) {
+      if (plan.error) continue;
+      for (const w of plan.windows) {
+        const key = `${plan.provider}:${plan.accountKey ?? plan.label}:${w.label}`;
+        recordLimitSample(key, {
+          at: plan.fetchedAt || Date.now(),
+          remaining: Math.max(0, 100 - w.used),
+          resetsAt: w.resetsAt ?? null,
+        });
+      }
+    }
+  });
+
+  const [spend] = createResource(
+    () => ({ on: machines(), t: tick(), revision: revision() }),
+    async ({ on }) => {
+      const since = Date.now() - 7 * DAY;
+      const results = await Promise.all(on.map((m) => callOn(m, "usage.spend", { since }).catch(() => [] as Spend[])));
+      return results.flat();
+    },
+  );
+
+  return (
+    <>
+      <div class="filters">
+        <Segmented<LimitsMode>
+          label="Limits view"
+          value={limitsMode()}
+          onChange={saveLimitsMode}
+          options={[
+            { id: "simple", label: "Simple" },
+            { id: "detailed", label: "Detailed" },
+          ]}
+        />
+        <Show when={Object.keys(st.machines).length > 0}>
+          <select aria-label="Limits environment" value={scope()} onChange={(e) => setScope(e.currentTarget.value)}>
+            <option value="">All environments</option>
+            <option value="local">{st.hello?.machine ?? "This machine"}</option>
+            <For each={Object.keys(st.machines)}>{(m) => <option value={"remote:" + m}>{m}</option>}</For>
+          </select>
+        </Show>
+      </div>
+      <div class="groups">
+        <For each={reports()} fallback={<div class="hint">No plan limits reported yet. Sign in to Claude, Codex, Antigravity or Vibe.</div>}>
+          {(plan) => {
+            const now = tick();
+            const color = providerColor(plan.provider);
+            const usageSpans = createMemo(() =>
+              (spend() ?? [])
+                .filter((s) => s.agent.toLowerCase().includes(plan.provider.toLowerCase()))
+                .map((s) => ({ from: s.hour, to: s.hour + HOUR, amount: Math.max(1, processed(s)) })),
+            );
+            const primaryWin = () => plan.windows.find((w) => /week|7d/i.test(w.label)) ?? plan.windows[0];
+            const forecast = createMemo(() => {
+              const w = primaryWin();
+              if (!w) return null;
+              const periodMs = windowPeriodMs(w.label) ?? 7 * DAY;
+              const key = `${plan.provider}:${plan.accountKey ?? plan.label}:${w.label}`;
+              const samples = readLimitSamples(key);
+              const since = now - Math.min(periodMs, 7 * DAY);
+              const untilT = w.resetsAt && w.resetsAt > now ? w.resetsAt + HOUR : now + Math.min(periodMs, 7 * DAY);
+              return forecastLimits({
+                accounts: [
+                  {
+                    key,
+                    now: { at: now, remaining: Math.max(0, 100 - w.used), resetsAt: w.resetsAt ?? null },
+                    periodMs,
+                    samples,
+                  },
+                ],
+                usage: usageSpans(),
+                now,
+                since,
+                until: untilT,
+                burnHours: periodMs <= 24 * HOUR ? 4 : 24,
+              });
+            });
+
+            const verdict = () => {
+              const f = forecast();
+              const w = primaryWin();
+              if (!f || !w) return "No limit data yet.";
+              if (w.used >= 100) return w.resetsAt ? `Limit reached · resets in ${until(w.resetsAt)}` : "Limit reached.";
+              if (f.emptyAt && (!w.resetsAt || f.emptyAt < w.resetsAt)) {
+                return `At this pace, runs out in ${until(f.emptyAt)}${w.resetsAt ? ` (resets in ${until(w.resetsAt)})` : ""}.`;
+              }
+              if (w.resetsAt) return `On track to last until reset in ${until(w.resetsAt)}.`;
+              return `${Math.round(Math.max(0, 100 - w.used))}% remaining.`;
+            };
+
+            return (
+              <div class="group">
+                <div class="group-row group-title">
+                  <div style={{ display: "flex", "align-items": "center", gap: "8px" }}>
+                    <span class="u-legend-dot" style={{ background: color }} />
+                    <b>{plan.label}</b>
+                  </div>
+                  <span class="muted small">{verdict()}</span>
+                </div>
+                <Show when={!plan.error} fallback={<div class="group-row error-text">{plan.error}</div>}>
+                  <For each={plan.windows}>
+                    {(w) => (
+                      <div class="group-row">
+                        <Meter w={w} />
+                      </div>
+                    )}
+                  </For>
+                  <Show when={limitsMode() === "detailed" && forecast()}>
+                    {(f) => (
+                      <div class="group-row" style={{ "flex-direction": "column", "align-items": "stretch", gap: "6px" }}>
+                        <div class="muted small" style={{ display: "flex", "justify-content": "space-between" }}>
+                          <span>{primaryWin()?.label} projection</span>
+                          <span>Burn rate: {f().burnPerHour.toFixed(2)}%/hr</span>
+                        </div>
+                        <LimitForecastChart
+                          history={f().history}
+                          projected={f().projected}
+                          now={now}
+                          since={f().history[0]?.at ?? now - 3 * DAY}
+                          until={f().projected.at(-1)?.at ?? now + 3 * DAY}
+                          color={color}
+                          emptyAt={f().emptyAt}
+                        />
+                      </div>
+                    )}
+                  </Show>
+                </Show>
+              </div>
+            );
+          }}
+        </For>
+      </div>
+    </>
+  );
+}
+
 export function UsageView() {
   return (
     <div class="page">
@@ -662,7 +1083,8 @@ export function UsageView() {
           value={tab()}
           onChange={setTab}
           options={[
-            { id: "agents", label: "Agents" },
+            { id: "agents", label: "Usage" },
+            { id: "limits", label: "Limits" },
             { id: "compute", label: "Compute" },
           ]}
         />
@@ -679,8 +1101,14 @@ export function UsageView() {
           <Icon name="refresh" size={15} />
         </button>
       </div>
-      <Show when={tab() === "agents"} fallback={<Compute />}>
+      <Show when={tab() === "agents"}>
         <Agents />
+      </Show>
+      <Show when={tab() === "limits"}>
+        <LimitsTab />
+      </Show>
+      <Show when={tab() === "compute"}>
+        <Compute />
       </Show>
     </div>
   );

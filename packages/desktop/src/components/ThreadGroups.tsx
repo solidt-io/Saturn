@@ -1,4 +1,4 @@
-// Adapted from T3 Code SidebarThreadGroup and ThreadGroupDialog (MIT, LICENSE-T3).
+// Adapted from T3 Code SidebarThreadGroup and ThreadGroupDialog.
 import {For,Show,createMemo,createSignal,createEffect,on,onMount,type JSX} from "solid-js";
 import {Portal} from "solid-js/web";
 import type {Session} from "@saturn/protocol";

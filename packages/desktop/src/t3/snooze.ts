@@ -1,4 +1,4 @@
-// Adapted from T3 Code threadSettled.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code threadSettled.ts.
 const HOUR_MS = 3600000;
 function snoozeDateAt(base: Date, daysAhead: number, hour: number, minute: number): Date {
   return new Date(base.getFullYear(), base.getMonth(), base.getDate() + daysAhead, hour, minute);

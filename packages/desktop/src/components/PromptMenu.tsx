@@ -34,7 +34,7 @@ export function promptMenu(sessionId: string, input: () => HTMLTextAreaElement, 
     return key.startsWith("@/") || dir.split("/").includes("..") ? false : dir;
   };
   const [skills] = createResource(() => trigger()?.key.startsWith("$") ? target() : false, async id => {
-    try {return (await callOn(machineOf(id),"wiki.guide",{})).skills;}
+    try {return (await callOn(machineOf(id),"skills.list",sessionId ? {sessionId} : {projectId:id})).skills.filter(s=>s.enabled);}
     catch {return [];}
   });
   const fileKey=createMemo(()=>{

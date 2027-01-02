@@ -1,3 +1,4 @@
+import { SkillService } from "./skills.ts";
 import {
   existsSync,
   mkdirSync,
@@ -550,6 +551,7 @@ export class ChatService {
   private wireText(id: string, text: string): string {
     const live = this.live.get(id);
     const handoff = this.readHandoff(id);
+    text = new SkillService(this.catalog,this.paths).context(this.catalog.session(id),text);
     const planned = this.planning(id) ? `${PLAN_INSTRUCTION}${text}` : text;
     if (!live?.handoffPending || !handoff) return planned;
     live.handoffPending = false;
@@ -1310,7 +1312,7 @@ export class ChatService {
     }
     this.status(session.id);
     void this.read(session.id, proc.stdout);
-    live.acpPending = resume ? undefined : prompt;
+    live.acpPending = resume ? undefined : {...prompt, text:this.wireText(session.id,prompt.text)};
     live.acpModel = session.model ?? "";
     this.acpSend(session.id, "initialize", {
       protocolVersion: 1,

@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 type KeybindingCommand = string;
 
 export interface SwitcherOpen {

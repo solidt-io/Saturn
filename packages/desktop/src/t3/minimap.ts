@@ -1,4 +1,4 @@
-// Adapted from T3 Code MessagesTimeline.logic.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code MessagesTimeline.logic.ts.
 const TIMELINE_MINIMAP_ITEM_SPACING = 8;
 export const TIMELINE_MINIMAP_MIN_ITEMS = 2;
 export const TIMELINE_MINIMAP_TARGET_OFFSET = 24;

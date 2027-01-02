@@ -1,3 +1,4 @@
+import type { DrawTool } from "./drawTools.ts";
 import { observePrompt, finishTurn } from "./turnClock.ts";
 import { offerUndo } from "./threadUndo.ts";
 import { createEffect, createRoot } from "solid-js";
@@ -58,12 +59,13 @@ export interface CaptureCheck {
 
 /** A screenshot or recording waiting on the desktop until it has gone to the session's machine. */
 export interface CaptureFile {
+  drawings?: { ms: number; file: string | null }[];
   file: string;
   size: number;
   kind: "image" | "video";
 }
 
-export type DrawTool = "pen" | "arrow" | "box" | "highlight";
+export type { DrawTool };
 
 export interface DrawSettings {
   draw: boolean;
@@ -117,7 +119,18 @@ export type BrowserEvent =
   | { event: "pickEnd"; id: number; moved?: boolean }
   | { event: "key"; key: "url" | "toggle" }
   | { event: "download"; name: string | null }
-  | { event: "downloaded"; path: string | null; ok: boolean };
+  | { event: "downloaded"; path: string | null; ok: boolean }
+  | { event: "annotateState"; active: boolean; tool: string; marks: number; comments: number; canUndo: boolean; canRedo: boolean }
+  | {
+      event: "annotateCapture";
+      url: string;
+      title: string;
+      markCount: number;
+      comments: { index: number; note: string; pick: BrowserPick | null }[];
+      includeMetadata: boolean;
+      file?: CaptureFile;
+      error?: string;
+    };
 
 /** Where the browser's page goes in the window, in CSS pixels: x, y, width, height. */
 export type Bounds = [number, number, number, number];
@@ -129,6 +142,8 @@ export type BrowserOp =
   | { op: "zoom"; level: number }
   | { op: "pick"; on: boolean; id: number; batch: boolean }
   | { op: "review"; id: number }
+  | { op: "annotate"; active?: boolean; tool?: string; color?: string; sizeIdx?: number; eraserIdx?: number; fontBase64?: string }
+  | { op: "annotateAction"; action: "undo" | "redo" | "clear" | "capture"; includeMetadata?: boolean }
   | { op: "hide" | "close" | "back" | "forward" | "reload" | "stop" | "focus" | "inspect" | "clear" };
 
 /** Saturn's browser: a native page the desktop lays over a spot the UI keeps free. Picked elements come as a picture

@@ -1,6 +1,6 @@
 import type { HubBoard } from "@saturn/protocol";
 import { render } from "solid-js/web";
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import { TeamWorkspace } from "./TeamTasks.tsx";
 import { ConfirmHost, confirmSheet } from "../ui/Confirm.tsx";
 import { Icon } from "../ui/Icon.tsx";
@@ -8,6 +8,9 @@ import "../styles.css";
 import "../workspace.css";
 import "../components/taskSpace.css";
 import "./spaces.css";
+import "../palettes.css";
+import { THEME_PRESETS, themePreset } from "../palettes.ts";
+import planetUrl from "../assets/horizon-planet-smooth.webp?inline";
 
 const desktop = location.protocol === "file:";
 function Spaces() {
@@ -26,6 +29,9 @@ function Spaces() {
     localStorage.setItem("spaces.theme", document.documentElement.dataset.theme);
   }
   theme(light());
+  const [preset, setPreset] = createSignal(themePreset(localStorage.getItem("spaces.preset")));
+  document.documentElement.style.setProperty("--planet-bg", 'url("' + planetUrl + '")');
+  document.documentElement.dataset.themePreset = preset();
   async function request<T>(resource: "issues" | "docs", body: unknown): Promise<T> {
     const url = new URL(server());
     if (
@@ -79,6 +85,14 @@ function Spaces() {
         <Icon name="wiki" size={20} />
         <strong>Saturn Spaces</strong>
         <span class="grow" />
+        <select aria-label="Theme preset" onChange={e => {
+          const next = themePreset(e.currentTarget.value);
+          setPreset(next);
+          document.documentElement.dataset.themePreset = next;
+          localStorage.setItem("spaces.preset", next);
+        }}>
+          <For each={THEME_PRESETS}>{t => <option value={t.id} selected={preset() === t.id}>{t.name}</option>}</For>
+        </select>
         <button class="btn" onClick={() => theme(!light())}>
           {light() ? "Dark" : "Light"} theme
         </button>

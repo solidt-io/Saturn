@@ -78,6 +78,7 @@ usage:
   saturn pair [--url URL]                QR code that pairs the phone app with this saturnd
   saturn update                          which build runs, and what is new on its channel
   saturn update <channel>                install nightly, stable, main, pr <n> or branch <name>, then restart saturnd
+  saturn update --local [dir]           build a trusted local Saturn checkout and restart saturnd
   saturn update --rollback               go back to the install before the last one
   saturn update --agent <name>           update an agent CLI (claude, codex, pi, gemini, opencode)
   saturn mcp [--parent id]               serve this session's selected MCP profile over stdio
@@ -303,8 +304,12 @@ export async function run(argv: string[], ctx: Ctx, out: Out): Promise<number> {
     }
     return 0;
   }
-  if (cmd === "update" && (args.items.includes("--apply-rollback") || args.first() === "--apply")) {
-    throw new Error("saturn update --apply is not ported yet; use the Rust saturn binary");
+  if (cmd === "update" && ["--apply", "--apply-rollback", "--local"].includes(args.first() ?? "")) {
+    const helper = join(import.meta.dir, "../../daemon/src/update-apply.ts");
+    const child = Bun.spawn([process.execPath, helper, "update", ...args.items], {
+      cwd: ctx.cwd, stdout: "inherit", stderr: "inherit",
+    });
+    return child.exited;
   }
   if (cmd === "update") return update(args, ctx, out);
   if (cmd === "mcp") {

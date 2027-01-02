@@ -61,7 +61,7 @@ jobs:
         name: Package nightly archive
         run: |
           mkdir -p dist-release/saturn
-          cp -a package.json bun.lock tsconfig.base.json scripts LICENSE LICENSE-T3 dist-release/saturn/
+          cp -a package.json bun.lock tsconfig.base.json scripts LICENSE dist-release/saturn/
           mkdir -p dist-release/saturn/packages
           cp -a packages/daemon packages/cli packages/protocol dist-release/saturn/packages/
           mkdir -p dist-release/saturn/packages/desktop

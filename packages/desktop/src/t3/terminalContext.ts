@@ -1,4 +1,4 @@
-// Adapted from T3 Code lib/terminalContext.ts (MIT, LICENSE-T3).
+// Adapted from T3 Code lib/terminalContext.ts.
 export interface TerminalContextSelection {
   terminalId:string; terminalLabel:string; lineStart:number; lineEnd:number; text:string;
 }

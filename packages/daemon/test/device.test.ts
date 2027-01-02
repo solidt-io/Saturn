@@ -264,7 +264,7 @@ describe("device gRPC", () => {
     const runtime = join(home, "run");
     const avdHome = join(home, "avd");
     const avdDir = join(avdHome, "pixel.avd");
-    const adbDir = join(home, "bin");
+    const adbDir = join(home, "platform-tools");
     mkdirSync(join(runtime, "avd/running"), { recursive: true });
     mkdirSync(avdDir, { recursive: true });
     mkdirSync(adbDir, { recursive: true });
@@ -296,6 +296,8 @@ exit 0
     writeFileSync(
       join(runtime, "avd/running", `pid_${fakePid.pid}.ini`),
       [
+        // Prefer the fixture SDK over ANDROID_HOME on hosted runners.
+        `launcher.dir=${join(home, "emulator")}`,
         "port.serial=5580",
         `grpc.port=${emulator.port}`,
         "avd.name=pixel",

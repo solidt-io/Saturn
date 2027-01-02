@@ -25,10 +25,10 @@ async function discover() {
   return groups.flat();
 }
 
-export function RunningTerminals() {
+export function RunningTerminals(props: { rail?: boolean }) {
   const [open, setOpen] = createSignal(false);
   return <>
-    <button class="icon-btn small" title="Running terminals" aria-label="Running terminals" onClick={() => setOpen(true)}>
+    <button class={props.rail ? "nav-rail-btn" : "icon-btn"} title="Running terminals" aria-label="Running terminals" onClick={() => setOpen(true)}>
       <Icon name="terminal" size={15} />
     </button>
     <Show when={open()}><Portal><Picker close={() => setOpen(false)} /></Portal></Show>

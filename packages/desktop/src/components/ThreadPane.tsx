@@ -47,6 +47,12 @@ export function ThreadPane() {
     <>
       <h2 class="label">Composer</h2>
       <div class="group">
+        <Row label="Open subagents and side chats in">
+          <select aria-label="Open subagents and side chats in" value={localStorage.getItem("saturn.childView") ?? "side"}
+            onChange={e=>localStorage.setItem("saturn.childView", e.currentTarget.value)}>
+            <option value="side">Side pane</option><option value="main">Main view</option>
+          </select>
+        </Row>
         <Row label="Send with" hint="The other one adds a new line, and so does Shift+Enter.">
           <Segmented<SendKey>
             label="Send with"

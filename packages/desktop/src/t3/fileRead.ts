@@ -1,4 +1,4 @@
-// Adapted from T3 Code work-log/itemDetail.ts (MIT, LICENSE-T3).
+// Adapted from T3 Code work-log/itemDetail.ts.
 const MAX_FILE_READ_LINES = 2_000;
 function positiveReadLine(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;

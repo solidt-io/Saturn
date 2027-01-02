@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 export type RankedSearchResult<T> = {
   item: T;
   score: number;

@@ -1,4 +1,4 @@
-import { lazy, For, Show, on, createEffect, createMemo, createResource, createSignal } from "solid-js";
+import { lazy, For, Show, createEffect, createMemo, createResource, createSignal } from "solid-js";
 import type { WikiFile } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { shortPath } from "../format.ts";
@@ -496,15 +496,12 @@ function nextRun(at: string, last: number | null) {
   return slot.toLocaleString([], {weekday:"short",hour:"2-digit",minute:"2-digit"});
 }
 
+export async function editWikiSkills() {
+  await switchTab("agents");
+  if (tab() === "agents") setSt("view", "wiki");
+}
+
 export function WikiView() {
-  // Only navigation starts a switch. Tracking confirmSheet's own signal here
-  // would reopen the discard dialog as soon as it was displayed.
-  createEffect(on(() => st.view, async view => {
-    if (view !== "skills" && view !== "wiki") return;
-    const target = view === "skills" ? "agents" : "pages";
-    await switchTab(target);
-    if (st.view === view && tab() !== target) setSt("view",tab()==="agents"?"skills":"wiki");
-  }));
   const w = () => st.wiki;
   return (
     <Show
@@ -512,7 +509,7 @@ export function WikiView() {
       fallback={
         <div class="page narrow-page">
           <div class="page-head">
-            <PageTitle icon={st.view==="skills"?"skills":"wiki"}>{st.view === "skills" ? "Skills" : "LLM Wiki"}</PageTitle>
+            <PageTitle icon="wiki">LLM Wiki</PageTitle>
           </div>
           <Show when={w()?.path} fallback={<WikiForm />}>
             <p class="error-text">The wiki folder {shortPath(w()!.path!, st.hello?.home)} is missing.</p>
@@ -529,7 +526,7 @@ export function WikiView() {
           <Segmented<Tab>
             label="Wiki section"
             value={tab()}
-            onChange={(t) => setSt("view", t === "agents" ? "skills" : "wiki")}
+            onChange={(t) => void switchTab(t)}
             options={[
               { id: "pages", label: "Pages" },
               { id: "agents", label: "Skills" },
@@ -541,7 +538,7 @@ export function WikiView() {
         </nav>
         <div class="wiki-main">
           <div class="page-head wiki-head">
-            <PageTitle icon={st.view==="skills"?"skills":"wiki"}>{st.view === "skills" ? "Skills" : "LLM Wiki"}</PageTitle>
+            <PageTitle icon="wiki">LLM Wiki</PageTitle>
             <Toolbar />
           </div>
           <Show when={tab() === "pages"}>

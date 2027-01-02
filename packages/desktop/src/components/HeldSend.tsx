@@ -1,4 +1,4 @@
-// Adapted from T3 Code ComposerHeldSendBanner and useComposerSend (MIT, LICENSE-T3).
+// Adapted from T3 Code ComposerHeldSendBanner and useComposerSend.
 import {createSignal,onCleanup,Show} from "solid-js";
 import {toast} from "../state.ts";
 import type {PendingImages} from "./Images.tsx";

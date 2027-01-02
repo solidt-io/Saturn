@@ -140,6 +140,23 @@ export function attach(root: string, id: string, split?: "columns" | "rows") {
   focusPane(id);
 }
 
+/** Opens a subagent or side chat right beside the active chat in a side-by-side split pane. */
+export function openBeside(root: string | null | undefined, id: string) {
+  if (!root || !compatible(root, id)) {
+    openSession(id);
+    return;
+  }
+  closeTab(id);
+  const current = layout(root);
+  if (current.panes.includes(id)) {
+    store(root, { ...current, active: id, zoom: false, mode: current.mode === "tabs" ? "columns" : current.mode });
+  } else {
+    store(root, placePane(current, id, "columns"));
+  }
+  openSession(root);
+  focusPane(id);
+}
+
 export function detach(root: string, id: string) {
   if (!members(root).includes(id)) return;
   const next = removePane(layout(root), id);
@@ -152,7 +169,7 @@ export function openTerminalHere() {
   return newShell();
 }
 
-export function newChatTab(root: string, prompt = "", split?: "columns" | "rows") {
+export function newChatTab(root: string, prompt = "", split: "columns" | "rows" = "columns") {
   const s = st.sessions[focusedId() ?? root];
   if (!s) return;
   setSt({
@@ -167,4 +184,12 @@ export function newChatTab(root: string, prompt = "", split?: "columns" | "rows"
       attachments: [],
     },
   });
+}
+
+export function openChild(root: string, id: string, mode = localStorage.getItem("saturn.childView")) {
+  if (mode !== "main") return openBeside(root, id);
+  if (!ownerOf(id)) return openSession(id);
+  openSession(id);
+  store(root, { ...layout(root), active: id, zoom: true });
+  focusPane(id);
 }

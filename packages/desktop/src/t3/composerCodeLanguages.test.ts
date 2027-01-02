@@ -1,4 +1,4 @@
-// Adapted from T3 Code composer-code-languages.test.ts (MIT, LICENSE-T3).
+// Adapted from T3 Code composer-code-languages.test.ts.
 import {expect,it} from "bun:test";
 import {codeLanguageEntry,languageOfInfoString,withInfoStringLanguage} from "./composerCodeLanguages.ts";
 it("resolves aliases and preserves metadata after changing code language",()=>{

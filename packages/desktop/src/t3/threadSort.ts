@@ -1,4 +1,4 @@
-// Adapted from T3 Code threadSort.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code threadSort.ts.
 import { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "./pinOrderKey.ts";
 
 export function planPinnedReorder(input: {

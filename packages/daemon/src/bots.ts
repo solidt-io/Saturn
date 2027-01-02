@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   orchestratorProject,
@@ -49,7 +49,21 @@ function titleFrom(text: string, max: number): string {
 }
 
 function schedule(bot: Bot, time: number): void {
-  bot.nextRun = bot.intervalHours > 0 ? time + bot.intervalHours * 3_600_000 : null;
+  if (!bot.intervalHours) { bot.nextRun = null; return; }
+  const next = new Date(time + bot.intervalHours * 3_600_000);
+  if (bot.persistent) {
+    const start = bot.startHour ?? 0;
+    if (next.getHours() >= (bot.endHour ?? 24)) {
+      next.setDate(next.getDate()+1);
+      next.setHours(start,0,0,0);
+    }
+    if (next.getHours() < start) next.setHours(start,0,0,0);
+    for (let i=0; i<7 && bot.weekdays && !bot.weekdays.includes(next.getDay()); i++) {
+      next.setDate(next.getDate()+1);
+      next.setHours(start,0,0,0);
+    }
+  }
+  bot.nextRun = next.getTime();
 }
 
 /** Saved bots and the threads they start, including orchestrators. */
@@ -92,6 +106,25 @@ export class BotService {
     return this.list().some((bot) => bot.orchestrator && bot.threads.includes(session));
   }
 
+  tick(now = Date.now()) {
+    for (const bot of this.list()) {
+      if (!bot.persistent || !bot.nextRun || bot.nextRun > now) continue;
+      const date = new Date(now);
+      const hour = date.getHours();
+      const session = this.trySession(bot.threads[0]);
+      schedule(bot, now);
+      this.persist(bot);
+      if (!session || session.archived || !bot.weekdays?.includes(date.getDay()) ||
+          hour < (bot.startHour ?? 0) || hour >= (bot.endHour ?? 24)) continue;
+      try {
+        this.run(bot.id, bot.task + "\nScheduled check. Report only changes since the last check. Draft messages only, never send or publish. If nothing changed, finish silently.");
+      } catch (error) {
+        bot.lastError = String(error);
+        this.persist(bot);
+      }
+    }
+  }
+
   private get(id: string): Bot {
     const raw = this.catalog.kv(`bot:${id}`);
     if (!raw) throw new Error("Bot not found");
@@ -104,6 +137,11 @@ export class BotService {
 
   private save(params: Record<string, unknown>): Bot {
     const profile: BotProfile = {
+      persistent: params.persistent === true,
+      avatar: Number(params.avatar ?? 0),
+      weekdays: Array.isArray(params.weekdays) ? params.weekdays.map(Number) : [0,1,2,3,4,5,6],
+      startHour: Number(params.startHour ?? 0),
+      endHour: Number(params.endHour ?? 24),
       name: String(params.name ?? ""),
       projectId: String(params.projectId ?? ""),
       agent: String(params.agent ?? ""),
@@ -118,7 +156,11 @@ export class BotService {
     if (!profile.name.trim() || (!profile.orchestrator && !profile.instructions.trim())) {
       throw new Error("Name and instructions are required");
     }
-    if (![0, 1, 6, 24, 168].includes(profile.intervalHours)) throw new Error("Invalid schedule");
+    if (!Number.isInteger(profile.startHour) || !Number.isInteger(profile.endHour) ||
+        profile.startHour! < 0 || profile.endHour! > 24 || profile.startHour! >= profile.endHour! ||
+        !profile.weekdays!.length || profile.weekdays!.some(d=>!Number.isInteger(d) || d<0 || d>6))
+      throw new Error("Choose valid days and hours");
+    if (![0, 0.5, 1, 6, 24, 168].includes(profile.intervalHours)) throw new Error("Invalid schedule");
     if (profile.intervalHours !== 0 && !profile.task.trim()) throw new Error("A schedule needs a task");
     if (profile.wikiPage) {
       const root = wikiPath(readConfig(this.paths));
@@ -139,7 +181,8 @@ export class BotService {
       if (!bot.orchestrator && !profile.orchestrator && bot.projectId !== profile.projectId) {
         throw new Error("Create a separate bot for another project");
       }
-      const changed = profile.intervalHours !== bot.intervalHours;
+      const changed = profile.intervalHours !== bot.intervalHours || profile.startHour !== bot.startHour ||
+        profile.endHour !== bot.endHour || String(profile.weekdays) !== String(bot.weekdays);
       Object.assign(bot, profile);
       if (changed) schedule(bot, now);
     } else {
@@ -163,11 +206,15 @@ export class BotService {
     const brief = task.trim() ? task : bot.task;
     if (!brief.trim()) throw new Error("Give the bot a task");
     const last = bot.threads[0] ? this.trySession(bot.threads[0]) : undefined;
-    if (last && last.status === "running" && !last.archived) {
-      const live = this.chats.state(last.id);
-      if (live.busy) throw new Error("The bot is already working");
+    if (last && !last.archived && this.chats.isBusy(last.id)) throw new Error("The bot is already working");
+    const reuse = bot.persistent && last && !last.archived;
+    const sid = reuse ? last.id : newId();
+    if (bot.persistent) {
+      const dir = join(this.paths.data, "agents", bot.id);
+      mkdirSync(dir, {recursive:true, mode:0o700});
+      const file = join(dir, "NOTES.md");
+      if (!existsSync(file)) writeFileSync(file, bot.instructions + "\n", {flag:"wx",mode:0o600});
     }
-    const sid = newId();
     let memory = bot.memory;
     const wiki = wikiPath(readConfig(this.paths));
     if (wiki) memory += `\nShared LLM Wiki: ${wiki}. Consult relevant pages for context.`;
@@ -188,10 +235,11 @@ export class BotService {
     const projectId = bot.orchestrator ? orchestratorProject : bot.projectId;
     if (bot.orchestrator) mkdirSync(join(this.paths.data, "orchestrator"), { recursive: true });
     bot.lastRun = Date.now();
-    bot.threads.unshift(sid);
+    if (!reuse) bot.threads.unshift(sid);
     this.persist(bot);
     try {
-      const session = this.chats.startSession({
+      if (reuse) this.chats.sendText(sid, prompt);
+      const session = reuse ? this.catalog.session(sid) : this.chats.startSession({
         id: sid,
         projectId,
         agent: bot.agent,
@@ -205,7 +253,7 @@ export class BotService {
       this.persist(bot);
       return session;
     } catch (error) {
-      bot.threads.shift();
+      if (!reuse) bot.threads.shift();
       bot.lastError = error instanceof Error ? error.message : String(error);
       this.persist(bot);
       throw error;

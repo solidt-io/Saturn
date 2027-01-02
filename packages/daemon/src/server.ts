@@ -1,3 +1,4 @@
+import { SkillService } from "./skills.ts";
 import { Database } from "bun:sqlite";
 import { BoardService } from "./board.ts";
 import { BotService } from "./bots.ts";
@@ -166,6 +167,7 @@ export function startDesignServer(options: DesignServerOptions) {
   });
   const snapshots = new SnapshotService(catalog, paths, emit, chats);
   const sync = new SyncService(paths, emit);
+  const skills = new SkillService(catalog,paths);
   const bots = new BotService(catalog, chats, paths);
   const orchestrator = new OrchestratorService(catalog, hub, bots);
   mcp.attach(bots, orchestrator);
@@ -260,6 +262,7 @@ export function startDesignServer(options: DesignServerOptions) {
       }
       return started;
     }
+    if (method === "skills.list") return skills.handle(params);
     if (bots.supports(method)) return bots.handle(method, params);
     if (orchestrator.supports(method)) return orchestrator.handle(method, params);
     if (method === "android.latest") return runtime.androidLatest();
@@ -393,12 +396,14 @@ export function startDesignServer(options: DesignServerOptions) {
       },
     },
   });
+  const scheduleTimer = setInterval(() => bots.tick(), 30000);
   runtime.setPort(server.port ?? 0);
   return {
     server,
     service,
     runtime,
     close() {
+      clearInterval(scheduleTimer);
       for (const socket of sockets) socket.data?.terminals?.close();
       workers.close();
       hub.close();

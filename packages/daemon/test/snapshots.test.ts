@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   attachFile,
   clearTmp,
+  frameTimes,
   listSnapshots,
   readSnapshotImage,
   removeSnapshot,
@@ -13,6 +14,28 @@ import {
   tmpDir,
   writeSnapshot,
 } from "../src/snapshots.ts";
+
+describe("recording frames", () => {
+  it("covers the recording with more frames for longer demos", () => {
+    expect(frameTimes(4, [])).toEqual([1, 3]);
+    expect(frameTimes(60, [])).toHaveLength(20);
+    expect(frameTimes(300, [])).toHaveLength(36);
+    const hour = frameTimes(3600, [1000, 1590000, 3599000]);
+    expect(hour).toHaveLength(60);
+    expect(hour).toContain(1.2);
+    expect(hour).toContain(1590.2);
+    expect(hour).toContain(3599.2);
+    expect(hour).toEqual([...hour].sort((a, b) => a - b));
+  });
+
+  it("spreads dense drawings across the full timeline and ignores invalid timestamps", () => {
+    const times = frameTimes(900, [NaN, -5, Infinity, ...Array.from({ length: 90 }, (_, i) => i * 10000)]);
+    expect(times.length).toBe(60);
+    expect(times[0]).toBe(0.2);
+    expect(times).toContain(890.2);
+    expect(new Set(times).size).toBe(times.length);
+  });
+});
 
 describe("snapshots leftovers", () => {
   it("attaches files without clobbering", () => {
