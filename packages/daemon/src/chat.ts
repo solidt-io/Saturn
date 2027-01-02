@@ -83,6 +83,11 @@ type LiveChat = {
   acpStep?: "init" | "auth" | "load" | "new" | "ready";
   acpTakesImages?: boolean;
   acpReplay?: boolean;
+  acpThought?: string;
+  acpThoughtId?: string;
+  acpConfigRpcs?: Set<number>;
+  acpPermissions?: Map<string, { rpc: unknown; options: Array<{ optionId: string; kind?: string }> }>;
+  acpElicitations?: Map<string, { rpc: unknown; fields: string[] }>;
   handoffPending?: boolean;
   pi?: PiDriver;
   prefix?: ChatItem[];
@@ -430,7 +435,15 @@ export class ChatService {
             turnId: live.codexTurn,
           }).catch(() => undefined);
         } else if (live?.pi) live.pi.interrupt();
-        else live?.proc.kill();
+        else if (live?.acp && live.acpSession) {
+          live.stdin.write(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session/cancel",
+              params: { sessionId: live.acpSession },
+            }) + "\n",
+          );
+        } else live?.proc.kill();
         return null;
       }
       case "chat.limited":
@@ -1315,6 +1328,10 @@ export class ChatService {
     const rpc = live.acpNext ?? 1;
     live.acpNext = rpc + 1;
     if (method === "session/prompt") live.acpRpc = rpc;
+    if (method === "session/set_config_option") {
+      if (!live.acpConfigRpcs) live.acpConfigRpcs = new Set();
+      live.acpConfigRpcs.add(rpc);
+    }
     live.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: rpc, method, params }) + "\n");
   }
 
@@ -2269,12 +2286,30 @@ export class ChatService {
           this.push(id, { kind: "user", id: newId(), text: content.text ?? "" });
         }
       }
+      if (update.sessionUpdate === "agent_thought_chunk") {
+        const text = (update.content as { text?: string })?.text ?? "";
+        if (text) {
+          if (!live.acpThoughtId) {
+            live.acpThoughtId = newId();
+            live.acpThought = "";
+            this.push(id, { kind: "reasoning", id: live.acpThoughtId, text: "" });
+          }
+          live.acpThought = (live.acpThought ?? "") + text;
+          const item = live.items.find((entry) => entry.id === live.acpThoughtId);
+          if (item && item.kind === "reasoning") item.text = live.acpThought;
+          this.emit("chat.delta", { sessionId: id, itemId: live.acpThoughtId, text });
+        }
+      }
       if (update.sessionUpdate === "agent_message_chunk") {
+        live.acpThought = undefined;
+        live.acpThoughtId = undefined;
         const text = (update.content as { text?: string })?.text ?? "";
         live.assistant += text;
         this.emit("chat.delta", { sessionId: id, itemId: live.assistantId, text });
       }
       if (update.sessionUpdate === "tool_call") {
+        live.acpThought = undefined;
+        live.acpThoughtId = undefined;
         const callId = String(update.toolCallId ?? newId());
         const kind = String(update.kind ?? "");
         const title = String(update.title ?? "Tool");
@@ -2320,6 +2355,7 @@ export class ChatService {
     if (msg.method === "session/request_permission") {
       const p = (msg.params ?? {}) as {
         toolCall?: { toolCallId?: string; title?: string; kind?: string; rawInput?: Record<string, unknown> };
+        options?: Array<{ optionId?: string; kind?: string }>;
       };
       const callId = String(p.toolCall?.toolCallId ?? "");
       const existing = live.items.find((item): item is Extract<ChatItem, { kind: "tool" }> => item.kind === "tool" && item.id === callId);
@@ -2327,14 +2363,61 @@ export class ChatService {
       const summary = existing?.summary || rawCmd || String(p.toolCall?.title ?? "Tool");
       const name = existing?.name || (p.toolCall?.kind === "execute" ? "Shell" : String(p.toolCall?.title ?? "Tool"));
       const title = name === "Shell" ? `Shell: ${summary}` : summary;
+      const approvalId = String(msg.id ?? newId());
+      if (!live.acpPermissions) live.acpPermissions = new Map();
+      live.acpPermissions.set(approvalId, {
+        rpc: msg.id,
+        options: (p.options ?? [])
+          .filter((o): o is { optionId: string; kind?: string } => typeof o.optionId === "string")
+          .map((o) => ({ optionId: o.optionId, kind: o.kind })),
+      });
       live.approvals = [
         {
-          id: String(msg.id ?? newId()),
+          id: approvalId,
           title,
           detail: summary,
         },
       ];
       this.status(id);
+    }
+    if (msg.method === "elicitation/create") {
+      const p = (msg.params ?? {}) as {
+        message?: string;
+        requestedSchema?: {
+          properties?: Record<string, { title?: string; description?: string; enum?: string[]; type?: string }>;
+        };
+      };
+      const props = p.requestedSchema?.properties ?? {};
+      const fields = Object.keys(props);
+      const questions = (fields.length ? fields : ["answer"]).map((field, index) => {
+        const schema = props[field];
+        const label = schema?.description || schema?.title || p.message || field;
+        const options = Array.isArray(schema?.enum)
+          ? schema.enum.map((val) => ({ label: String(val), description: "" }))
+          : [];
+        return {
+          id: String(index),
+          question: label,
+          header: schema?.title || field,
+          options,
+          multi: false,
+          other: options.length === 0,
+          secret: false,
+        };
+      });
+      const approvalId = String(msg.id ?? newId());
+      if (!live.acpElicitations) live.acpElicitations = new Map();
+      live.acpElicitations.set(approvalId, { rpc: msg.id, fields: fields.length ? fields : ["answer"] });
+      live.approvals = [
+        {
+          id: approvalId,
+          title: p.message || "Question",
+          detail: "",
+          questions,
+        },
+      ];
+      this.status(id);
+      return;
     }
     const openAcpSession = () => {
       live.acpStep = "auth";
@@ -2354,6 +2437,10 @@ export class ChatService {
       }
     };
     if (msg.error) {
+      if (typeof msg.id === "number" && live.acpConfigRpcs?.has(msg.id)) {
+        live.acpConfigRpcs.delete(msg.id);
+        return;
+      }
       if (live.acpStep === "init") {
         openAcpSession();
         return;
@@ -2400,11 +2487,31 @@ export class ChatService {
       this.catalog.saveSession(session);
       this.emitReset(id);
       this.status(id);
+      const configOptions = (msg.result as { configOptions?: Array<{ id?: string }> }).configOptions;
+      const supportsOption = (optId: string) =>
+        Array.isArray(configOptions) && configOptions.some((o) => o.id === optId);
       if (live.acpModel) {
         this.acpSend(id, "session/set_config_option", {
           sessionId: live.acpSession,
           configId: "model",
           value: live.acpModel,
+        });
+      }
+      if (session.effort && session.effort !== "default" && (!configOptions || supportsOption("reasoning_effort"))) {
+        this.acpSend(id, "session/set_config_option", {
+          sessionId: live.acpSession,
+          configId: "reasoning_effort",
+          value: session.effort,
+        });
+      }
+      if (
+        (this.planning(id) || session.access === "full" || session.access === "auto") &&
+        (supportsOption("mode") || this.planning(id) || session.access === "full")
+      ) {
+        this.acpSend(id, "session/set_config_option", {
+          sessionId: live.acpSession,
+          configId: "mode",
+          value: this.planning(id) ? "plan" : "auto",
         });
       }
       if (live.acpPending) {
@@ -2438,6 +2545,8 @@ export class ChatService {
       }
       live.assistant = "";
       live.assistantId = newId();
+      live.acpThought = undefined;
+      live.acpThoughtId = undefined;
       live.busy = false;
       live.approvals = [];
       this.remember(id, live.items);
@@ -2459,6 +2568,28 @@ export class ChatService {
     }
     if (live.pi) {
       live.pi.answer(approval, answers);
+      live.approvals = [];
+      live.busy = true;
+      this.status(id);
+      return;
+    }
+    if (live.acp && live.acpElicitations?.has(approval)) {
+      const entry = live.acpElicitations.get(approval)!;
+      live.acpElicitations.delete(approval);
+      const content: Record<string, string> = {};
+      for (const [key, values] of Object.entries(answers)) {
+        const field = entry.fields[Number(key)] ?? key;
+        const value = values[0] ?? "";
+        content[field] = value;
+        if (secret.includes(key) && value) live.secrets.push(value);
+      }
+      live.stdin.write(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: entry.rpc,
+          result: { action: "accept", content },
+        }) + "\n",
+      );
       live.approvals = [];
       live.busy = true;
       this.status(id);
@@ -2506,14 +2637,44 @@ export class ChatService {
       return;
     }
     if (live.acp) {
+      if (live.acpElicitations?.has(approval)) {
+        const entry = live.acpElicitations.get(approval)!;
+        live.acpElicitations.delete(approval);
+        live.stdin.write(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: entry.rpc,
+            result: { action: decision === "deny" ? "decline" : "cancel" },
+          }) + "\n",
+        );
+        live.approvals = [];
+        live.busy = true;
+        this.status(id);
+        return;
+      }
+      const perm = live.acpPermissions?.get(approval);
+      live.acpPermissions?.delete(approval);
+      const pick = (wanted: string[], fallback: string) => {
+        for (const kind of wanted) {
+          const hit = perm?.options.find((o) => o.kind === kind);
+          if (hit) return hit.optionId;
+        }
+        return fallback;
+      };
+      const optionId =
+        decision === "deny"
+          ? pick(["reject_once", "reject_always"], "no")
+          : decision === "always"
+            ? pick(["allow_always", "allow_once"], "always")
+            : pick(["allow_once", "allow_always"], "yes");
       live.stdin.write(
         JSON.stringify({
           jsonrpc: "2.0",
-          id: Number(approval),
+          id: perm ? perm.rpc : Number(approval),
           result: {
             outcome: {
               outcome: "selected",
-              optionId: decision === "deny" ? "no" : decision === "always" ? "always" : "yes",
+              optionId,
             },
           },
         }) + "\n",
