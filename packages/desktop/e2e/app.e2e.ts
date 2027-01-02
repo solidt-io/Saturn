@@ -1389,15 +1389,15 @@ describe("Saturn desktop", () => {
     await eventually("the preview", () => pending.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0));
     expect(await box.locator("textarea").inputValue()).toBe("please wait");
     await box.getByRole("button",{name:"Annotate shot.png"}).click();
-    const editor=page.getByRole("dialog",{name:"Annotate image"});
-    await editor.getByRole("button",{name:"Arrow",exact:true}).click();
+    const editor=page.getByRole("dialog",{name:"Annotate shot.png"});
+    await editor.getByRole("button",{name:/^Arrow /}).click();
     const rect=(await editor.locator("canvas").boundingBox())!;
     await page.mouse.move(rect.x+rect.width*.2,rect.y+rect.height*.5);
     await page.mouse.down();
     await page.mouse.move(rect.x+rect.width*.8,rect.y+rect.height*.5,{steps:10});
     await page.mouse.up();
-    await editor.getByRole("button",{name:"Undo",exact:true}).click();
-    await editor.getByRole("button",{name:"Redo",exact:true}).click();
+    await editor.getByRole("button",{name:/^Undo /}).click();
+    await editor.getByRole("button",{name:/^Redo /}).click();
     await editor.getByRole("button",{name:"Apply to attachment"}).click();
     await editor.waitFor({state:"detached"});
     await box.locator('input[type="file"]').setInputFiles([{ name:"notes.txt",mimeType:"text/plain",buffer:Buffer.from("save me") }]);
@@ -1555,7 +1555,7 @@ describe("Saturn desktop", () => {
     await comment.press("Control+Enter");
     await chat.locator(".chat-assistant",{hasText:"Explain this row"}).last().waitFor();
     await comment.waitFor({state:"detached"});
-    expect(await chat.locator(".chat-user").last().innerText()).toContain("> Apples, red");
+    expect(await chat.locator(".chat-user").last().locator("blockquote").innerText()).toContain("Apples, red");
   });
 
   it("reveals collapsed Markdown in search and reads prose with a local voice",async()=>{
