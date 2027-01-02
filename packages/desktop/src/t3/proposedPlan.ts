@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 const LATIN_FOLDS: Record<string, string> = {
   Ŀ: "L",
   ŀ: "l",

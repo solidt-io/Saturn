@@ -1,7 +1,8 @@
-import { For, Show, createSignal, createEffect, createResource } from "solid-js";
+import { drawTools } from "../drawTools.ts";
+import { untrack, For, Show, createSignal, createEffect, createResource } from "solid-js";
 import type { Snapshot } from "@saturn/protocol";
 import { prefs } from "../prefs.ts";
-import { type DrawTool, focusedId, openSession, st, toast } from "../state.ts";
+import { focusedId, openSession, st, toast } from "../state.ts";
 import { openSettings } from "./SettingsView.tsx";
 import {
   COLORS,
@@ -33,13 +34,6 @@ import { zoom } from "./Images.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { showMenu } from "../ui/Menu.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
-
-const TOOLS: { id: DrawTool; label: string; icon: "pencil" | "arrow" | "box" | "clock" }[] = [
-  { id: "pen", label: "Pen", icon: "pencil" },
-  { id: "highlight", label: "Highlight for 10 seconds", icon: "clock" },
-  { id: "arrow", label: "Arrow", icon: "arrow" },
-  { id: "box", label: "Box", icon: "box" },
-];
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 const time = (at: number) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
@@ -137,7 +131,7 @@ export function SnapBar() {
   });
   createEffect(() => {
     void [prefs().snap_color, prefs().snap_pen];
-    void pushDraw().catch(() => {});
+    void untrack(pushDraw).catch(() => {});
   });
   const ready = () => !!snap.check?.screenshot;
   const busy = () => !!snap.working || !!snap.countdown;
@@ -148,7 +142,7 @@ export function SnapBar() {
         <Show when={pendingCapture()}>
           {(item) => <>
             <span class="snap-note">Upload failed · local copy until {new Date(item().expires).toLocaleTimeString()}</span>
-            <button class="btn small primary" disabled={busy()} onClick={() => void retryCapture()}>{item().send ? "Retry and send" : "Retry upload"}</button>
+            <button class="btn small primary" disabled={busy()} onClick={() => void retryCapture()}>{item().delivery?.send && !item().delivery?.keepOnly ? "Retry and send" : "Retry upload"}</button>
             <button class="btn small" disabled={busy()} onClick={() => discardPending()}>Discard local copy</button>
           </>}
         </Show>
@@ -201,14 +195,14 @@ export function SnapBar() {
             >
               <Icon name="pencil" size={15} />
             </button>
-            <For each={TOOLS}>
+            <For each={drawTools}>
               {(t) => (
                 <button
                   classList={{ "icon-btn": true, small: true, sel: snap.tool === t.id }}
                   aria-pressed={snap.tool === t.id}
                   disabled={!snap.target}
                   onClick={() => setTool(t.id)}
-                  title={t.label}
+                  title={`${t.label} (${t.key})`}
                   aria-label={t.label}
                 >
                   <Icon name={t.icon} size={14} />
@@ -235,8 +229,8 @@ export function SnapBar() {
               class="icon-btn small"
               disabled={!snap.target}
               onClick={() => overlayCommand("clear")}
-              title="Clear the drawing"
-              aria-label="Clear the drawing"
+              title="Clear all drawings (C)"
+              aria-label="Clear all drawings"
             >
               <Icon name="trash" size={14} />
             </button>
@@ -255,7 +249,7 @@ export function SnapBar() {
               fallback={<>
                 <Show when={st.sessions[snap.sid ?? ""]?.view === "chat"}>
                   <button class="btn small primary" disabled={!snap.target || busy() || !!pendingCapture() || !snap.check?.record}
-                    title="On stop, send frames and transcribed narration to this chat, then delete the video"
+                    title="Send frames, the MP4 path and optional narration to chat. Keep the video until the session is settled."
                     onClick={() => void record(mic(),true)}>Record for agent</button>
                 </Show>
                 <button
@@ -270,7 +264,7 @@ export function SnapBar() {
               </>
               }
             >
-              <span class="snap-note">Recording visible area · {snap.windows.find(w => w.id === snap.target)?.title} · Keep it uncovered</span>
+              <span class="snap-note">Draw with the pencil · Move to the bottom for tools · Recording visible area · {snap.windows.find(w => w.id === snap.target)?.title} · Keep it uncovered</span>
               <RecordingControls />
             </Show>
           </div>

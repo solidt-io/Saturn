@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 import { stripDisplayedPlanMarkdown } from "./proposedPlanText.ts";
 import { describe, expect, it } from "bun:test";
 

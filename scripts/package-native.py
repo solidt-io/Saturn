@@ -61,7 +61,6 @@ def package(stage, binaries, mode, version=None):
         "install.py": ROOT / "packaging/native/install.py",
         "README.md": ROOT / "packaging/native/README.md",
         "LICENSE": ROOT / "LICENSE",
-        "LICENSE-T3": ROOT / "LICENSE-T3",
         "licenses/OFL.txt": DESKTOP / "assets/fonts/OFL.txt",
         "licenses/DejaVu.txt": DESKTOP / "assets/fonts/DejaVu-LICENSE.txt",
         **{

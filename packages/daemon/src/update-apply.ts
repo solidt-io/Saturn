@@ -1,13 +1,18 @@
 /** Detached `saturn update --apply` / `--apply-rollback` for the Bun daemon. */
 import { saturnPaths } from "./home.ts";
-import { apply, parseChannel, rollback, updateSettings } from "./updates.ts";
+import { applyLocal, apply, parseChannel, rollback, updateSettings } from "./updates.ts";
 import { readConfig } from "./config.ts";
 
 const paths = saturnPaths();
 const args = process.argv.slice(2);
 
 try {
-  if (args[0] === "update" && args[1] === "--apply-rollback") {
+  if (args[0] === "update" && args[1] === "--local") {
+    if (args.length > 3 || args[2]?.startsWith("-")) throw new Error("usage: saturn update --local [dir]");
+    const restarted = applyLocal(paths, args[2] ?? process.cwd());
+    console.log(restarted ? "Installed and restarted saturnd." : "Installed. Restart saturnd to switch.");
+    console.log("Reopen Saturn to load the new desktop.");
+  } else if (args[0] === "update" && args[1] === "--apply-rollback") {
     rollback(paths);
   } else if (args[0] === "update" && args[1] === "--apply") {
     const channel = parseChannel(args.slice(2).join(" "));

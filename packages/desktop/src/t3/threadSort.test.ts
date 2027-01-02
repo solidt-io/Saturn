@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 import { describe, expect, it } from "bun:test";
 import { planPinnedReorder } from "./threadSort.ts";
 import { generateSpreadPinOrderKeys, pinOrderKeyBetween } from "./pinOrderKey.ts";

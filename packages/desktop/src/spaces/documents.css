@@ -7,7 +7,7 @@
   min-height: 0;
   color: var(--text);
   background: var(--content);
-  --paper: min(760px, 100%);
+  --docs-width: min(760px, 100%);
   --rule: 1px solid var(--sep);
 }
 .docs-head,
@@ -155,7 +155,7 @@
 }
 .docs-paper {
   margin: auto;
-  max-width: var(--paper);
+  max-width: var(--docs-width);
   overflow-wrap: anywhere;
   user-select: text;
 }

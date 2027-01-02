@@ -55,7 +55,9 @@ Saturn ships two open-source release channels:
 - **Nightly (`nightly`)** — fast, frequent automated builds published from `main` whenever CI passes (`typecheck`, unit tests, and Chromium e2e).
 - **Stable (`vX.Y.Z`)** — manually promoted from a verified nightly build once features are tested and settled.
 
-Switch channels any time from **Updates** in the app or via `saturn update --channel nightly|stable`.
+Switch channels from **Updates** or run `saturn update nightly` or `saturn update stable`.
+
+For local development, run `saturn update --local` inside a trusted Saturn checkout or pass its path as `saturn update --local /path/to/saturn`. This builds the working tree including uncommitted changes, checks desktop startup in Chromium, saves the previous install for rollback and restarts the managed daemon. Finish active terminal work first and reopen the desktop afterwards. The configured channel stays unchanged. A later channel update replaces the local build.
 
 ## Documentation
 
@@ -89,4 +91,4 @@ Saturn is a TypeScript/Bun monorepo:
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Upstream T3 Code portions are under [LICENSE-T3](LICENSE-T3).
+MIT, see [LICENSE](LICENSE).

@@ -10,7 +10,7 @@ module.exports = {
     version: process.env.SPACES_VERSION || "0.1.0-preview.1",
   },
   files: ["spaces-main.cjs", { from: "../../packages/desktop/dist-spaces", to: "web", filter: ["**/*"] }],
-  extraResources: [{ from: "../../", to: "licenses", filter: ["LICENSE", "LICENSE-T3"] }],
+  extraResources: [{ from: "../../", to: "licenses", filter: ["LICENSE"] }],
   npmRebuild: false,
   publish: null,
   linux: { executableName: "saturn-spaces", target: ["AppImage"], category: "Office" },

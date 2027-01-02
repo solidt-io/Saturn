@@ -25,6 +25,7 @@ import {
   captureSavePng,
   captureShoot,
   captureStop,
+  captureStroke,
   captureWindows,
   findOverlay,
   findTarget,
@@ -142,6 +143,9 @@ function startStaticServer(distDir: string): Promise<string> {
 }
 
 let mainWindow: BrowserWindow | null = null;
+let captureTarget: string | null = null;
+let overlayOpening: Promise<void> | null = null;
+let drawRevision = 0;
 let overlayWindow: BrowserWindow | null = null;
 let overlayPlaced: { over: string; under: string } | null = null;
 let overlayPoll: ReturnType<typeof setInterval> | null = null;
@@ -158,8 +162,14 @@ function pickScript(): string {
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 }
 
+function annotateScript(): string {
+  const file = join(__dirname, "../electron/annotate.js");
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+}
+
 function sendEvent(name: string, value: unknown): void {
-  mainWindow?.webContents.send("saturn:event", name, value);
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+  mainWindow.webContents.send("saturn:event", name, value);
 }
 
 function overlayEval(payload: Record<string, unknown>): void {
@@ -170,15 +180,15 @@ function overlayEval(payload: Record<string, unknown>): void {
 }
 
 function closeOverlay(): void {
+  overlayOpening = null;
   if (overlayPoll) {
     clearInterval(overlayPoll);
     overlayPoll = null;
   }
   overlayPlaced = null;
-  if (overlayWindow && !overlayWindow.isDestroyed()) {
-    overlayWindow.destroy();
-  }
+  const win = overlayWindow;
   overlayWindow = null;
+  if (win && !win.isDestroyed()) win.destroy();
 }
 
 function setOverlayInteractive(on: boolean): void {
@@ -202,6 +212,7 @@ function setOverlayInteractive(on: boolean): void {
     } catch {
       // ignore on platforms without setShape
     }
+    if (captureTarget?.startsWith("screen:")) overlayWindow.hide();
     if (overlayPlaced) focusWindow(overlayPlaced.under);
   }
 }
@@ -275,7 +286,6 @@ async function openOverlay(targetId: string): Promise<void> {
   win.webContents.on("before-input-event", (_event, input) => {
     if (input.type === "keyDown" && input.key === "Escape") {
       setOverlayInteractive(false);
-      win.hide();
       sendEvent("capture", { event: "escape" });
     }
   });
@@ -288,7 +298,14 @@ async function openOverlay(targetId: string): Promise<void> {
   overlayWindow = win;
   await win.loadURL(`${uiBaseUrl}/overlay.html`);
 
+  await positionOverlay(win, targetId);
+}
+
+// Wayland assigns a new window address after hide/show, even on the same display.
+async function positionOverlay(win: BrowserWindow, targetId: string): Promise<void> {
+  const under = findTarget(targetId);
   const overAddr = await findOverlay(3000);
+  if (overlayWindow !== win || win.isDestroyed()) return;
   if (!overAddr) {
     closeOverlay();
     throw new Error("The overlay did not show up.");
@@ -303,8 +320,9 @@ async function openOverlay(targetId: string): Promise<void> {
   overlayPlaced = { over: overAddr, under: under.address };
 
   let last = JSON.stringify([under.at, under.size, under.workspace.id]);
+  if (overlayPoll) clearInterval(overlayPoll);
   overlayPoll = setInterval(() => {
-    if (!overlayWindow || overlayWindow.isDestroyed() || !overlayPlaced) return;
+    if (!overlayWindow || overlayWindow.isDestroyed() || !overlayWindow.isVisible() || !overlayPlaced) return;
     try {
       const c = findTarget(overlayPlaced.under);
       const now = JSON.stringify([c.at, c.size, c.workspace.id]);
@@ -445,18 +463,39 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
     }
     case "captureOverlay": {
       const target = params.target;
-      if (!target || target === "null") {
+      // A full-display Wayland window can swallow input even with ignoreMouseEvents.
+      // Screen capture uses the display directly. Only drawing needs an overlay.
+      drawRevision++;
+      captureTarget = typeof target === "string" && target !== "null" ? target : null;
+      if (!captureTarget || captureTarget.startsWith("screen:")) {
         closeOverlay();
         return null;
       }
-      await openOverlay(String(target));
+      await openOverlay(captureTarget);
       return null;
     }
     case "captureDraw": {
       const on = Boolean(params.draw);
+      const revision = ++drawRevision;
+      if (on && captureTarget && !overlayOpening) {
+        if (!overlayWindow) overlayOpening = openOverlay(captureTarget);
+        else if (!overlayWindow.isVisible() && hasHyprland()) {
+          overlayWindow.show();
+          overlayOpening = positionOverlay(overlayWindow, captureTarget);
+        }
+      }
+      try {
+        if (overlayOpening) await overlayOpening;
+      } catch (error) {
+        if (revision !== drawRevision) return null;
+        closeOverlay();
+        throw error;
+      }
+      if (revision !== drawRevision) return null;
+      overlayOpening = null;
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         setOverlayInteractive(on);
-        overlayEval(params);
+        overlayEval({ ...params, recording: isRecording(), bare: isRecording() });
       }
       return null;
     }
@@ -487,9 +526,14 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       overlayEval({ bare: true });
       await new Promise((r) => setTimeout(r, 150));
       try {
-        await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone));
+        await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone), () => {
+          drawRevision++;
+          closeOverlay();
+          sendEvent("capture", { event: "stop" });
+        });
+        overlayEval({ bare: true, recording: true });
       } catch (e) {
-        overlayEval({ bare: false });
+        closeOverlay();
         throw e;
       }
       return null;
@@ -498,10 +542,9 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       try {
         return await captureStop();
       } finally {
-        overlayEval({ bare: false, draw: false });
-        setOverlayInteractive(false);
-        if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
-        mainWindow?.focus();
+        drawRevision++;
+        closeOverlay();
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.focus();
       }
     }
     case "captureRead":
@@ -557,6 +600,62 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
         if (id && pickingId === id) {
           await view.webContents.executeJavaScript(`window.__saturnReview?.(${id})`).catch(() => {});
         }
+      } else if (op === "annotate") {
+        const js = annotateScript();
+        if (js) await view.webContents.executeJavaScript(js).catch(() => {});
+        if (typeof params.fontBase64 === "string" && params.fontBase64) {
+          await view.webContents
+            .executeJavaScript(`window.__saturnAnnotate?.font("SaturnExcalifont", ${JSON.stringify(params.fontBase64)})`)
+            .catch(() => {});
+        }
+        const cfg = {
+          ...(typeof params.active === "boolean" ? { active: params.active } : {}),
+          ...(typeof params.tool === "string" ? { tool: params.tool } : {}),
+          ...(typeof params.color === "string" ? { color: params.color } : {}),
+          ...(typeof params.sizeIdx === "number" ? { sizeIdx: params.sizeIdx } : {}),
+          ...(typeof params.eraserIdx === "number" ? { eraserIdx: params.eraserIdx } : {}),
+        };
+        await view.webContents.executeJavaScript(`window.__saturnAnnotate?.configure(${JSON.stringify(cfg)})`).catch(() => {});
+        if (params.active === true) view.webContents.focus();
+      } else if (op === "annotateAction") {
+        const action = String(params.action ?? "");
+        const js = annotateScript();
+        if (js) await view.webContents.executeJavaScript(js).catch(() => {});
+        if (action === "undo" || action === "redo" || action === "clear") {
+          await view.webContents.executeJavaScript(`window.__saturnAnnotate?.${action}()`).catch(() => {});
+        } else if (action === "capture") {
+          try {
+            const meta = (await view.webContents.executeJavaScript(`window.__saturnAnnotate?.prepareCapture()`)) as {
+              url: string;
+              title: string;
+              markCount: number;
+              comments: { index: number; note: string; pick: unknown }[];
+            } | null;
+            await new Promise((r) => setTimeout(r, 80));
+            const img = await view.webContents.capturePage();
+            const file = captureSavePng(img.toPNG());
+            await view.webContents.executeJavaScript(`window.__saturnAnnotate?.clear(); window.__saturnAnnotate?.configure({ active: false });`).catch(() => {});
+            sendEvent("browser", {
+              event: "annotateCapture",
+              url: meta?.url ?? view.webContents.getURL(),
+              title: meta?.title ?? view.webContents.getTitle(),
+              markCount: meta?.markCount ?? 0,
+              comments: meta?.comments ?? [],
+              includeMetadata: params.includeMetadata !== false,
+              file,
+            });
+          } catch (err) {
+            sendEvent("browser", {
+              event: "annotateCapture",
+              url: view.webContents.getURL(),
+              title: view.webContents.getTitle(),
+              markCount: 0,
+              comments: [],
+              includeMetadata: params.includeMetadata !== false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
       } else if (op === "clear") {
         await view.webContents.session.clearStorageData();
       }
@@ -581,6 +680,15 @@ async function createWindow(): Promise<void> {
     },
   });
   mainWindow.setMenuBarVisibility(false);
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+    if (isRecording()) void captureStop().catch(() => {});
+    closeOverlay();
+  });
+  mainWindow.webContents.on("context-menu", (event, params) => {
+    if (event.defaultPrevented || !params.selectionText) return;
+    Menu.buildFromTemplate([{ role: "copy" }]).popup();
+  });
 
   ipcMain.on("saturn:browser-ipc", async (_event, raw: string) => {
     let msg: Record<string, unknown>;
@@ -590,7 +698,7 @@ async function createWindow(): Promise<void> {
       return;
     }
     const ev = String(msg.event ?? "");
-    if (ev === "key") {
+    if (ev === "key" || ev === "annotateState") {
       sendEvent("browser", msg);
       return;
     }
@@ -622,7 +730,12 @@ async function createWindow(): Promise<void> {
   ipcMain.on("saturn:ipc", async (event, raw: string) => {
     if (overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents) {
       try {
-        sendEvent("capture", JSON.parse(raw));
+        const message = JSON.parse(raw);
+        if (message.event === "stroke") {
+          const win = overlayWindow;
+          await captureStroke();
+          if (overlayWindow === win) overlayEval({ captured: message.id });
+        } else sendEvent("capture", message);
       } catch {
         // ignore
       }
@@ -636,9 +749,9 @@ async function createWindow(): Promise<void> {
     }
     try {
       const value = await handleIpc(req.method, req.params ?? {});
-      event.sender.send("saturn:reply", req.id, true, value);
+      if (!event.sender.isDestroyed()) event.sender.send("saturn:reply", req.id, true, value);
     } catch (error) {
-      event.sender.send("saturn:reply", req.id, false, error instanceof Error ? error.message : String(error));
+      if (!event.sender.isDestroyed()) event.sender.send("saturn:reply", req.id, false, error instanceof Error ? error.message : String(error));
     }
   });
 

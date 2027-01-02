@@ -31,6 +31,9 @@ units=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 cd "$repo"
 bun install --frozen-lockfile
 bun run build
+if [ "${SATURN_SKIP_SMOKE:-0}" != "1" ]; then
+  bun --filter @saturn/desktop smoke
+fi
 
 mkdir -p "$dest" "$bin" "$units" "$data/applications"
 
@@ -38,7 +41,7 @@ mkdir -p "$dest" "$bin" "$units" "$data/applications"
 rm -rf "$dest/app.new" "$dest/ui.new"
 mkdir -p "$dest/app.new/bin" "$dest/app.new/packages/desktop"
 
-cp -a package.json bun.lock tsconfig.base.json "$dest/app.new/"
+cp -a package.json bun.lock tsconfig.base.json LICENSE "$dest/app.new/"
 cp -a packages/daemon packages/cli packages/protocol "$dest/app.new/packages/"
 cp -a packages/desktop/package.json packages/desktop/dist packages/desktop/dist-electron packages/desktop/electron "$dest/app.new/packages/desktop/"
 cp -a node_modules "$dest/app.new/node_modules"
@@ -89,9 +92,9 @@ mv "$dest/ui.new" "$dest/ui"
 commit=$(git -C "$repo" rev-parse HEAD 2>/dev/null || true)
 if [ -n "$commit" ]; then
   time=$(git -C "$repo" log -1 --format=%ct HEAD)
-  dirty=$([ -n "$(git -C "$repo" status --porcelain --untracked-files=no)" ] && echo true || echo false)
+  dirty=$([ -n "$(git -C "$repo" status --porcelain --untracked-files=normal)" ] && echo true || echo false)
   ref=${SATURN_UPDATE_REF:-$(git -C "$repo" symbolic-ref --short -q HEAD || echo "$commit")}
-  printf '{"commit":"%s","time":%s,"dirty":%s,"ref":"%s"}\n' "$commit" "$time" "$dirty" "$ref" >"$dest/app.json"
+  bun -e 'const [commit,time,dirty,ref] = process.argv.slice(1); console.log(JSON.stringify({commit,time:Number(time),dirty:dirty==="true",ref}))' "$commit" "$time" "$dirty" "$ref" >"$dest/app.json"
 fi
 
 cat >"$bin/saturn" <<EOF
@@ -133,7 +136,7 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user daemon-reload || true
   if systemctl --user is-active --quiet saturnd; then
     systemctl --user enable saturnd || true
-    echo "saturnd keeps running the old build; 'systemctl --user restart saturnd' switches."
+    [ -n "${SATURN_UPDATE_REF:-}" ] || echo "saturnd keeps running the old build; 'systemctl --user restart saturnd' switches."
   else
     systemctl --user enable --now saturnd || true
   fi

@@ -1,5 +1,5 @@
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
@@ -21,6 +21,7 @@ export interface CaptureCheck {
 }
 
 export interface CaptureFile {
+  drawings?: { ms: number; file: string | null }[];
   file: string;
   size: number;
   kind: "image" | "video";
@@ -278,7 +279,37 @@ function safeCapturePath(file: string): string {
   return join(CAPTURE_DIR, file);
 }
 
-let activeRec: { child: ChildProcess; path: string; finished: boolean; stderr: string } | null = null;
+interface Recording {
+  child: ChildProcess;
+  path: string;
+  finished: boolean;
+  stderr: string;
+  started: number;
+  region: string;
+  scale: number;
+  drawings: Promise<{ ms: number; file: string | null }>[];
+}
+let activeRec: Recording | null = null;
+
+// Capture the same region as wf-recorder at pen-up, before a later stroke or clear.
+// The timestamp remains usable for video extraction if the compositor misses the grab.
+export async function captureStroke(): Promise<void> {
+  const rec = activeRec;
+  if (!rec) return;
+  const ms = Math.round(performance.now() - rec.started);
+  const path = rec.path + ".stroke-" + rec.drawings.length + ".jpg";
+  const pending = new Promise<{ ms: number; file: string | null }>(resolve => {
+    // Let Chromium submit the final pointer-up paint to Wayland before grim reads it.
+    setTimeout(() => {
+      execFile("grim", ["-t", "jpeg", "-q", "88", "-s", String(rec.scale), "-g", rec.region, path],
+        { timeout: 5000 }, error => {
+          resolve({ ms, file: error ? null : basename(path) });
+        });
+    }, 50);
+  });
+  rec.drawings.push(pending);
+  await pending;
+}
 
 export function captureCheck(): CaptureCheck {
   const h = hasHyprland();
@@ -339,7 +370,7 @@ export function captureShoot(target: string): CaptureFile {
   return capturedFile(path, "image");
 }
 
-export async function captureRecord(target: string, fps: number, microphone: boolean): Promise<void> {
+export async function captureRecord(target: string, fps: number, microphone: boolean, onExit: () => void): Promise<void> {
   const wfBin = findBin("wf-recorder");
   if (!wfBin) {
     throw new Error("Snapshots need wf-recorder. They work on Hyprland, with grim for screenshots and wf-recorder for recordings.");
@@ -357,7 +388,10 @@ export async function captureRecord(target: string, fps: number, microphone: boo
   args.push("-y", "--no-damage", "-g", geometry(c), "-r", String(clampedFps), "-f", path);
 
   const child = spawn(wfBin, args, { stdio: ["ignore", "ignore", "pipe"] });
-  const rec = { child, path, finished: false, stderr: "" };
+  const rec: Recording = {
+    child, path, finished: false, stderr: "", started: performance.now(), region: geometry(c),
+    scale: Math.min(mon.scale, 1800 / Math.max(...c.size)), drawings: [],
+  };
   child.stderr?.on("data", (chunk: Buffer) => {
     const text = chunk.toString("utf8");
     rec.stderr += text;
@@ -365,7 +399,7 @@ export async function captureRecord(target: string, fps: number, microphone: boo
   });
 
   await new Promise((r) => setTimeout(r, 400));
-  if (child.exitCode !== null) {
+  if (child.exitCode !== null || child.signalCode !== null) {
     const last =
       rec.stderr
         .split("\n")
@@ -375,6 +409,9 @@ export async function captureRecord(target: string, fps: number, microphone: boo
     throw new Error(`wf-recorder failed: ${last}`);
   }
   activeRec = rec;
+  child.once("exit", () => {
+    if (activeRec === rec) onExit();
+  });
 }
 
 export async function captureStop(): Promise<CaptureFile> {
@@ -390,7 +427,7 @@ export async function captureStop(): Promise<CaptureFile> {
 
   const deadline = Date.now() + 6000;
   let finishedAt: number | null = null;
-  while (rec.child.exitCode === null) {
+  while (rec.child.exitCode === null && rec.child.signalCode === null) {
     if (rec.finished && finishedAt === null) finishedAt = Date.now();
     if (Date.now() > deadline || (finishedAt !== null && Date.now() - finishedAt > 300)) {
       try {
@@ -412,7 +449,7 @@ export async function captureStop(): Promise<CaptureFile> {
     if (existsSync(rec.path)) rmSync(rec.path, { force: true });
     throw new Error("The recording is empty. Check that the selected target is visible and try again.");
   }
-  return capturedFile(rec.path, "video");
+  return { ...capturedFile(rec.path, "video"), drawings: await Promise.all(rec.drawings) };
 }
 
 export function captureRead(file: string, offset: number, length: number): { data: string; eof: boolean } {
@@ -429,5 +466,10 @@ export function captureRead(file: string, offset: number, length: number): { dat
 
 export function captureDiscard(file: string): void {
   const path = safeCapturePath(file);
-  if (existsSync(path)) rmSync(path, { force: true });
+  if (file.endsWith(".mp4") && existsSync(CAPTURE_DIR)) {
+    for (const entry of readdirSync(CAPTURE_DIR)) {
+      if (entry.startsWith(file + ".stroke-") && entry.endsWith(".jpg")) rmSync(join(CAPTURE_DIR, entry), { force: true });
+    }
+  }
+  rmSync(path, { force: true });
 }

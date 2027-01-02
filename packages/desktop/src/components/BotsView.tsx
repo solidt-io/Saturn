@@ -1,3 +1,4 @@
+import { AgentAvatar } from "./AgentAvatar.tsx";
 import { ModelPicker } from "./ModelPicker.tsx";
 import { pinBot, pinned, selectedBot, selectBot, refreshPins } from "../botPins.ts";
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from "solid-js";
@@ -6,11 +7,16 @@ import { callOn, currentProject, machineOf, openSession, setSt, st, toast } from
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Icon, PageTitle } from "../ui/Icon.tsx";
 
+const setupTask = "Save your job in your notes and wait for my first assignment. Do not start work yet.";
 export function BotsView() {
   const [host, setHost] = createSignal(selectedBot()?.host ?? machineOf(currentProject()?.id) ?? "");
   createEffect(() => {
     const pin = selectedBot();
-    if (pin) { setHost(pin.host); setDraft(undefined); }
+    if (pin) {
+      setHost(pin.host);
+      setDraft(undefined);
+      if (!pin.id) create();
+    }
   });
   onCleanup(() => selectBot(undefined));
   const [draft, setDraft] = createSignal<BotProfile>();
@@ -26,6 +32,13 @@ export function BotsView() {
     machine,
     list: await callOn(machine || null, "bots.list", {}),
   }));
+  createEffect(()=>{
+    const target=selectedBot();
+    if (target?.edit && bots()?.machine===target.host) {
+      const match=bots()?.list.find(b=>b.id===target.id);
+      if (match) { selectBot({...target,edit:false}); queueMicrotask(()=>setDraft(match)); }
+    }
+  });
   const timer = setInterval(() => {
     if (!draft() && !busy() && !document.querySelector(".bot-card :focus")) void refetch();
   }, 30000);
@@ -45,17 +58,22 @@ export function BotsView() {
     }
   }
   function create() {
-    const project = projects().find((p) => p.id === currentProject()?.id) ?? projects()[0];
     selectBot(undefined);
-    setDraft(newBot(project?.id ?? "", agents()[0]?.name ?? ""));
+    setDraft({...newBot("scratch", agents()[0]?.name ?? ""), persistent:true, avatar:Math.floor(Math.random()*6)});
   }
-  /** A bot keeps its project, but one that was an orchestrator has none yet. */
   const fixed = () => bots()?.list.some((b) => b.id === draft()?.id && !b.orchestrator);
-  const setOrchestrator = (on: boolean) => {
+  function changeMode(mode:string) {
     const d = draft()!;
-    const known = projects().some((x) => x.id === d.projectId);
-    patch(on ? { orchestrator: true, instructions: d.instructions || "Coordinate work across projects, monitor active threads, and flag decisions that need my input.", name: d.name || orchestratorName } : { orchestrator: false, projectId: known ? d.projectId : (projects()[0]?.id ?? "") });
-  };
+    const persistent = mode==="persistent";
+    const orchestrator = mode==="orchestrator";
+    const project = projects().find(p=>p.id===d.projectId) ?? projects().find(p=>p.id===currentProject()?.id) ?? projects()[0];
+    patch({
+      persistent, orchestrator,
+      projectId:orchestrator ? "" : persistent && !d.id ? "scratch" : project?.id ?? "",
+      name:orchestrator ? d.name || orchestratorName : d.name===orchestratorName ? "" : d.name,
+      intervalHours:persistent ? d.intervalHours : 0,
+    });
+  }
   const patch = (change: Partial<BotProfile>) => setDraft((d) => d && { ...d, ...change });
 
   function Card(p: { bot: Bot }) {
@@ -64,9 +82,10 @@ export function BotsView() {
     const task = () => tasks()[key] ?? "";
     const setTask = (value: string) => setTasks((old) => ({ ...old, [key]: value }));
     const latest = () => st.sessions[b.threads[0]];
+    const retry = () => b.persistent && !b.threads.length;
     const run = () =>
       act(async () => {
-        const session = await callOn(host() || null, "bots.run", { id: b.id, task: task() });
+        const session = await callOn(host() || null, "bots.run", { id: b.id, task: retry()?setupTask:task() });
         setTask("");
         setSt("sessions", session.id, session);
         openSession(session.id);
@@ -75,8 +94,8 @@ export function BotsView() {
       if (
         await confirmSheet({
           title: "Delete " + b.name + "?",
-          body: "Removes the bot, memory and schedule. Existing threads remain.",
-          ok: "Delete bot",
+          body: "Removes the agent, memory and schedule. Existing threads remain.",
+          ok: "Delete agent",
           danger: true,
         })
       )
@@ -115,7 +134,7 @@ export function BotsView() {
         <div class="bot-copy">{b.instructions}</div>
         <Show when={b.wikiPage}><div class="hint">LLM Wiki · {b.wikiPage}</div></Show>
         <div class="hint">
-          {botSchedules.find((x) => x.hours === b.intervalHours)?.label}
+          {b.intervalHours===0.5 ? "Every 30 minutes" : botSchedules.find((x) => x.hours === b.intervalHours)?.label}
           {b.nextRun ? " · Next " + new Date(b.nextRun).toLocaleString() : ""}
           {b.lastRun ? " · Last " + new Date(b.lastRun).toLocaleString() : ""}
         </div>
@@ -127,7 +146,7 @@ export function BotsView() {
           rows={3}
           value={task()}
           onInput={(e) => setTask(e.currentTarget.value)}
-          placeholder={b.task || "Give this bot a task…"}
+          placeholder={b.task || "Give this agent a task…"}
         />
         <div class="section-head">
           <Show when={latest()}>
@@ -137,10 +156,10 @@ export function BotsView() {
           </Show>
           <button
             class="btn primary"
-            disabled={busy() || !(task().trim() || b.task.trim()) || latest()?.status === "running"}
+            disabled={busy() || !(retry() || task().trim() || b.task.trim()) || !!st.live[b.threads[0]]?.busy}
             onClick={run}
           >
-            {latest()?.status === "running" ? "Working…" : "Run bot"}
+            {!!st.live[b.threads[0]]?.busy ? "Working…" : retry() ? "Retry setup" : b.persistent ? "Send task" : "Run agent"}
           </button>
         </div>
       </article>
@@ -151,21 +170,22 @@ export function BotsView() {
     <div class="page">
       <div class="page-head">
         <div>
-          <PageTitle icon="sparkle">Bots</PageTitle>
+          <PageTitle icon="sparkle">Agents</PageTitle>
           <Show when={selectedBot()}>
             <button class="linkish" onClick={() => selectBot(undefined)}>
-              Show all bots
+              Show all agents
             </button>
           </Show>
-          <p class="page-sub">A bot works in one project with its own instructions and memory. An orchestrator works across all your sessions.</p>
+          <p class="page-sub">Manage your agents and pin them to the sidebar.</p>
         </div>
         <select
-          aria-label="Bot machine"
-          disabled={busy() || !!draft()}
+          aria-label="Agent machine"
+          disabled={busy() || (!!draft() && (!draft()?.persistent || !!draft()?.id))}
           value={host()}
           onChange={(e) => {
             selectBot(undefined);
             setHost(e.currentTarget.value);
+            if(draft()) patch({projectId:"scratch",agent:agents()[0]?.name??"",model:""});
           }}
         >
           <option value="">{st.hello?.machine ?? "This machine"}</option>
@@ -173,12 +193,12 @@ export function BotsView() {
         </select>
         <Show when={!draft()}>
           <button class="btn primary" disabled={busy() || !agents().length} onClick={create}>
-            New bot
+            New agent
           </button>
         </Show>
       </div>
       <Show when={!agents().length}>
-        <p class="muted">Install a chat agent on this machine to create a bot.</p>
+        <p class="muted">Install a chat agent on this machine to create an agent.</p>
       </Show>
       <Show
         when={draft()}
@@ -187,7 +207,7 @@ export function BotsView() {
             <div class="groups bot-grid">
               <For
                 each={bots()?.machine === host() ? bots()?.list.filter((b) => !selectedBot() || selectedBot()?.id === b.id) : []}
-                fallback={<p class="muted">{bots.loading ? "Loading…" : "No bots on this machine yet."}</p>}
+                fallback={<p class="muted">{bots.loading ? "Loading…" : "No agents on this machine yet."}</p>}
               >
                 {(bot) => <Card bot={bot} />}
               </For>
@@ -201,20 +221,54 @@ export function BotsView() {
             onSubmit={(e) => {
               e.preventDefault();
               void act(async () => {
-                const saved = await callOn(host() || null, "bots.save", d());
-                if (pinned(host(), saved.id) || (saved.orchestrator && !d().id)) pinBot(host(), saved, true);
+                let profile = d();
+                const setup = profile.persistent && !profile.id;
+                if (setup && profile.projectId==="scratch") {
+                  const workspace = await callOn(host() || null,"projects.create",{name:"Agent "+profile.name.trim()});
+                  profile = {...profile, projectId:workspace.id};
+                  setDraft(profile);
+                }
+                const saved = await callOn(host() || null, "bots.save", profile);
+                if (setup || pinned(host(), saved.id) || (saved.orchestrator && !d().id)) pinBot(host(), saved, true);
                 setDraft(undefined);
+                if (setup) {
+                  selectBot({host:host(),id:saved.id,name:saved.name});
+                  await refetch();
+                  const thread = await callOn(host() || null,"bots.run",{id:saved.id,task:setupTask});
+                  setSt("sessions",thread.id,thread);
+                  openSession(thread.id);
+                }
               });
             }}
           >
-            <h2>{d().id ? "Edit bot" : "New bot"}</h2>
+            <h2>{d().id ? "Edit agent" : "Add agent"}</h2>
+            <Show when={!d().id}>
+              <label>Agent type
+                <select value={d().orchestrator ? "orchestrator" : d().persistent ? "persistent" : "task"} onChange={e=>changeMode(e.currentTarget.value)}>
+                  <option value="persistent">Persistent · one ongoing thread</option>
+                  <option value="task" disabled={!projects().length}>New thread per task</option>
+                  <option value="orchestrator">Orchestrator for all sessions</option>
+                </select>
+              </label>
+            </Show>
+            <Show when={d().persistent}>
+              <Show when={!d().id}>
+                <label>Start from a role
+                  <select onChange={e=>{
+                    const role=e.currentTarget.value;
+                    if(role) patch({name:role,instructions:role==="Reviewer"?"Review changes for regressions and missing tests. Report findings with file locations.":role==="Planner"?"Break requests into milestones and track decisions and blockers.":"Summarize new issues, identify duplicates and suggest priorities. Draft replies for review."});
+                  }}>
+                    <option value="">Custom</option><option>Reviewer</option><option>Planner</option><option>Triage</option>
+                  </select>
+                </label>
+              </Show>
+              <div class="skill-actions">Avatar <For each={[0,1,2,3,4,5]}>{i=>
+                <button type="button" class="avatar-choice" aria-label={"Avatar "+(i+1)} aria-pressed={i===d().avatar} onClick={()=>patch({avatar:i})}><AgentAvatar index={i}/></button>
+              }</For></div>
+            </Show>
             <label>
               Name
               <input required value={d().name} placeholder="Release reviewer" onInput={(e) => patch({ name: e.currentTarget.value })} />
-            </label>
-            <label class="bot-check">
-              <input type="checkbox" checked={!!d().orchestrator} disabled={!projects().length && d().orchestrator} onChange={(e) => setOrchestrator(e.currentTarget.checked)} />
-              Orchestrator for all sessions
             </label>
             <Show when={d().orchestrator}>
               <p class="hint">
@@ -226,16 +280,18 @@ export function BotsView() {
               <label>
                 Project
                 <select required disabled={fixed()} value={d().projectId} onChange={(e) => patch({ projectId: e.currentTarget.value })}>
+                  <Show when={d().persistent && !d().id}><option value="scratch">No project · own folder</option></Show>
                   <For each={projects()}>{(p) => <option value={p.id}>{p.name}</option>}</For>
                 </select>
               </label>
             </Show>
+            <Show when={!d().persistent || !d().id} fallback={<p class="hint">Change the model in the agent’s thread.</p>}>
             <div>Agent and model
               <ModelPicker agents={agents()} agent={d().agent} model={d().model} effort={null} reasoning={false}
                 pickModel={(agent,model) => patch({agent,model})} pickEffort={() => {}} />
-            </div>
+            </div></Show>
             <label>
-              Instructions
+              {d().persistent ? "Job" : "Instructions"}
               <textarea required={!d().orchestrator} rows={3} value={d().instructions} onInput={(e) => patch({ instructions: e.currentTarget.value })} />
             </label>
             <label>
@@ -262,21 +318,34 @@ export function BotsView() {
               Default task
               <textarea rows={2} required={!!d().intervalHours} value={d().task} onInput={(e) => patch({ task: e.currentTarget.value })} />
             </label>
-            <label>
+            <Show when={d().persistent || d().intervalHours}><label>
               Schedule
               <select value={d().intervalHours} onChange={(e) => patch({ intervalHours: Number(e.currentTarget.value) })}>
-                <For each={botSchedules}>{(s) => <option value={s.hours}>{s.label}</option>}</For>
+                <Show when={d().persistent}><option value="0.5">Every 30 minutes</option></Show><For each={botSchedules}>{(s) => <option value={s.hours}>{s.label}</option>}</For>
               </select>
             </label>
+            </Show>
+            <Show when={d().persistent && d().intervalHours}>
+              <div class="skill-actions">
+                <For each={["Sun","Mon","Tue","Wed","Thu","Fri","Sat"]}>{(day,i)=>{
+                  const days=()=>d().weekdays ?? [0,1,2,3,4,5,6];
+                  return <button type="button" class="btn" aria-pressed={days().includes(i())} onClick={()=>patch({weekdays:days().includes(i())?days().filter(x=>x!==i()):[...days(),i()]})}>{day}</button>;
+                }}</For>
+              </div>
+              <div class="skill-actions">Machine hours
+                <input aria-label="Start hour" type="number" min="0" max="23" value={d().startHour??0} onInput={e=>patch({startHour:e.currentTarget.valueAsNumber})}/> to
+                <input aria-label="End hour" type="number" min="1" max="24" value={d().endHour??24} onInput={e=>patch({endHour:e.currentTarget.valueAsNumber})}/>
+              </div>
+            </Show>
             <p class="hint">
-              Runs use Ask permissions. Scheduled runs use your agent plan even when this app is closed, while the machine is online.
+              Runs use Ask permissions. <Show when={d().persistent}>Scheduled runs use your agent plan even when this app is closed, while the machine is online.</Show>
             </p>
             <div class="section-head">
               <button type="button" class="btn" disabled={busy()} onClick={() => setDraft(undefined)}>
                 Cancel
               </button>
               <button class="btn primary" disabled={busy()}>
-                Save bot
+                {d().persistent && !d().id ? "Add agent" : "Save agent"}
               </button>
             </div>
           </form>

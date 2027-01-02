@@ -1,4 +1,4 @@
-// From T3 Code MarkdownCodeBlock.logic.ts (MIT, LICENSE-T3).
+// From T3 Code MarkdownCodeBlock.logic.ts.
 const FENCE_TITLE_ATTR_REGEX =
   /(?:^|\s)(?:title|file(?:name)?)=(?:"(?!\s*")([^"]+)"|'(?!\s*')([^']+)'|([^\s"']\S*))/i;
 const FENCE_FILENAME_CHAR = String.raw`[\p{L}\p{M}\p{N}_@./+$\-]`;

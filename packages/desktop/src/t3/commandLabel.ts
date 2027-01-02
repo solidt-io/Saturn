@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 import {
   SHELL_PROGRAMS,
   SHELL_COMMAND_WRAPPERS,

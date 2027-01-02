@@ -1,3 +1,4 @@
+import { PageTitle } from "./ui/Icon.tsx";
 import { RecentThreads } from "./components/RecentThreads.tsx";
 import { SendToMachine } from "./components/SendToMachine.tsx";
 import { BotsView } from "./components/BotsView.tsx";
@@ -26,10 +27,13 @@ import {
 } from "./state.ts";
 import { handleKey, keyOf, pretty, title } from "./keys.ts";
 import { Sidebar, sessionMenu, statusLabel } from "./components/Sidebar.tsx";
+import { NavigationRail, attentionCount, toggleSidebarCollapsed } from "./components/NavigationRail.tsx";
+import { prefs } from "./prefs.ts";
 import { Inspector } from "./components/Inspector.tsx";
 import { Composer } from "./components/Composer.tsx";
 import { Palette } from "./components/Palette.tsx";
 import { UsageView } from "./components/UsageView.tsx";
+import { SkillsView } from "./components/SkillsView.tsx";
 import { WikiView } from "./components/WikiView.tsx";
 import { SuggestModal } from "./components/SuggestModal.tsx";
 import { SettleModal } from "./components/SettleModal.tsx";
@@ -88,6 +92,14 @@ function TitleBar() {
   };
   return (
     <header class="titlebar">
+      <Show when={prefs().sidebar_collapsed && prefs().nav_position !== "rail"}>
+        <button class="sidebar-reopen" onClick={toggleSidebarCollapsed} title="Show sidebar" aria-label="Show sidebar">
+          <Icon name="sidebar" size={14} />
+          <Show when={attentionCount() > 0}>
+            <span class="reopen-badge">{attentionCount()}</span>
+          </Show>
+        </button>
+      </Show>
       <span class="space-icon"><Icon name={s()?.view==="chat"?"chat":s()?"terminal":"folder"}/></span>
       <Show when={s()} fallback={<div class="tb-title muted">{currentProject()?.name ?? "Saturn"}</div>}>
         <div class="tb-title">
@@ -224,7 +236,18 @@ export function App() {
   });
 
   return (
-    <div class="app" style={{"--space":projectColor(st.view==="board"?taskProject():currentProject()?.id)}} data-sidebar={layout().sidebar} data-inspector={layout().inspector} data-tabs={layout().tabs}>
+    <div
+      class="app"
+      style={{ "--space": prefs().theme_preset === "saturn" ? projectColor(st.view === "board" ? taskProject() : currentProject()?.id) : "var(--acc)" }}
+      data-sidebar={layout().sidebar}
+      data-sidebar-collapsed={prefs().sidebar_collapsed ? "true" : "false"}
+      data-nav-position={prefs().nav_position}
+      data-inspector={layout().inspector}
+      data-tabs={layout().tabs}
+    >
+      <Show when={prefs().nav_position === "rail"}>
+        <NavigationRail />
+      </Show>
       <Sidebar />
       <RecentThreads />
       <div class="main">
@@ -249,7 +272,13 @@ export function App() {
           <Match when={st.view === "usage"}>
             <UsageView />
           </Match>
-          <Match when={st.view === "wiki" || st.view === "skills"}>
+          <Match when={st.view === "skills"}>
+            <div class="page settings narrow-page">
+              <div class="page-head"><PageTitle icon="skills">Skills</PageTitle></div>
+              <SkillsView />
+            </div>
+          </Match>
+          <Match when={st.view === "wiki"}>
             <WikiView />
           </Match>
           <Match when={st.view === "sessions"}>

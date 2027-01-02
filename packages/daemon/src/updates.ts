@@ -530,36 +530,54 @@ function isLink(path: string): boolean {
   }
 }
 
-/** Checks out what the channel points at, runs its scripts/install.sh and restarts saturnd. */
+/** Install the working tree as-is, including edits, without changing its branch or the update channel. */
+export function applyLocal(paths: SaturnPaths, cwd: string): boolean {
+  const dir = git(cwd, ["rev-parse", "--show-toplevel"]);
+  if (!existsSync(join(dir, "packages/daemon/src/main.ts")) || !executable(join(dir, "scripts/install.sh"))) {
+    throw new Error("Expected a Saturn checkout with scripts/install.sh");
+  }
+  const ref = tryGit(dir, ["symbolic-ref", "--short", "-q", "HEAD"]) || "detached";
+  return installBuild(paths, null, () => ({ dir, ref, commit: git(dir, ["rev-parse", "HEAD"]) }));
+}
+
+/** Only the updater's private checkout can be reset and cleaned. */
 export function apply(paths: SaturnPaths, repo: string, channel: Channel): void {
-  const { job, fd } = startJob(paths, channel, false);
-  logLine(fd, `Updating Saturn to ${channelKey(channel)} from ${repo}`);
-  try {
+  installBuild(paths, channel, (fd) => {
+    logLine(fd, `Updating Saturn to ${channelKey(channel)} from ${repo}`);
     const latest = fetchLatest(paths, repo, channel);
-    job.commit = latest.commit;
-    writeJob(paths, job);
     logLine(fd, `${latest.gitRef} is ${latest.commit}`);
     const dir = checkoutDir(paths);
     git(dir, ["checkout", "--quiet", "--force", "--detach", latest.commit]);
     git(dir, ["clean", "--quiet", "-fd"]);
-    runLogged(
-      [join(dir, "scripts/install.sh")],
-      dir,
-      { ...process.env, SATURN_UPDATE_REF: channelKey(channel) },
-      fd,
-    );
+    return { dir, ref: channelKey(channel), commit: latest.commit };
+  });
+}
+
+function installBuild(
+  paths: SaturnPaths,
+  channel: Channel | null,
+  prepare: (fd: number) => { dir: string; ref: string; commit: string },
+): boolean {
+  const running = readJob(paths);
+  if (running?.state === "running" && nowSecs() - running.started < 3600) throw new Error("An update is already running");
+  const { job, fd } = startJob(paths, channel, false);
+  try {
+    const { dir, ref, commit } = prepare(fd);
+    job.commit = commit;
+    if (!channel) job.channel = `local:${ref}`;
+    writeJob(paths, job);
+    logLine(fd, `Installing ${ref} from ${dir}`);
+    runLogged([join(dir, "scripts/install.sh")], dir, { ...process.env, SATURN_UPDATE_REF: ref }, fd);
     const restarted = restartDaemon(paths, fd);
     finish(paths, job, { ok: true, restarted }, fd);
+    return restarted;
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
-    try {
-      finish(paths, job, { ok: false, error }, fd);
-    } finally {
-      closeSync(fd);
-    }
+    finish(paths, job, { ok: false, error: `${error} (see ${logFile(paths)})` }, fd);
     throw cause;
+  } finally {
+    closeSync(fd);
   }
-  closeSync(fd);
 }
 
 /** Swaps the install with the one before it, and restarts saturnd. */

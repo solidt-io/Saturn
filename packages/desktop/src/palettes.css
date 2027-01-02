@@ -1,0 +1,205 @@
+/* --- Theme Preset: Saturn Mono & Saturn Planet --- */
+:root[data-theme-preset="saturn-mono"][data-theme="dark"],
+:root[data-theme-preset="saturn-planet"][data-theme="dark"] {
+  --win: #0c0d0f;
+  --side: #08090a;
+  --content: #0c0d0f;
+  --elev: #16171a;
+  --elev-2: #1d1e21;
+  --text: #f0f0f1;
+  --sec: #96989c;
+  --ter: #7c7e82;
+  --sep: #242528;
+  --sep-2: #323438;
+  --fill: #2f3134;
+  --fill-2: #16171a;
+  --hover: #1b1c1f;
+  --term: #0c0d0f;
+  --btn: #232427;
+  --acc: #e1e2e4;
+  --on-acc: #0c0d0f;
+  --green: #63deb0;
+  --red: #e5726b;
+  --orange: #e8a76a;
+  --yellow: #e8c46a;
+}
+
+:root[data-theme-preset="saturn-mono"][data-theme="light"],
+:root[data-theme-preset="saturn-planet"][data-theme="light"] {
+  --win: #fafafb;
+  --side: #f3f3f5;
+  --content: #fafafb;
+  --elev: #ffffff;
+  --elev-2: #eeeef0;
+  --text: #1b1c1f;
+  --sec: #66686d;
+  --ter: #7d7f84;
+  --sep: #dfe0e2;
+  --sep-2: #c8c9cd;
+  --fill: #e6e7e9;
+  --fill-2: #f1f1f3;
+  --hover: #e8e8eb;
+  --term: #fafafb;
+  --btn: #e6e7e9;
+  --acc: #1d1e21;
+  --on-acc: #fafafb;
+  --green: #248a3d;
+  --red: #cf4038;
+  --orange: #c2650a;
+  --yellow: #b07a10;
+}
+
+/* --- Theme Preset: Grove --- */
+:root[data-theme-preset="grove"][data-theme="dark"] {
+  --win: #0e1310;
+  --side: #090d0b;
+  --content: #0e1310;
+  --elev: #161e19;
+  --elev-2: #1f2a23;
+  --text: #edf4ef;
+  --sec: #98aa9e;
+  --ter: #6e8074;
+  --sep: #223027;
+  --sep-2: #2f4236;
+  --term: #0e1310;
+  --acc: #59c98d;
+  --on-acc: #081c11;
+}
+:root[data-theme-preset="grove"][data-theme="light"] {
+  --win: #f8fbf9;
+  --side: #eef3ef;
+  --content: #f8fbf9;
+  --elev: #ffffff;
+  --elev-2: #e6eee8;
+  --text: #16211a;
+  --sec: #566a5e;
+  --ter: #7b8e82;
+  --sep: #d8e4dc;
+  --sep-2: #c0d1c6;
+  --term: #f8fbf9;
+  --acc: #1e7a4c;
+  --on-acc: #ffffff;
+}
+
+/* --- Theme Preset: Ocean --- */
+:root[data-theme-preset="ocean"][data-theme="dark"] {
+  --win: #0d1219;
+  --side: #080c11;
+  --content: #0d1219;
+  --elev: #151d28;
+  --elev-2: #1d2837;
+  --text: #edf3fa;
+  --sec: #93a6bc;
+  --ter: #687c93;
+  --sep: #1f2c3c;
+  --sep-2: #2d3e54;
+  --term: #0d1219;
+  --acc: #4cc2ff;
+  --on-acc: #051824;
+}
+:root[data-theme-preset="ocean"][data-theme="light"] {
+  --win: #f8fbfe;
+  --side: #edf3f8;
+  --content: #f8fbfe;
+  --elev: #ffffff;
+  --elev-2: #e2ecf4;
+  --text: #13202e;
+  --sec: #51667c;
+  --ter: #778ca1;
+  --sep: #d4e1ec;
+  --sep-2: #bad0e1;
+  --term: #f8fbfe;
+  --acc: #0969a2;
+  --on-acc: #ffffff;
+}
+
+/* --- Theme Preset: Ember --- */
+:root[data-theme-preset="ember"][data-theme="dark"] {
+  --win: #130f0d;
+  --side: #0d0a09;
+  --content: #130f0d;
+  --elev: #1e1815;
+  --elev-2: #29211d;
+  --text: #f6efe9;
+  --sec: #b19f93;
+  --ter: #857468;
+  --sep: #2d241f;
+  --sep-2: #40332c;
+  --term: #130f0d;
+  --acc: #f09a56;
+  --on-acc: #241204;
+}
+:root[data-theme-preset="ember"][data-theme="light"] {
+  --win: #fcf9f7;
+  --side: #f5f0ec;
+  --content: #fcf9f7;
+  --elev: #ffffff;
+  --elev-2: #ece4de;
+  --text: #241914;
+  --sec: #705b50;
+  --ter: #937d72;
+  --sep: #e5dbd4;
+  --sep-2: #d2c3b9;
+  --term: #fcf9f7;
+  --acc: #b95216;
+  --on-acc: #ffffff;
+}
+
+/* --- Theme Preset: Iris --- */
+:root[data-theme-preset="iris"][data-theme="dark"] {
+  --win: #100f17;
+  --side: #0b0a10;
+  --content: #100f17;
+  --elev: #191724;
+  --elev-2: #232032;
+  --text: #f2f0fa;
+  --sec: #a39db9;
+  --ter: #787290;
+  --sep: #282438;
+  --sep-2: #3a3450;
+  --term: #100f17;
+  --acc: #b592ff;
+  --on-acc: #180c31;
+}
+:root[data-theme-preset="iris"][data-theme="light"] {
+  --win: #faf9fd;
+  --side: #f2f0f8;
+  --content: #faf9fd;
+  --elev: #ffffff;
+  --elev-2: #e8e4f3;
+  --text: #1d1829;
+  --sec: #615878;
+  --ter: #877ea0;
+  --sep: #dfd9ec;
+  --sep-2: #c9c0dd;
+  --term: #faf9fd;
+  --acc: #6b42c9;
+  --on-acc: #ffffff;
+}
+
+/* Planet horizon backdrop on Saturn Planet */
+/* Keep the backdrop behind the content without repositioning dialogs. */
+:root[data-theme-preset="saturn-planet"] :is(.main, .spaces-shell) {
+  isolation: isolate;
+}
+:root[data-theme-preset="saturn-planet"] :is(.main, .spaces-shell)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: var(--planet-bg);
+  background-size: cover;
+  background-position: center bottom;
+  opacity: 0.22;
+  pointer-events: none;
+  z-index: -1;
+}
+:root[data-theme-preset="saturn-planet"][data-theme="light"] :is(.main, .spaces-shell)::before {
+  opacity: 0.14;
+  filter: invert(1) contrast(0.85);
+}
+:root[data-theme-preset="saturn-planet"] .welcome,
+:root[data-theme-preset="saturn-planet"] .chat-empty,
+:root[data-theme-preset="saturn-planet"] .docs,
+:root[data-theme-preset="saturn-planet"] .composer-page {
+  background: transparent;
+}

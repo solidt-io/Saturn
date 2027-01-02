@@ -1,4 +1,4 @@
-// Adapted from T3 Code packages/shared/src/assistantCitations.ts (MIT, LICENSE-T3).
+// Adapted from T3 Code packages/shared/src/assistantCitations.ts.
 const ASSISTANT_CITATION_CONTEXT_LENGTH=32;
 export const MAX_QUOTE=8000;
 export type Citation=AssistantTextSelector & {messageId:string;comment:string};
@@ -118,6 +118,34 @@ export function citationRange(body:Element,c:Citation){
 
 export function includeCitations(text:string,citations:Citation[]){
   return [text,...citations.map(c=>"Earlier assistant response:\n"+c.text.trim().replace(/^/gm,"> ")+(c.comment.trim()?"\n\n"+c.comment.trim():""))].filter(Boolean).join("\n\n");
+}
+
+export interface SentCitationBlock {
+  quote: string;
+  note: string;
+}
+
+/** Parses sent user messages formatted by includeCitations so they render with the same purple quote cards as in the draft. */
+export function parseSentCitations(text: string): { lead: string; citations: SentCitationBlock[] } | null {
+  const marker = "Earlier assistant response:\n";
+  if (!text.includes(marker)) return null;
+  const parts = text.split(/(?:^|\n\n)Earlier assistant response:\n/);
+  if (parts.length < 2) return null;
+  const lead = parts[0].trim();
+  const citations: SentCitationBlock[] = [];
+  for (let i = 1; i < parts.length; i++) {
+    const lines = parts[i].split("\n");
+    const quoteLines: string[] = [];
+    let idx = 0;
+    while (idx < lines.length && lines[idx].startsWith(">")) {
+      quoteLines.push(lines[idx].replace(/^>\s?/, ""));
+      idx++;
+    }
+    const quote = quoteLines.join("\n").trim();
+    const note = lines.slice(idx).join("\n").trim();
+    if (quote) citations.push({ quote, note });
+  }
+  return citations.length ? { lead, citations } : null;
 }
 
 export function readCitations(raw:string):Citation[]{

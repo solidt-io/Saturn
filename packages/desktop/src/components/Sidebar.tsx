@@ -1,9 +1,12 @@
+import { AgentAvatar } from "./AgentAvatar.tsx";
 import {projectColor} from "../projectColors.ts";
 import {pressureWarning,threadPressure} from "../t3/hostPressure.ts";
 import {GroupHost,groupThreads,assignGroup,groupOf,ThreadRows} from "./ThreadGroups.tsx";
 import {placePinnedGroups} from "../t3/threadGroups.ts";
 import {useJumpHints} from "../threadJumps.ts";
-import {SidebarDrafts} from "./SidebarDrafts.tsx";
+import { SidebarDrafts } from "./SidebarDrafts.tsx";
+import { SidebarGitHubActivity } from "./SidebarGitHubActivity.tsx";
+import { toggleSidebarCollapsed } from "./NavigationRail.tsx";
 import { Portal } from "solid-js/web";
 import { threadHover, enterThread, leaveThread, pressThread, readContext } from "../threadIntent.ts";
 import { indexReferences } from "../threadReferences.ts";
@@ -20,12 +23,13 @@ import { resolveAdjacentThreadId, resolveSidebarSweepKeys } from "../t3/sidebarN
 
 import { copyThread, copyBranch, threadDrag } from "../threadLinks.ts";
 import { sendToMachine } from "./SendToMachine.tsx";
-import { focusPane, visibleLayout } from "../editors.ts";
+import { detach, openChild, focusPane, visibleLayout } from "../editors.ts";
 import { pins, pinBot, pinRevision, selectBot, type Pin } from "../botPins.ts";
 import { members, ownerOf } from "../workspaceStore.ts";
 import { createRoot, For, Show, createEffect, on, createMemo, createResource, createSignal, onCleanup } from "solid-js";
-import type { Project, Session } from "@saturn/protocol";
+import { orchestratorProject, type Project, type Session } from "@saturn/protocol";
 import {
+  currentProject,
   addProject,
   archiveSession,
   callOn,
@@ -130,6 +134,11 @@ function linkedTo(s:Session) {
   return references()(s,(st.projects.find(p=>p.id===s.projectId)?.repos.length??0)>1);
 }
 
+function threadAgents() {
+  return pinIds().map(id=>st.sessions[id]).filter(s=>s && s.view==="chat" && !s.archived && /^Agent:\s*\S/i.test(s.title))
+    .map(s=>({host:machineOf(s.id)??"",id:s.id,name:s.title.replace(/^Agent:\s*/i,"")}));
+}
+const agentGroup = (pin:Pin)=>({id:"agent/"+pin.host+"/"+pin.id,name:pin.name,icon:"✦"});
 export function sessionMenu(s: Session): MenuItem[] {
   const {pr,issues}=linkedTo(s);
   return [
@@ -145,6 +154,9 @@ export function sessionMenu(s: Session): MenuItem[] {
     snoozes().has(s.id) ? {label:"Wake now",run:()=>schedule([s.id])} :
       {label:"Snooze…",disabled:needsResponse(s),run:()=>requestSnooze([s.id])},
     {label:"Group threads…",run:()=>groupThreads([s.id])},
+    ...[...pins(),...threadAgents()].filter(pin=>pin.id!==s.id).map(pin=>({
+      label:"Move to agent · "+pin.name,run:()=>assignGroup([s.id],agentGroup(pin))
+    })),
     ...(groupOf(s.id)?[{label:"Remove from group",run:()=>assignGroup([s.id])}]:[]),
     { label: "Rename…", run: () => renameSession(s.id) },
     ...(s.view === "chat" ? [{ label: "Send to machine…", run: () => void sendToMachine(s) }] : []),
@@ -212,13 +224,15 @@ function bulkPin(pin: boolean) {
   select(new Set<string>());
 }
 
-const childCounts = createRoot(() => createMemo(() => {
-  const counts = new Map<string, number>();
+const childSessions = createRoot(() => createMemo(() => {
+  const byParent = new Map<string, Session[]>();
   for (const s of Object.values(st.sessions)) {
-    if (s.parentId && s.status !== "exited" && !s.archived)
-      counts.set(s.parentId, (counts.get(s.parentId) ?? 0) + 1);
+    if (!s.parentId || s.archived) continue;
+    const children = byParent.get(s.parentId) ?? [];
+    children.push(s);
+    byParent.set(s.parentId, children);
   }
-  return counts;
+  return byParent;
 }));
 
 // A single popup for every row, including pinned and search results.
@@ -287,7 +301,21 @@ function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
   };
   const color = () => [...project()].reduce((sum,c)=>(sum*31+c.charCodeAt(0))%360,0);
   const terminals = () => withTabs(p.s).filter(s=>s.view==="terminal" && s.status!=="exited").length;
-  const children = () => childCounts().get(p.s.id) ?? 0;
+  const [expanded, expand] = createSignal(false);
+  const kids = createMemo(() => [
+    ...withTabs(p.s).slice(1).filter(s => s.view === "chat" && !s.parentId),
+    ...(childSessions().get(p.s.id) ?? []),
+  ]);
+  const children = () => kids().length;
+  const running = () => kids().filter(s => ["working", "background"].includes(phase(s))).length;
+  const badge = () => <Show when={children()}>
+    <span role="button" tabindex="0" aria-label="Subagents and side chats" aria-expanded={expanded()}
+      class="child-count" title="Subagents and side chats"
+      onClick={e=>{ e.stopPropagation(); expand(v=>!v); }}
+      onKeyDown={e=>{if(e.key==="Enter" || e.key===" "){e.preventDefault(); e.stopPropagation(); expand(v=>!v);}}}>
+      <Show when={running()} fallback={<Icon name="sparkle" size={12}/>}><i/></Show>{running() || children()}
+    </span>
+  </Show>;
   const linked=createMemo(()=>linkedTo(p.s));
   const lines=["top","middle","bottom"] as const;
   const content = ({id}:SidebarRowToken) => {
@@ -325,7 +353,7 @@ function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
       case "branch":return <Show when={p.s.branch}>{branch=><span class="thread-field" title={branch()}><Icon name="branch" size={13}/>{t.form==="wide"?branch():""}</span>}</Show>;
       case "agents":return <Show when={p.s.agent}><span class="thread-agent" title={p.s.modelLabel||p.s.model||p.s.agent!}>{p.s.agent}</span></Show>;
       case "terminals":return <Show when={terminals()}><span title="Active terminal sessions"><Icon name="terminal" size={13}/>{terminals()>1?terminals():""}</span></Show>;
-      case "subagents":return <Show when={children()}><span title="Subagents"><Icon name="sparkle" size={12}/>{children()}</span></Show>;
+      case "subagents":return badge();
       case "pullRequest":return <Show when={linked().pr}>{pr=>
         <span class="thread-ref" title={[pr().title,pr().review,pr().ci].filter(Boolean).join(" · ")}>
           <span classList={{dot:true,"dot-ok":pr().ci==="success","dot-bad":pr().ci==="failure","dot-wait":pr().ci==="pending"}}/>PR #{pr().number}
@@ -336,7 +364,7 @@ function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
     }
   }
   return (
-    <div draggable={pinned() || p.s.view==="chat"} onDragStart={e => {
+    <><div draggable={pinned() || p.s.view==="chat"} onDragStart={e => {
       if(pinned()) e.dataTransfer?.setData("application/x-saturn-pin", p.s.id);
       if(p.s.view==="chat") e.dataTransfer?.setData(threadDrag,JSON.stringify(selection().has(p.s.id) ? [...selection()] : [p.s.id]));
     }}
@@ -387,7 +415,9 @@ function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
       >
         <span class="session-body thread-details">
           <For each={lines}>{line=><Show when={visible()[line]}>{tokens=>
-            <span class="thread-line"><For each={tokens()}>{render}</For></span>
+            <span class="thread-line"><For each={tokens()}>{render}</For>
+              <Show when={line===lines.find(l=>visible()[l]?.some(t=>t.id==="title")) && !lines.some(l=>visible()[l]?.some(t=>t.id==="subagents"))}>{badge()}</Show>
+            </span>
           }</Show>}</For>
           <Show when={p.snippet}><span class="session-snippet">{p.snippet}</span></Show>
         </span>
@@ -401,27 +431,22 @@ function SessionRow(p: { s: Session; project?: string; snippet?: string }) {
         <Icon name="settle" size={14} />
       </button>
     </div>
-  );
-}
-
-function NavLink(p: { view: View; icon: IconName; label: string; key?: string; count?: number; bad?: boolean }) {
-  const current = () => st.view === p.view;
-  return (
-    <button
-      classList={{ navlink: true, on: current() }}
-      onClick={() => {
-        if (p.view === "bots") selectBot(undefined);
-        setSt("view", p.view);
-      }}
-      title={p.key ? title(p.label, p.key) : p.label}
-      aria-current={current() ? "page" : undefined}
-    >
-      <Icon name={p.icon} />
-      <span class="navlink-label">{p.label}</span>
-      <Show when={p.count}>
-        <span classList={{ count: true, bad: !!p.bad }}>{p.count}</span>
-      </Show>
-    </button>
+    <Show when={expanded() && children()}>
+      <div class="child-threads">
+        <For each={kids()}>{child=>
+          <button title={child.title+" · "+statusLabel(child)} classList={{on:onScreen().has(child.id)}}
+            onClick={()=>openChild(p.s.id,child.id)}
+            onContextMenu={e=>showMenu(e,[
+              {label:"Open beside",run:()=>openChild(p.s.id,child.id,"side")},
+              {label:"Open in main view",run:()=>openChild(p.s.id,child.id,"main")},
+              ...(!child.parentId ? [{label:"Move to Threads",run:()=>detach(p.s.id,child.id)}] : []),
+            ],child.title)}>
+            <span class={"dot "+statusDot(child)}/><span class="session-title">{child.title}</span>
+            <small>{child.parentId ? child.agent : "Side chat"}</small>
+          </button>
+        }</For>
+      </div>
+    </Show></>
   );
 }
 
@@ -439,7 +464,7 @@ function Footer() {
   return (
     <div class="sidebar-foot">
       <div class="foot-row">
-        <RunningTerminals />
+        <Show when={prefs().nav_position === "bottom"}><RunningTerminals /></Show>
         <button class="machine" onClick={() => setSt("machinesOpen", true)} title="Machines">
           <span class="srow-ic machine-here">
             <MachineIcon name={st.hello?.machine} />
@@ -460,6 +485,7 @@ function Footer() {
             )}
           </For>
         </button>
+        <Show when={prefs().nav_position === "bottom"}>
         <button
           classList={{ "icon-btn": true, "update-btn": true, on: st.updatesOpen }}
           onClick={() => setSt("updatesOpen", true)}
@@ -481,12 +507,13 @@ function Footer() {
         </button>
         <button
           classList={{ "icon-btn": true, on: st.view === "settings" }}
-          onClick={() => setSt("view", "settings")}
+          onClick={() => setSt("view", st.view === "settings" ? "terminal" : "settings")}
           title={title("Settings", "view.settings")}
           aria-label="Settings"
         >
           <Icon name="gear" />
         </button>
+        </Show>
       </div>
     </div>
   );
@@ -505,7 +532,7 @@ function ByStatus(p: { pinned:Set<string>; includes: (id:string)=>boolean; stand
   const name = (s: Session) => st.projects.find((x) => x.id === s.projectId)?.name;
   const all = createMemo(() =>
     Object.values(st.sessions)
-      .filter((s) => p.includes(s.id) && !s.archived && (!s.parentId || st.tabs.includes(s.id)) && !ownerOf(s.id) && name(s) !== undefined)
+      .filter((s) => p.includes(s.id) && !s.archived && (!s.parentId || !st.sessions[s.parentId] || st.sessions[s.parentId]?.archived) && !ownerOf(s.id) && name(s) !== undefined)
       .filter((s) => s.kind === "agent" || members(s.id).length || p.standalone)
       .filter(s => !p.pinned.has(s.id) && !snoozes().has(s.id)).sort((a, b) => b.lastActivity - a.lastActivity),
   );
@@ -558,7 +585,7 @@ function ByStatus(p: { pinned:Set<string>; includes: (id:string)=>boolean; stand
 }
 
 
-function PinnedBots() {
+function PinnedBots(p:{publish:(ids:string[])=>void}) {
   const [tick, setTick] = createSignal(0);
   const timer = setInterval(() => setTick((n) => n + 1), 30000);
   onCleanup(() => clearInterval(timer));
@@ -572,52 +599,75 @@ function PinnedBots() {
     async (names) =>
       new Map(await Promise.all(names.map(async (name) => [name, await callOn(name || null, "bots.list", {}).catch(() => [])] as const))),
   );
-  function manage(pin: Pin) {
+  createEffect(()=>p.publish([
+    ...threadAgents().map(pin=>pin.id),
+    ...pins().flatMap(pin=>lists()?.get(pin.host)?.find(b=>b.persistent && b.id===pin.id)?.threads.slice(0,1) ?? []),
+  ]));
+  function manage(pin: Pin & {edit?:boolean}) {
     selectBot(pin);
     setSt("view", "bots");
   }
-  return (
-    <div class="pinned-bots" aria-label="Pinned bots">
-      <For each={pins()}>
-        {(pin) => {
-          const bot = () =>
-            lists()
-              ?.get(pin.host)
-              ?.find((b) => b.id === pin.id);
-          const latest = () => bot()?.threads.find((id) => st.sessions[id] && machineOf(id) === (pin.host || null));
-          const name = () => bot()?.name ?? pin.name;
-          const menu = (): MenuItem[] => [
-            { label: "Open bot", run: () => manage(pin) },
-            { label: "Unpin from sidebar", run: () => pinBot(pin.host, pin, false) },
-          ];
-          return (
-            <div
-              class="pin-row"
-              classList={{ on: !!latest() && latest() === st.active && st.view === "terminal" }}
-              onContextMenu={(e) => showMenu(e, menu(), name())}
-            >
-              <button
-                class="navlink"
-                title={name() + " · " + (pin.host || st.hello?.machine || "Local")}
-                onClick={() => {
-                  const id = latest();
-                  if (id) openSession(id);
-                  else manage(pin);
-                }}
-              >
-                <Icon name="sparkle" size={15} />
-                <span class="session-title">{name()}</span>
-                <Show when={latest()}>{(id) => <span class={"dot " + statusDot(st.sessions[id()])} />}</Show>
-              </button>
-              <button class="icon-btn small" aria-label={"Manage " + name()} onClick={(e) => showMenu(e.currentTarget, menu(), name())}>
-                <Icon name="more" />
-              </button>
-            </div>
-          );
-        }}
-      </For>
+  const [collapsed,fold] = createSignal(localStorage.getItem("saturn.agents.fold")==="1");
+  const tiles = createMemo(()=>[...pins(),...threadAgents()]);
+  const [peek,setPeek]=createSignal<{pin:Pin; left:number; top:number}>();
+  let timeout: ReturnType<typeof setTimeout>;
+  const dismiss = ()=>{clearTimeout(timeout);timeout=setTimeout(()=>setPeek(undefined),180);};
+  onCleanup(()=>clearTimeout(timeout));
+  return <>
+    <div class="side-head agent-shelf-head">
+      <button class="grow" aria-expanded={!collapsed()} onClick={()=>{
+        localStorage.setItem("saturn.agents.fold",collapsed()?"0":"1"); fold(!collapsed());
+      }}>Agents <small>{tiles().length}</small> {collapsed()?"›":"⌄"}</button>
+      <button class="icon-btn small" aria-label="Manage agents" title="Manage agents" onClick={()=>{selectBot(undefined);setSt("view","bots");}}><Icon name="more"/></button>
+      <button class="icon-btn small" aria-label="Add agent" title="Add agent" onClick={()=>manage({host:machineOf(currentProject()?.id)??"",id:"",name:""})}><Icon name="plus"/></button>
     </div>
-  );
+    <div class="agent-grid" aria-label="Persistent agents">
+      <For each={tiles()}>{pin=>{
+        const bot=()=>lists()?.get(pin.host)?.find(b=>b.id===pin.id);
+        const manual = ()=>!!st.sessions[pin.id] && sessionPins().has(pin.id);
+        const latest=()=>manual()?st.sessions[pin.id]:bot()?.threads.map(id=>st.sessions[id]).find(s=>s && !s.archived);
+        const active=()=>!!latest() && latest()?.id===st.active && st.view==="terminal";
+        const name=()=>bot()?.name ?? pin.name;
+        const work=createMemo(()=>Object.values(st.sessions).filter(s=>groupOf(s.id)?.id===agentGroup(pin).id));
+        const menu=():MenuItem[]=>[
+          ...(manual() ? [{label:"Rename…",run:()=>renameSession(pin.id)}] :
+            [{label:"Edit agent…",run:()=>manage({...pin,edit:true})}]),
+          ...work().map(s=>({label:s.title,hint:s.archived?"Settled":statusLabel(s),run:()=>openSession(s.id)})),
+          {label:"Unpin from sidebar",run:()=>manual()?placePin(pin.id,null):pinBot(pin.host,pin,false)}
+        ];
+        return <Show when={!collapsed() || active() || (latest() && (needsResponse(latest()!) || phase(latest()!)==="done"))}>
+          <div class="agent-tile" classList={{on:active()}}
+            onMouseEnter={e=>{
+              clearTimeout(timeout);
+              setPeek(undefined);
+              if(!work().length) return;
+              const bounds=e.currentTarget.getBoundingClientRect();
+              timeout=setTimeout(()=>setPeek({pin,left:Math.min(bounds.right,window.innerWidth-275),top:Math.max(4,Math.min(bounds.top,window.innerHeight-275))}),300);
+            }}
+            onMouseLeave={dismiss}
+            onContextMenu={e=>{dismiss();showMenu(e,menu(),name());}}>
+            <Show when={peek()?.pin===pin && work().length}>
+              <Portal><div class="agent-work" style={{left:peek()!.left+"px",top:peek()!.top+"px"}}
+                onMouseEnter={()=>clearTimeout(timeout)} onMouseLeave={dismiss}>
+                <strong>{name()} · Work threads</strong>
+                <For each={work()}>{s=><button onClick={()=>{setPeek(undefined);openSession(s.id);}}>
+                  <span class={"dot "+statusDot(s)}/><span class="session-title">{s.title}</span><small>{s.archived?"Settled":statusLabel(s)}</small>
+                </button>}</For>
+              </div></Portal>
+            </Show>
+            <button disabled={!manual() && !lists()?.has(pin.host)} title={[name(),pin.host||st.hello?.machine,latest() && statusLabel(latest()!),].filter(Boolean).join("\n")}
+              onClick={()=>latest()?openSession(latest()!.id):manage(pin)}>
+              <span class="agent-face"><AgentAvatar index={bot()?.avatar ?? pin.id.charCodeAt(0)}/>
+                <Show when={latest()}>{s=><span class={"dot "+statusDot(pressing(s()))}/>}</Show>
+              </span>
+              <span class="session-title">{name()}</span>
+            </button>
+            <button class="icon-btn small" aria-label={"Manage "+name()} onClick={e=>showMenu(e.currentTarget,menu(),name())}><Icon name="more"/></button>
+          </div>
+        </Show>;
+      }}</For>
+    </div>
+  </>;
 }
 
 const terminalPreference = "saturn.sidebar.standalone";
@@ -713,25 +763,26 @@ export function Sidebar() {
     window.addEventListener("focus",wake);
     onCleanup(()=>{clearInterval(timer);window.removeEventListener("focus",wake);});
   });
-  const explicitPins = createMemo(() => pinIds().filter(id=>!snoozes().has(id)).map(id => st.sessions[id]).filter(s => s && includes(s.id) && !s.archived && !ownerOf(s.id)));
+  const explicitPins = createMemo(() => pinIds().filter(id=>!snoozes().has(id) && !threadAgents().some(pin=>pin.id===id)).map(id => st.sessions[id]).filter(s => s && includes(s.id) && !s.archived && !ownerOf(s.id)));
   const pinned=createMemo(()=>{
     const pins=explicitPins().map(s=>({s,group:groupOf(s.id)}));
     if(!pins.some(x=>x.group))return explicitPins();
     const active=Object.values(st.sessions).filter(s=>groupOf(s.id) && !sessionPins().has(s.id) &&
       !snoozes().has(s.id) && includes(s.id) && !s.archived && !ownerOf(s.id) &&
-      (!s.parentId || st.tabs.includes(s.id)) && (s.kind==="agent" || members(s.id).length || standalone()))
+      (!s.parentId || !st.sessions[s.parentId] || st.sessions[s.parentId]?.archived) && (s.kind==="agent" || members(s.id).length || standalone()))
       .sort(sort).map(s=>({s,group:groupOf(s.id)}));
     placePinnedGroups(pins,active);
     return pins.map(x=>x.s);
   });
-  const pinnedIds=createMemo(()=>new Set(pinned().map(s=>s.id)));
+  const [agentIds,setAgentIds] = createSignal<string[]>([]);
+  const pinnedIds=createMemo(()=>new Set([...pinned().map(s=>s.id),...agentIds()]));
   const [activity, setActivity] = createSignal<(typeof SECTIONS)[number]>();
   // Count and filter the same root threads. A child tab's approval belongs to its parent row.
   const matches = createMemo(() => {
     const q = query().trim();
     const projects = new Map(st.projects.map(p => [p.id, p.name]));
     return Object.values(st.sessions).filter(s => includes(s.id) && !s.archived && !ownerOf(s.id) &&
-      (!s.parentId || st.tabs.includes(s.id)) && (!q || snippets().has(s.id) ||
+      (!s.parentId || !st.sessions[s.parentId] || st.sessions[s.parentId]?.archived) && (!q || snippets().has(s.id) ||
         threadTitleMatchesQuery([s.title, s.branch, kindLabel(s), groupOf(s.id)?.name, projects.get(s.projectId), machineName(s.id)].join(" "), q)));
   });
   const activityRows = createMemo(() => matches().filter(s => !snoozes().has(s.id) &&
@@ -770,13 +821,32 @@ export function Sidebar() {
   const byProject = createMemo(() => {
     const m = new Map<string, Session[]>();
     for (const s of Object.values(st.sessions)) {
-      if ((s.parentId && !st.tabs.includes(s.id)) || ownerOf(s.id)) continue;
+      if (s.projectId===orchestratorProject) continue;
+      if ((s.parentId && st.sessions[s.parentId] && !st.sessions[s.parentId]?.archived) || ownerOf(s.id)) continue;
       const list = m.get(s.projectId) ?? [];
       list.push(s);
       m.set(s.projectId, list);
     }
     return m;
   });
+  const pinnedActivePhases = createMemo(() => {
+    if (byStatus() || flatThreads() || !prefs().sidebar_pin_active) return { you: [] as Session[], working: [] as Session[], ids: new Set<string>() };
+    const all = [...byProject().values()]
+      .flat()
+      .filter(
+        (s) =>
+          includes(s.id) &&
+          !s.archived &&
+          !pinnedIds().has(s.id) &&
+          !snoozes().has(s.id) &&
+          (s.kind === "agent" || members(s.id).length || standalone()),
+      )
+      .sort(sort);
+    const you = all.filter((s) => NEEDS_YOU.includes(phase(pressing(s))));
+    const working = all.filter((s) => ["working", "background"].includes(phase(pressing(s))));
+    return { you, working, ids: new Set([...you, ...working].map((s) => s.id)) };
+  });
+  const projectNameOf = (s: Session) => st.projects.find((x) => x.id === s.projectId)?.name;
   const compose = (projectId?: string, useProjectPlacement = true) =>
     setSt({
       composer: true,
@@ -805,12 +875,17 @@ export function Sidebar() {
       <ThreadHoverCard/>
       <div class="side-top">
         <div class="brand">
-          <Icon name="logo" size={26} class="brand-logo" />
+          <Icon name="logo" size={24} class="brand-logo" />
           Saturn
         </div>
-        <button class="new-thread" onClick={() => compose()} title={title("New thread", "composer")} aria-label="New thread">
-          <Icon name="compose" size={14} /> New thread
-        </button>
+        <div style={{ display: "flex", "align-items": "center", gap: "4px" }}>
+          <button class="new-thread" onClick={() => compose()} title={title("New thread", "composer")} aria-label="New thread">
+            <Icon name="compose" size={14} /> New
+          </button>
+          <button class="icon-btn small" onClick={toggleSidebarCollapsed} title="Collapse sidebar" aria-label="Collapse sidebar">
+            <Icon name="sidebar" size={14} />
+          </button>
+        </div>
       </div>
       <Show when={st.view !== "board"} fallback={<TaskNavigation />}>
       <button class="side-search" onClick={() => setSt("palette", true)} title={title("Search", "palette")}>
@@ -832,19 +907,7 @@ export function Sidebar() {
           </Show>;
         }}</For>
       </div>
-      <div class="navlinks">
-        <NavLink view="board" icon="board" label="Tasks" key="view.board" count={boardBadge()} />
-        <NavLink view="bots" icon="sparkle" label="Bots" />
-        <NavLink view="forge" icon="forge" label="Code review" key="view.forge" count={forgeBadge()} />
-        <NavLink view="wiki" icon="wiki" label="LLM Wiki" key="view.wiki" />
-        <NavLink view="skills" icon="skills" label="Skills" />
-        <For each={pluginViews()}>{(v) => <NavLink view={viewKey(v)} icon={v.icon} label={v.title} />}</For>
-      </div>
-
-      <Show when={pins().length}>
-        <h2 class="pin-heading">Pinned bots</h2>
-        <PinnedBots />
-      </Show>
+      <PinnedBots publish={setAgentIds} />
       <div class="side-head" onContextMenu={options}>
         <h2>{byStatus() || flatThreads() ? "Threads" : "Projects"}</h2>
 
@@ -953,6 +1016,38 @@ export function Sidebar() {
             {s=><SessionRow s={s}/>}
           </ThreadRows>
         </Show>
+        <Show when={!byStatus() && !flatThreads() && pinnedActivePhases().you.length}>
+          <div class="project">
+            <div class="project-head">
+              <button class="chev" onClick={() => fold("pin:you")} aria-expanded={!collapsed()["pin:you"]}>
+                <Icon name={collapsed()["pin:you"] ? "chev-r" : "chev-d"} size={12} />
+              </button>
+              <span class="project-name">Needs you</span>
+              <span class="count">{pinnedActivePhases().you.length}</span>
+            </div>
+            <Show when={!collapsed()["pin:you"]}>
+              <ThreadRows rows={pinnedActivePhases().you} section="pin:you">
+                {(s) => <SessionRow s={s} project={projectNameOf(s)} />}
+              </ThreadRows>
+            </Show>
+          </div>
+        </Show>
+        <Show when={!byStatus() && !flatThreads() && pinnedActivePhases().working.length}>
+          <div class="project">
+            <div class="project-head">
+              <button class="chev" onClick={() => fold("pin:working")} aria-expanded={!collapsed()["pin:working"]}>
+                <Icon name={collapsed()["pin:working"] ? "chev-r" : "chev-d"} size={12} />
+              </button>
+              <span class="project-name">Working</span>
+              <span class="count">{pinnedActivePhases().working.length}</span>
+            </div>
+            <Show when={!collapsed()["pin:working"]}>
+              <ThreadRows rows={pinnedActivePhases().working} section="pin:working">
+                {(s) => <SessionRow s={s} project={projectNameOf(s)} />}
+              </ThreadRows>
+            </Show>
+          </div>
+        </Show>
         <For each={byStatus() || flatThreads() ? [] : groups()}>
           {(g) => {
             const p = () => g.projects[0];
@@ -960,7 +1055,7 @@ export function Sidebar() {
             const rows = createMemo(() =>
               ids()
                 .flatMap((id) => byProject().get(id) ?? [])
-                .filter(s => !pinnedIds().has(s.id) && !snoozes().has(s.id)).sort(sort),
+                .filter(s => !pinnedIds().has(s.id) && !snoozes().has(s.id) && !pinnedActivePhases().ids.has(s.id)).sort(sort),
             );
             const threads = () =>
               rows().filter(
@@ -1088,6 +1183,32 @@ export function Sidebar() {
         </div>}
       </Show>
       <Slot name="sidebar.bottom" />
+      <SidebarGitHubActivity />
+      <Show when={prefs().nav_position === "bottom"}>
+        <div class="side-bottom-nav" aria-label="Pages">
+          <button classList={{ "side-bottom-link": true, on: st.view === "board" }} onClick={() => setSt("view", "board")} title={title("Tasks", "view.board")} aria-label="Tasks">
+            <Icon name="board" size={16} />
+            <Show when={boardBadge()}><span class="nav-mini-count">{boardBadge()}</span></Show>
+          </button>
+          <button classList={{ "side-bottom-link": true, on: st.view === "forge" }} onClick={() => setSt("view", "forge")} title={title("Code review", "view.forge")} aria-label="Code review">
+            <Icon name="forge" size={16} />
+            <Show when={forgeBadge()}><span class="nav-mini-count">{forgeBadge()}</span></Show>
+          </button>
+          <button classList={{ "side-bottom-link": true, on: st.view === "wiki" }} onClick={() => setSt("view", "wiki")} title={title("LLM Wiki", "view.wiki")} aria-label="LLM Wiki">
+            <Icon name="wiki" size={16} />
+          </button>
+          <button classList={{ "side-bottom-link": true, on: st.view === "skills" }} onClick={() => setSt("view", "skills")} title="Skills" aria-label="Skills">
+            <Icon name="skills" size={16} />
+          </button>
+          <For each={pluginViews()}>
+            {(v) => (
+              <button classList={{ "side-bottom-link": true, on: st.view === viewKey(v) }} onClick={() => setSt("view", viewKey(v))} title={v.title} aria-label={v.title}>
+                <Icon name={v.icon} size={16} />
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
       <Footer />
     </nav>
   );

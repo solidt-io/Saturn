@@ -21,7 +21,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
-// Adapted from T3 Code provider-pi/mcpExtension.ts (MIT, see LICENSE-T3).
+// Adapted from T3 Code provider-pi/mcpExtension.ts.
 // Pi loads this module inside its own process. Its before-tool hook and
 // MCP registry are available there in both RPC and terminal sessions.
 import * as NodePath from "node:path";

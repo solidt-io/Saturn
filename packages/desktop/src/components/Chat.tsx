@@ -2,7 +2,8 @@ import {ToolOutput} from "./ToolOutput.tsx";
 import {ReadAloud} from "./ReadAloud.tsx";
 import {useImageSend} from "./HeldSend.tsx";
 import {CitationDraft} from "./CitationDraft.tsx";
-import {type Citation,citationRange,includeCitations,readCitations,MAX_QUOTE} from "../t3/assistantCitations.ts";
+import {type Citation,citationRange,includeCitations,parseSentCitations,readCitations,MAX_QUOTE} from "../t3/assistantCitations.ts";
+import {canAcceptChatDrop,readDroppedReference,setReferenceDrag} from "../t3/referenceDrag.ts";
 import {takeContext} from "../threadIntent.ts";
 import { terminalSelections, updateSelections } from "../terminalSelections.ts";
 import { includeOutput, formatTerminalContextLabel } from "../t3/terminalContext.ts";
@@ -23,9 +24,9 @@ import { handoffCommand, excerpts, type Excerpt } from "../sideChat.ts";
 import { ownerOf } from "../workspaceStore.ts";
 import { readTimelinePosition } from "../t3/timelineScrollAnchoring.ts";
 import { PAGE, windowStart } from "../chatWindow.ts";
-import { linkedMessage, withThreads, threadDrag, droppedThreads } from "../threadLinks.ts";
+import { linkedMessage, withThreads, copyThread } from "../threadLinks.ts";
 import { showMenu } from "../ui/Menu.tsx";
-import { focusPane, newChatTab } from "../editors.ts";
+import { focusPane, newChatTab, openBeside } from "../editors.ts";
 import { BrowserReview } from "./BrowserReview.tsx";
 import { review, currentTarget } from "../browser.ts";
 import { Dictation } from "./Dictation.tsx";
@@ -61,7 +62,7 @@ type User = Extract<ChatItem, { kind: "user" }>;
 const txt = (it: ChatItem): string => it.kind==="user" ? visiblePrompt(it.text) : "text" in it ? it.text : "";
 const tone = (it: ChatItem): string => (it.kind === "notice" ? it.tone : "");
 
-// Adapted from T3 Code TimelineUserMessageRow and useTallEnoughToFold (MIT).
+// Adapted from T3 Code TimelineUserMessageRow and useTallEnoughToFold.
 function UserMessage(p: {text: string; found:boolean}) {
   const message = createMemo(() => linkedMessage(p.text));
   const [tall,setTall]=createSignal(false);
@@ -75,16 +76,39 @@ function UserMessage(p: {text: string; found:boolean}) {
     observer.observe(body);
     onCleanup(()=>observer.disconnect());
   });
+  const cited = createMemo(() => parseSentCitations(message().draft));
   return <>
     <div classList={{"prompt-fold":tall() && !expanded() && !p.found}}>
-      <div ref={body}>{message().draft}</div>
+      <div ref={body}>
+        <Show when={cited()} fallback={message().draft}>
+          {(parsed) => (
+            <>
+              <Show when={parsed().lead}>
+                <div style={{ "margin-bottom": "8px" }}>{parsed().lead}</div>
+              </Show>
+              <div class="sent-citations">
+                <For each={parsed().citations}>
+                  {(c) => (
+                    <div class="sent-citation-card">
+                      <blockquote class="sent-citation-quote">{c.quote}</blockquote>
+                      <Show when={c.note}>
+                        <div class="sent-citation-note">{c.note}</div>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </>
+          )}
+        </Show>
+      </div>
     </div>
     <Show when={tall() && !p.found}>
       <button class="prompt-expand" aria-expanded={expanded()} onClick={()=>setExpanded(v=>!v)}>{expanded()?"Show less":"Show more"}</button>
     </Show>
     <For each={message().ids}>{id =>
       <Show when={st.sessions[id]?.view === "chat"}>
-        <button class="linkish thread-source" onClick={() => openSession(id)}>Open thread · {st.sessions[id].title}</button>
+        <button class="linkish thread-source ref-chip ref-chat" onClick={() => openBeside(st.active, id)}>Open thread · {st.sessions[id].title}</button>
       </Show>
     }</For>
     <Show when={message().context}>
@@ -416,13 +440,32 @@ function useTask(id: () => string) {
 /** A task this chat's agent delegated: its agent works in a session of its own, shown here instead of as a tab. */
 function TaskCard(p: { id: string }) {
   const { session, answer, state, who } = useTask(() => p.id);
+  const openSide = () => openBeside(st.active, p.id);
   return (
     <Show when={session()} fallback={<div class="chat-task muted small">Task {p.id} was archived</div>}>
-      <div class={`chat-task task-${state()}`} aria-label={`Task: ${session()!.title}`}>
+      <div
+        class={`chat-task task-${state()}`}
+        aria-label={`Task: ${session()!.title}`}
+        draggable
+        onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "subagent", label: session()!.title, value: p.id })}
+        onContextMenu={(e) =>
+          showMenu(
+            e,
+            [
+              { label: "Open beside chat", run: openSide },
+              { label: "Open in main view", run: () => openSession(p.id) },
+              { label: "Copy thread link", run: () => void copyThread(p.id) },
+            ],
+            session()!.title,
+          )
+        }
+      >
         <div class="chat-task-head">
           <span class={`dot ${taskDot[state()]}`} aria-hidden="true" />
           <span class="chat-task-agent">{who()}</span>
-          <span class="chat-task-title">{session()!.title}</span>
+          <button class="linkish chat-task-title" onClick={openSide} title="Open subagent beside chat">
+            {session()!.title}
+          </button>
           <span class="small muted">{taskLabel[state()]}</span>
           <span class="chat-task-actions">
             <Show when={state() === "running" || state() === "waiting"}>
@@ -430,8 +473,8 @@ function TaskCard(p: { id: string }) {
                 Stop
               </button>
             </Show>
-            <button class="linkish" onClick={() => openSession(p.id)}>
-              Open
+            <button class="linkish" onClick={openSide} title="Open beside chat (right-click for main view)">
+              Open beside
             </button>
           </span>
         </div>
@@ -515,12 +558,30 @@ function TaskPeek(p: { id: string }) {
 
 function AgentRow(p: { id: string; watching: boolean; watch: (on: boolean) => void }) {
   const { session, state, who } = useTask(() => p.id);
+  const openSide = () => openBeside(st.active, p.id);
   return (
     <Show when={session()}>
-      <div class={`agents-row task-${state()}`}>
+      <div
+        class={`agents-row task-${state()}`}
+        draggable
+        onDragStart={(e) => setReferenceDrag(e.dataTransfer, { kind: "subagent", label: session()!.title, value: p.id })}
+        onContextMenu={(e) =>
+          showMenu(
+            e,
+            [
+              { label: "Open beside chat", run: openSide },
+              { label: "Open in main view", run: () => openSession(p.id) },
+              { label: "Copy thread link", run: () => void copyThread(p.id) },
+            ],
+            session()!.title,
+          )
+        }
+      >
         <div class="agents-row-head">
           <span class={`dot ${taskDot[state()]}`} aria-hidden="true" />
-          <span class="chat-task-title">{session()!.title}</span>
+          <button class="linkish chat-task-title" onClick={openSide} title="Open beside chat">
+            {session()!.title}
+          </button>
           <span class="chat-task-actions">
             <button
               class="linkish"
@@ -536,8 +597,8 @@ function AgentRow(p: { id: string; watching: boolean; watch: (on: boolean) => vo
                 Stop
               </button>
             </Show>
-            <button class="linkish" aria-label={`Open ${session()!.title} in a tab`} onClick={() => openSession(p.id)}>
-              Open
+            <button class="linkish" aria-label={`Open ${session()!.title} beside chat`} onClick={openSide}>
+              Open beside
             </button>
           </span>
           <span class="agents-row-meta small muted">{[who(), taskLabel[state()]].filter(Boolean).join(" · ")}</span>
@@ -1202,10 +1263,12 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
       return "work" in row ? row.work : [row.item];
     });
     const folds = turnFolds(visible, !!chat()?.busy, id => tasks().has(id));
-    for (const [first, fold] of folds.starts) {
-      if (fold.tools && !fold.entries.some(it => it.kind === "assistant")) {
-        folds.starts.delete(first);
-        for (const it of fold.entries) folds.hidden.delete(it.id);
+    if (!prefs().one_answer) {
+      for (const [first, fold] of folds.starts) {
+        if (fold.tools && !fold.entries.some(it => it.kind === "assistant")) {
+          folds.starts.delete(first);
+          for (const it of fold.entries) folds.hidden.delete(it.id);
+        }
       }
     }
     return folds;
@@ -1276,7 +1339,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
       class={`chat chat-${prefs().chat_width}`}
       classList={{ hidden: !p.visible, dragging: dragging() }}
       onDragOver={(e) => {
-        if (!e.dataTransfer?.types.some(t=>t==="Files" || t===threadDrag)) return;
+        if (!canAcceptChatDrop(e.dataTransfer)) return;
         e.preventDefault();
         setDragging(true);
       }}
@@ -1284,12 +1347,24 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
-        const refs=droppedThreads(e.dataTransfer,p.id);
-        if (refs) { insert((text() ? " " : "")+refs+" "); return; }
+        const ref = readDroppedReference(e.dataTransfer, p.id);
+        if (ref) {
+          insert((text() ? " " : "") + ref.insert + " ");
+          ta.focus();
+          return;
+        }
         addFiles(e.dataTransfer?.files);
         ta.focus();
       }}
     >
+      <Show when={dragging()}>
+        <div class="chat-drop-overlay" aria-hidden="true">
+          <div class="chat-drop-pill">
+            <Icon name="plus" size={14} />
+            Drop to add to your message
+          </div>
+        </div>
+      </Show>
       <Show keyed when={transfer()}>
         {t => <ChatHandoff root={t.root} source={p.id} messages={t.messages} instruction={t.instruction}
           cancel={()=>{ setTransfer(undefined); ta.focus(); }}
@@ -1365,10 +1440,23 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
                 return (<>
                 <Show when={prefs().tool_calls!=="expanded" && prefs().reasoning!=="expanded" && folds().starts.get(first())}>{fold=>{
                   const elapsed=()=>records().get(fold().reply)?.ms??turnTime(p.id,fold().id);
+                  const updates = () => fold().entries.filter(it => it.kind === "assistant").length;
+                  const summary = () => {
+                    const parts: string[] = [];
+                    if (updates()) parts.push(updates() + " update" + (updates() === 1 ? "" : "s"));
+                    if (fold().tools) parts.push(fold().tools + " tool" + (fold().tools === 1 ? "" : "s"));
+                    return parts.length ? parts.join(" · ") : "Thinking";
+                  };
                   return <button class="turn-disclosure" aria-expanded={openFold(fold().id)} onClick={()=>toggleFold(fold().id)}>
-                    {elapsed()!==undefined?"Worked for "+duration(elapsed()!):"Work details"}
+                    <Show
+                      when={prefs().step_marks === "squares"}
+                      fallback={<Icon name="check" size={12} />}
+                    >
+                      <span class="step-diamond" aria-hidden="true" />
+                    </Show>
+                    <span>{elapsed()!==undefined?"Worked for "+duration(elapsed()!):"Work details"}</span>
                     <Icon name={openFold(fold().id)?"chev-d":"chev-r"} size={14}/>
-                    <span class="grow"/>{fold().tools ? fold().tools+" tool call"+(fold().tools===1?"":"s"):"Thinking"}
+                    <span class="grow"/><span class="muted small">{summary()}</span>
                   </button>;
                 }}</Show>
                 <Show when={!fold() || openFold(fold()!)}>

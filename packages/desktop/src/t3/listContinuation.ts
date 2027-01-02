@@ -1,5 +1,4 @@
 import { composerCodeBlockRanges } from "./codeFence.ts";
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 export interface ComposerListEdit {
   start: number;
   end: number;

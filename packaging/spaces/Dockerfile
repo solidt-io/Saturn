@@ -16,6 +16,7 @@ COPY --from=web /src/packages/desktop/dist-spaces /web
 RUN SATURN_SPACES_UI=/web cargo build --release --locked -p saturn-spaces && mkdir /data && chown 10001:10001 /data
 
 FROM scratch
+COPY LICENSE /LICENSE
 COPY --from=build /src/target/release/saturn-spaces /saturn-spaces
 COPY --from=build --chown=10001:10001 /data /data
 USER 10001:10001

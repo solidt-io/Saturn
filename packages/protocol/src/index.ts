@@ -593,6 +593,46 @@ export type CiState = "success" | "failure" | "pending" | null;
 export type ReviewState = "approved" | "changes" | "required" | null;
 export type ForgeKind = "github" | "forgejo";
 
+export interface GitHubContributionDay {
+  date: string;
+  count: number;
+  level: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface GitHubContributions {
+  login: string;
+  total: number;
+  fetchedAt: string;
+  days: GitHubContributionDay[];
+}
+
+export type VoiceModelRole = "recommended" | "accurate" | "faster";
+
+export interface VoiceModelInfo {
+  id: string;
+  name: string;
+  filename: string;
+  description: string;
+  sizeBytes: number;
+  languages: string[];
+  accuracy: { en: number; da: number; multi: number };
+  speed: number;
+  role?: VoiceModelRole;
+  downloaded: boolean;
+  active: boolean;
+  downloading?: boolean;
+  progress?: number;
+  error?: string;
+}
+
+export interface VoiceModelsState {
+  active: string | null;
+  envOverride: string | null;
+  modelsDir: string;
+  whisperInstalled: boolean;
+  models: VoiceModelInfo[];
+}
+
 export interface ForgeAccount {
   id: string;
   kind: ForgeKind;
@@ -1050,7 +1090,33 @@ export interface WorkerEntry {
 }
 export interface WorkerJob { job: string; machine: string; session: string }
 export interface WorkerTarget { followups?:boolean; machine: string; projectId: string; agent: string; model: string; limit?: number; maxCpu?: number | null; minFreeMiB?: number }
+export interface SkillEntry {
+  path: string;
+  name: string;
+  description: string;
+  group: "Repository" | "Team" | "Personal" | "Bundled" | "Wiki";
+  enabled: boolean;
+  fresh: boolean;
+  override: boolean;
+}
+export interface SkillList { skills: SkillEntry[]; folders: string[] }
+export interface SkillChange {
+  projectId?: string;
+  sessionId?: string;
+  visit?: boolean;
+  paths?: string[];
+  enabled?: boolean | null;
+  add?: string;
+  remove?: string;
+  pull?: boolean;
+}
+
 export interface BotProfile {
+  persistent?: boolean;
+  avatar?: number;
+  weekdays?: number[];
+  startHour?: number;
+  endHour?: number;
   id?: string;
   name: string;
   /** Empty for an orchestrator, which works across every project. */
@@ -1147,6 +1213,7 @@ export interface Methods {
   "chat.plan": Methods["chat.send"];
   "compose.plan": Methods["compose.start"];
   "workspace.transfer": { params: {op:keyof TransferOps} & TransferOps[keyof TransferOps][0]; result: TransferOps[keyof TransferOps][1] };
+  "skills.list": { params: SkillChange; result: SkillList };
   "bots.list": { params: {}; result: Bot[] };
   "bots.save": { params: BotProfile; result: Bot };
   "bots.run": { params: { id: string; task?: string }; result: Session };
@@ -1364,8 +1431,14 @@ export interface Methods {
   "app.set": { params: { patch: Record<string, unknown> }; result: AppConfig };
   "snapshots.list": { params: { session: string }; result: Snapshot[] };
   /** data is base64; append adds to the end, so a long recording can go in pieces under the message size limit. */
-  "snapshots.write": { params: { session: string; name: string; data: string; append?: boolean; offset?: number; eof?: boolean }; result: Snapshot };
+  "snapshots.write": { params: { session: string; name: string; data: string; append?: boolean; offset?: number; eof?: boolean; marks?: number[] }; result: Snapshot };
+  "snapshots.drawing": { params: { session: string; name: string; data: string; drawingIndex: number }; result: null };
   "voice.transcribe": { params: { data: string; m4a?: boolean; language?: "auto" | "da" | "en" }; result: string };
+  "voice.models.list": { params: Record<string, never>; result: VoiceModelsState };
+  "voice.models.download": { params: { id: string }; result: VoiceModelsState };
+  "voice.models.select": { params: { id: string | null }; result: VoiceModelsState };
+  "voice.models.remove": { params: { id: string }; result: VoiceModelsState };
+  "github.contributions": { params: { refresh?: boolean }; result: GitHubContributions };
   "snapshots.send": { params: { session: string; name: string; microphone: boolean; cleanup?: boolean; marks?: number[]; language?: "auto" | "da" | "en" }; result: boolean | null };
   "snapshots.read": { params: { session: string; name: string }; result: ImageUpload };
   "snapshots.remove": { params: { session: string; name: string }; result: null };

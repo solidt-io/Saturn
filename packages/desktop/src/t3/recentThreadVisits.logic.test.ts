@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 import { describe, it } from "bun:test";
 import strict from "node:assert/strict";
 const assert = { isTrue:(v:unknown)=>strict.equal(v,true), isNull:(v:unknown)=>strict.equal(v,null), isNotNull:(v:unknown)=>strict.notEqual(v,null) };

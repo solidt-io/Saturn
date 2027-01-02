@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import type {
+  GitHubContributions,
   PairLink,
   RepoConfig,
   ServiceAction,
@@ -27,6 +28,7 @@ import { latestAndroid, readAndroid } from "./android.ts";
 import { loadRepoConfig as loadDetectedRepoConfig } from "./repo_config.ts";
 import { saturnPaths, type SaturnPaths } from "./home.ts";
 import { UpdateService } from "./updates.ts";
+import { listVoiceModels, removeVoiceModel, resolveWhisperModelPath, selectVoiceModel, startVoiceModelDownload } from "./voice.ts";
 import {
   actionArgs,
   compose,
@@ -177,7 +179,12 @@ export class RuntimeService {
       method === "services.logs" ||
       method === "services.shell" ||
       method === "plugins.reload" ||
-      method === "voice.transcribe"
+      method === "voice.transcribe" ||
+      method === "voice.models.list" ||
+      method === "voice.models.download" ||
+      method === "voice.models.select" ||
+      method === "voice.models.remove" ||
+      method === "github.contributions"
     );
   }
 
@@ -244,6 +251,16 @@ export class RuntimeService {
         return this.servicesShell(params);
       case "voice.transcribe":
         return this.transcribe(params);
+      case "voice.models.list":
+        return listVoiceModels(this.paths);
+      case "voice.models.download":
+        return startVoiceModelDownload(this.paths, String(params.id ?? ""));
+      case "voice.models.select":
+        return selectVoiceModel(this.paths, typeof params.id === "string" && params.id ? params.id : null);
+      case "voice.models.remove":
+        return removeVoiceModel(this.paths, String(params.id ?? ""));
+      case "github.contributions":
+        return this.githubContributions(params);
       case "plugins.reload": {
         const { pluginState } = await import("./plugins.ts");
         const state = pluginState(this.paths);
@@ -440,8 +457,8 @@ export class RuntimeService {
     if (!m4a && (bytes.length < 3200 || bytes.length % 2 !== 0)) {
       throw new Error("Invalid 16 kHz microphone audio");
     }
-    const model = process.env.SATURN_WHISPER_MODEL;
-    if (!model) throw new Error("Configure SATURN_WHISPER_MODEL and whisper-cli on the selected machine");
+    const model = resolveWhisperModelPath(this.paths);
+    if (!model) throw new Error("Download a voice model in Settings → Voice (or set SATURN_WHISPER_MODEL)");
     const dir = mkdtempSync(join(tmpdir(), "saturn-voice-"));
     try {
       const wav = join(dir, "audio.wav");
@@ -484,6 +501,77 @@ export class RuntimeService {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }
+
+  private ghCache?: { data: GitHubContributions; at: number };
+
+  private githubContributions(params: Record<string, unknown>): GitHubContributions {
+    const refresh = params.refresh === true;
+    if (!refresh && this.ghCache && Date.now() - this.ghCache.at < 15 * 60_000) {
+      return this.ghCache.data;
+    }
+    const query = `query { viewer { login contributionsCollection { contributionCalendar { totalContributions weeks { contributionDays { date contributionCount contributionLevel } } } } } }`;
+    const levels: Record<string, 0 | 1 | 2 | 3 | 4> = {
+      NONE: 0,
+      FIRST_QUARTILE: 1,
+      SECOND_QUARTILE: 2,
+      THIRD_QUARTILE: 3,
+      FOURTH_QUARTILE: 4,
+    };
+    const login = process.env.SATURN_GITHUB_LOGIN?.trim();
+    const env = { ...process.env };
+    if (login) {
+      try {
+        const token = execFileSync("gh", ["auth", "token", "--hostname", "github.com", "--user", login], {
+          encoding: "utf8",
+          timeout: 10_000,
+        }).trim();
+        if (token) env.GH_TOKEN = token;
+      } catch {
+        // Fall back to active gh account
+      }
+    }
+    let stdout: string;
+    try {
+      stdout = execFileSync("gh", ["api", "graphql", "-f", `query=${query}`], {
+        encoding: "utf8",
+        timeout: 15_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env,
+      });
+    } catch {
+      throw new Error("Sign in with `gh auth login` to show your GitHub year");
+    }
+    const parsed = JSON.parse(stdout) as {
+      data?: {
+        viewer?: {
+          login: string;
+          contributionsCollection: {
+            contributionCalendar: {
+              totalContributions: number;
+              weeks: { contributionDays: { date: string; contributionCount: number; contributionLevel: string }[] }[];
+            };
+          };
+        };
+      };
+    };
+    const viewer = parsed.data?.viewer;
+    if (!viewer) throw new Error("GitHub returned no viewer");
+    const cal = viewer.contributionsCollection.contributionCalendar;
+    const data: GitHubContributions = {
+      login: viewer.login,
+      total: cal.totalContributions,
+      fetchedAt: new Date().toISOString(),
+      days: cal.weeks.flatMap((w) =>
+        w.contributionDays.map((d) => ({
+          date: d.date,
+          count: d.contributionCount,
+          level: levels[d.contributionLevel] ?? 0,
+        })),
+      ),
+    };
+    this.ghCache = { data, at: Date.now() };
+    return data;
   }
 
   private repoConfig(params: Record<string, unknown>): RepoConfig {

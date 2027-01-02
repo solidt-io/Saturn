@@ -15,6 +15,7 @@ import {projectLink} from "../t3/filePosition.ts";
 import {showMenu} from "../ui/Menu.tsx";
 import {enterThread,leaveThread} from "../threadIntent.ts";
 import {copyThread} from "../threadLinks.ts";
+import {setReferenceDrag} from "../t3/referenceDrag.ts";
 import { toast,st,openInEditor,openSession } from "../state.ts";
 import { openLink } from "../browser.ts";
 import { FileImage } from "./Images.tsx";
@@ -55,7 +56,9 @@ function threadLink(url:string,label?:JSX.Element){
   try{id=decodeURIComponent(url.slice("saturn://thread/".length));}catch{return label??url;}
   const session=()=>st.sessions[id];
   return <Show when={session()?.view==="chat" && !session()?.archived} fallback={label??url}>
-    <button class="md-thread-link" title={session()?.title} ref={el=>onCleanup(()=>leaveThread(el))}
+    <button class="md-thread-link ref-chip ref-chat" title={session()?.title} ref={el=>onCleanup(()=>leaveThread(el))}
+      draggable
+      onDragStart={e => setReferenceDrag(e.dataTransfer, { kind: "chat", label: session()?.title ?? id, value: id })}
       onPointerEnter={e=>enterThread(id,e.currentTarget)} onPointerLeave={e=>leaveThread(e.currentTarget)}
       onClick={()=>{leaveThread();openSession(id);}}
       onContextMenu={e=>showMenu(e,[{label:"Open thread",run:()=>openSession(id)},{label:"Copy thread",run:()=>void copyThread(id)}],session().title)}>
@@ -85,7 +88,10 @@ function span(s: Span): JSX.Element {
       if(id && file) {
         const open=()=>revealSource(id,file);
         const copy=(text:string)=>void navigator.clipboard.writeText(text).catch(()=>toast("Copy failed","error"));
-        return <a class="md-file" role="link" tabindex="0" title={s.href} onClick={open}
+        return <a class="md-file ref-chip ref-file" role="link" tabindex="0" title={s.href}
+          draggable
+          onDragStart={e => setReferenceDrag(e.dataTransfer, { kind: "file", label: file.path, value: file.line ? `${file.path}:${file.line}` : file.path })}
+          onClick={open}
           onKeyDown={e=>{if(e.key==="Enter"){e.preventDefault();open();}}}
           onContextMenu={e=>showMenu(e,[
             {label:"Open in Saturn",run:open},

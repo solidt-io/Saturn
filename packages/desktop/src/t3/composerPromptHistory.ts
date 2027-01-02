@@ -1,4 +1,4 @@
-// Adapted from T3 Code composerPromptHistory.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code composerPromptHistory.ts.
 import type { ChatItem } from "@saturn/protocol";
 
 const planInstruction="Plan only. Inspect without editing files or running commands. Ask for clarification if needed. Return a proposed Markdown plan with a title, implementation steps and tests. Wait for explicit approval before implementing.\n\n";

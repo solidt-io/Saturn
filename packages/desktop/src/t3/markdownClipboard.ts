@@ -1,4 +1,3 @@
-// Adapted from T3 Code (MIT, see LICENSE-T3).
 import { scriptNumber } from "./scriptNumber.ts";
 export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
 import { markdownMathRanges } from "@saturn/protocol/markdown";

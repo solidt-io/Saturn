@@ -1,4 +1,4 @@
-// Adapted from T3 Code composerFocusRedirect.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code composerFocusRedirect.ts.
 export const TYPE_TO_FOCUS_EDITABLE_SELECTOR = [
   "input",
   "textarea",

@@ -1,4 +1,4 @@
-// Adapted from T3 Code richTextDoc.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code richTextDoc.ts.
 import { InputRule, markInputRule } from "@tiptap/core";
 import type { MarkType } from "@tiptap/pm/model";
 import type { EditorState } from "@tiptap/pm/state";

@@ -19,7 +19,7 @@ jobs:
           docker cp "$id:/saturn-spaces" .
           docker rm -v "$id"
           ./saturn-spaces --help
-          tar -czf Spaces-server-linux-x86_64.tar.gz saturn-spaces docs/spaces.md LICENSE LICENSE-T3
+          tar -czf Spaces-server-linux-x86_64.tar.gz saturn-spaces docs/spaces.md LICENSE
       - uses: actions/upload-artifact@v4
         with:
           name: Spaces-server-linux-x86_64
@@ -92,7 +92,7 @@ jobs:
         run: |
           cp packaging/spaces/Caddyfile.example .
           tar -czf Spaces-Rune-server-linux-x86_64.tar.gz saturn-spaces Caddyfile.example docs/spaces.md \
-            docs/rune-spaces.md clients/spaces/README.md LICENSE LICENSE-T3 prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
+            docs/rune-spaces.md clients/spaces/README.md LICENSE prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
           sha256sum Spaces-Rune-server-linux-x86_64.tar.gz > Spaces-Rune-server-linux-x86_64.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -150,7 +150,7 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then exe="$exe.exe"; fi
           cp "clients/spaces/target/release/$exe" .
           tar -czf Spaces-Rune-desktop.tar.gz "$exe" docs/spaces.md docs/rune-spaces.md \
-            clients/spaces/README.md LICENSE LICENSE-T3 prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
+            clients/spaces/README.md LICENSE prototypes/rune/assets/fonts/*.txt prototypes/rune/assets/fonts/rune
       - uses: actions/upload-artifact@v4
         with:
           name: Spaces-Rune-desktop-${{ runner.os }}-${{ runner.arch }}

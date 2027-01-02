@@ -1,4 +1,4 @@
-// Adapted from T3 Code Sidebar.logic.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code Sidebar.logic.ts.
 import {onCleanup} from "solid-js";
 const THREAD_JUMP_HINT_SHOW_DELAY_MS=200;
 const modKeys=["Control","Meta","Shift","Alt"];

@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 export const RECENT_THREAD_LIMIT = 10;
 
 interface RecentThreadFillCandidate {

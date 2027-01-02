@@ -1,4 +1,4 @@
-// Adapted from T3 Code timelineScrollAnchoring.ts, MIT. See LICENSE-T3.
+// Adapted from T3 Code timelineScrollAnchoring.ts.
 type RunId = string;
 type MessageId = string;
 export interface TimelineRunObservation {

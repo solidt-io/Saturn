@@ -1,3 +1,4 @@
+import { drawTools } from "./drawTools.ts";
 import { setReview } from "./browser.ts";
 import { createSignal } from "solid-js";
 import { createStore } from "solid-js/store";
@@ -106,13 +107,7 @@ export async function openSnapshots(sid: string): Promise<void> {
     }
     if (e.event === "toggleDraw" && snap.shortcuts && snap.target && !snap.working) setDraw(!snap.draw);
     if (e.event === "stop") void stopRecording();
-    if (e.event === "stroke" && destination?.send) {
-      const ms = Math.round(performance.now() - destination.start);
-      const marks = destination.marks;
-      if (marks.length && ms - marks[marks.length - 1] < 750) marks[marks.length - 1] = ms;
-      else if (marks.length < 4096) marks.push(ms);
-    }
-    for (const tool of ["pen","highlight","arrow","box"] as const) {
+    for (const { id: tool } of drawTools) {
       if (e.event === "tool:" + tool) setSnap("tool", tool);
     }
     if (e.event === "escape") setDraw(false);
@@ -170,7 +165,7 @@ export async function pickWindow(id: string | null): Promise<void> {
 export function setDraw(on: boolean): void {
   if (!snap.target) return;
   setSnap("draw", on);
-  void pushDraw().catch(fail);
+  void pushDraw().catch((error) => { setSnap("draw", false); fail(error); });
 }
 
 export function setTool(t: DrawTool): void {
@@ -185,24 +180,41 @@ function bytesOf(b64: string): Uint8Array<ArrayBuffer> {
 }
 
 /** Sends a capture from the desktop to the session's machine in pieces, then drops the desktop's copy. */
-export async function upload(sid: string, f: CaptureFile, discard = true): Promise<Snapshot> {
+export async function upload(sid: string, f: CaptureFile, discard = true, marks?: number[]): Promise<Snapshot> {
   const h = host()!;
   const m = machineOf(sid);
   let made: Snapshot | null = null;
   const parts: Uint8Array<ArrayBuffer>[] = [];
   for (let offset = 0; ; offset += CHUNK) {
     const piece = await h.read(f.file, offset, CHUNK);
-    made = await callOn(m, "snapshots.write", { session: sid, name: f.file, data: piece.data, offset, eof: piece.eof, ...(offset ? { append: true } : {}) });
+    const eof = piece.eof || offset + CHUNK >= f.size;
+    made = await callOn(m, "snapshots.write", {
+      session: sid, name: f.file, data: piece.data, offset, eof,
+      ...(offset ? { append: true } : {}),
+      ...(eof && marks?.length ? { marks } : {}),
+    });
     if (f.kind === "image") parts.push(bytesOf(piece.data));
-    if (piece.eof) break;
+    if (eof) break;
+  }
+  for (const [index, drawing] of (f.drawings ?? []).entries()) {
+    if (!drawing.file) continue;
+    const piece = await h.read(drawing.file, 0, CHUNK);
+    if (!piece.eof) continue; // use the MP4 timestamp for unusually large grabs
+    try {
+      await callOn(m, "snapshots.drawing", { session: sid, name: f.file, data: piece.data, drawingIndex: index });
+    } catch (error) {
+      // Older remote machines can still sample the MP4 using the timestamps.
+      if (error instanceof Error && /unknown method.*snapshots\.drawing/i.test(error.message)) break;
+      throw error;
+    }
   }
   if (discard) await h.discard(f.file).catch(() => {});
   if (f.kind === "image") thumbs.set(`${sid}:${f.file}`, URL.createObjectURL(new Blob(parts, { type: "image/png" })));
   return made!;
 }
 
-type Delivery = { microphone: boolean; marks: number[] };
-type PendingCapture = { file: CaptureFile; machine: string | null; send?: Delivery; expires: number; timer: ReturnType<typeof setTimeout> };
+type Delivery = { microphone: boolean; marks: number[]; send: boolean; keepOnly: boolean };
+type PendingCapture = { file: CaptureFile; machine: string | null; delivery?: Delivery; expires: number; timer: ReturnType<typeof setTimeout> };
 const [pending, setPending] = createSignal(new Map<string, PendingCapture>());
 export const pendingCapture = () => snap.sid ? pending().get(snap.sid) : undefined;
 
@@ -229,26 +241,26 @@ export async function retryCapture() {
   if (!item) return;
   if (!st.sessions[sid] || machineOf(sid) !== item.machine) return toast("Reconnect to the original session first", "error");
   takePending(sid);
-  await keep(item.file, sid, item.send, item.machine, item.expires).catch(fail);
+  await keep(item.file, sid, item.delivery, item.machine, item.expires).catch(fail);
 }
 
-async function keep(f: CaptureFile, sid: string, send?: Delivery, machine = machineOf(sid), expires = Date.now() + 900000, keepOnly = false): Promise<void> {
+async function keep(f: CaptureFile, sid: string, delivery?: Delivery, machine = machineOf(sid), expires = Date.now() + 900000): Promise<void> {
   setSnap("working", f.kind === "video" ? "Saving the recording…" : "Saving…");
   try {
     let saved: Snapshot;
     try {
       if (!st.sessions[sid] || machine !== machineOf(sid)) throw new Error("Reconnect to the original session first");
-      saved = await upload(sid, f);
+      saved = await upload(sid, f, true, delivery?.marks);
     } catch (error) {
       // Only retry the upload. A lost reply to snapshots.send may mean the agent already received it.
       const timer = setTimeout(() => discardPending(sid), Math.max(0, expires - Date.now()));
-      setPending(new Map(pending()).set(sid, { file: f, machine, send, expires, timer }));
+      setPending(new Map(pending()).set(sid, { file: f, machine, delivery, expires, timer }));
       throw error;
     }
     if (snap.sid === sid) await refreshList().catch(fail);
     if (machine !== machineOf(sid)) return toast("Capture saved on the original machine. Reconnect before sending.", "error");
-    if (send) await sendRecording(sid, saved.name, send.microphone, true, send.marks);
-    else if (prefs().snap_after === "attach" && !keepOnly) await attach(sid, saved);
+    if (delivery?.send && !delivery.keepOnly) await sendRecording(sid, saved.name, delivery.microphone, delivery.marks);
+    else if (prefs().snap_after === "attach" && !delivery?.keepOnly) await attach(sid, saved);
   } finally {
     setSnap("working", null);
   }
@@ -284,22 +296,14 @@ export async function shoot(region = false): Promise<void> {
   } finally { setSnap("working", null); }
 }
 
-let destination: { machine: string | null; sid: string; microphone: boolean; send: boolean; start: number; marks: number[] } | null = null;
+let destination: { machine: string | null; sid: string; microphone: boolean; send: boolean } | null = null;
 
-export async function sendRecording(sid: string, name: string, microphone: boolean, cleanup = false, marks: number[] = []): Promise<void> {
+export async function sendRecording(sid: string, name: string, microphone: boolean, marks: number[] = []): Promise<void> {
   setSnap("working", "Preparing recording for agent…");
   try {
     const machine = machineOf(sid);
-    const removed = await callOn(machine, "snapshots.send", { session: sid, name, microphone, cleanup, marks, language: prefs().speech_language });
-    if (cleanup) {
-      try {
-        if (!removed) await callOn(machine, "snapshots.remove", { session: sid, name });
-        if (snap.sid === sid) await refreshList();
-      } catch {
-        return toast("Sent to chat, but the recording could not be removed from Snapshots", "error");
-      }
-    }
-    toast("Recording sent to chat");
+    await callOn(machine, "snapshots.send", { session: sid, name, microphone, marks, language: prefs().speech_language });
+    toast("Frames sent to chat. Original saved in Snapshots.");
   } catch (e) {
     fail(e);
   } finally {
@@ -315,14 +319,13 @@ export async function record(microphone: boolean, send = false): Promise<void> {
   setSnap("working", "Starting recording…");
   try {
     const machine = machineOf(sid);
-    const start = performance.now();
     await h.record(target, prefs().snap_fps, microphone);
     if (snap.sid !== sid || snap.target !== target) {
       const file = await h.stop();
       await h.discard(file.file);
       return;
     }
-    destination = { machine, sid, microphone, send, start, marks: [] };
+    destination = { machine, sid, microphone, send };
     setSnap("recording", Date.now());
     setNow(Date.now());
     const limit = Math.max(1, prefs().snap_limit) * 60;
@@ -331,6 +334,7 @@ export async function record(microphone: boolean, send = false): Promise<void> {
       if (elapsed() >= limit) void stopRecording();
     }, 500);
   } catch (e) {
+    setSnap("draw", false);
     fail(e);
   } finally {
     setSnap("working", null);
@@ -344,14 +348,14 @@ export async function stopRecording(discard = false, keepOnly = false): Promise<
   destination = null;
   setSnap("working", "Stopping recording…");
   clearInterval(ticker);
-  setSnap("recording", null);
+  setSnap({ recording: null, draw: false });
   try {
     const file = await h.stop();
     if (discard) {
       await h.discard(file.file);
       toast("Recording discarded");
     } else {
-      await keep(file, dest.sid, dest.send && !keepOnly ? dest : undefined, dest.machine, undefined, keepOnly);
+      await keep(file, dest.sid, { ...dest, keepOnly, marks: file.drawings?.map(d => d.ms) ?? [] }, dest.machine);
     }
   } catch (e) {
     fail(e);

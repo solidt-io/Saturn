@@ -1,4 +1,3 @@
-// Adapted from T3 Code (MIT, see LICENSE-T3).
 export type PreviewAnnotationPoint={x:number;y:number};
 export type PreviewAnnotationRect=PreviewAnnotationPoint & {width:number;height:number};
 // Setting a path's `d` makes Chromium parse the whole string again, so a long

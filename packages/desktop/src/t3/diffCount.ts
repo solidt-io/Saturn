@@ -1,4 +1,4 @@
-// Adapted from T3 Code DiffStatLabel (MIT, LICENSE-T3).
+// Adapted from T3 Code DiffStatLabel.
 const decimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 export function diffCount(value: number): string {
   if (value < 1000) return decimal.format(value);

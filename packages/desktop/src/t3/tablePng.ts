@@ -1,4 +1,3 @@
-// Adapted from T3 Code (MIT, see LICENSE-T3).
 import {numberedListItems} from "./markdownClipboard.ts";
 import {textDirection} from "./textDirection.ts";
 type Canvas2D={canvas:HTMLCanvasElement;context:CanvasRenderingContext2D};

@@ -39,7 +39,7 @@ export function RowEditor() {
     <div class="row-presets">
       <button class="btn" onClick={()=>save(detailed)}>Detailed</button>
       <button class="btn" onClick={()=>save(compact)}>Compact</button>
-      <button class="btn" onClick={()=>save(resolveSidebarRowLayout({}))}>T3 default</button>
+      <button class="btn" onClick={()=>save(resolveSidebarRowLayout({}))}>Standard</button>
       <button class="btn" aria-pressed={flatThreads()} onClick={toggleFlat}>{flatThreads()?"Group by project":"All threads together"}</button>
     </div>
     <p class="muted small">Drag fields between lines. Click a field to change its format. Arrow keys move the focused field.</p>
@@ -50,6 +50,7 @@ export function RowEditor() {
         if(key) move(key,line,rowLayout()[line].length);
       }}>
         <span>{line}</span>
+        <div class="row-fields">
         <For each={rowLayout()[line]}>{t=>{
           const forms=sidebarRowItemForms(t.id);
           const index=()=>rowLayout()[line].indexOf(t);
@@ -78,6 +79,7 @@ export function RowEditor() {
         <Show when={line!=="hidden"}><button aria-label={"Add spacer to "+line} onClick={()=>{
           if(line!=="hidden")save(insertSidebarRowSpacer(rowLayout(),line,rowLayout()[line].length).layout);
         }}>＋</button></Show>
+        </div>
       </div>}
     </For>
   </section>;

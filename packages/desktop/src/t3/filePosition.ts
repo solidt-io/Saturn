@@ -1,4 +1,4 @@
-// Position parsing from T3 Code fileLinks.ts (MIT, LICENSE-T3).
+// Position parsing from T3 Code fileLinks.ts.
 
 const POSITION_SUFFIX_CAPTURE_PATTERN = /:(\d+)(?::(\d+)|-(\d+))?$/;
 

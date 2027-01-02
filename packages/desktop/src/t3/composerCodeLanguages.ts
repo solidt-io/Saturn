@@ -1,4 +1,4 @@
-// Adapted from T3 Code composer-code-languages.ts (MIT, LICENSE-T3).
+// Adapted from T3 Code composer-code-languages.ts.
 export const CODE_BLOCK_LANGUAGES = [
   { id: "", label: "Plain text" },
   { id: "asm", label: "Assembly" },

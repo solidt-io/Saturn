@@ -1,4 +1,4 @@
-// From T3 Code state/threadGroups.ts (MIT, LICENSE-T3).
+// From T3 Code state/threadGroups.ts.
 export type ThreadGroup={id:string;name:string;icon:string};
 type Grouped = { readonly group?: ThreadGroup | null | undefined };
 export function threadGroups<T extends Grouped>(threads: readonly T[]) {

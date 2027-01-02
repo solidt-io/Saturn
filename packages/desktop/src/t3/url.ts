@@ -1,4 +1,3 @@
-// Adapted from T3 Code (MIT, see LICENSE-T3).
 // `URL.parse` and `URL.canParse` are missing before Safari 17/18, and client code ships unpolyfilled.
 export function parseUrl(value: string, base?: string): URL | null {
   try {

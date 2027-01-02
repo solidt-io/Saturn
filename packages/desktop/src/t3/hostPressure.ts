@@ -1,4 +1,4 @@
-// Adapted from T3 Code resourceTelemetry and SidebarThreadHostPressure (MIT, LICENSE-T3).
+// Adapted from T3 Code resourceTelemetry and SidebarThreadHostPressure.
 import type {MachineStats} from "@saturn/protocol";
 import {gb} from "@saturn/protocol/format";
 type Pressure=MachineStats["pressure"];

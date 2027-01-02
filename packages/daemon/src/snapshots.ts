@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   appendFileSync,
   closeSync,
@@ -16,12 +17,16 @@ import {
   writeSync,
 } from "node:fs";
 import { basename, join } from "node:path";
+import { tmpdir } from "node:os";
+import { mkdtempSync } from "node:fs";
 import type { ImageUpload, Snapshot } from "@saturn/protocol";
 import type { CatalogService } from "./catalog.ts";
 import type { ChatService } from "./chat.ts";
 import type { SaturnPaths } from "./home.ts";
+import { resolveWhisperModelPath } from "./voice.ts";
 
-const MAX_FILE = 256 << 20;
+const run = promisify(execFile);
+const maxFile = (kind: Snapshot["kind"]) => kind === "video" ? 8 * 1024 ** 3 : 256 * 1024 ** 2;
 const MAX_IMAGE_READ = 16 << 20;
 
 type Emit = (event: string, data: unknown) => void;
@@ -97,7 +102,7 @@ export function writeSnapshot(
 ): Snapshot {
   const target = snapshotFile(state, sid, name);
   const had = append && existsSync(target.path) ? statSync(target.path).size : 0;
-  if (had + bytes.length > MAX_FILE) throw new Error("a snapshot can be at most 256 MB");
+  if (had + bytes.length > maxFile(target.kind)) throw new Error("Snapshot exceeds the file size limit");
   mkdirSync(snapshotDir(state, sid), { recursive: true });
   if (append) appendFileSync(target.path, bytes);
   else writeFileSync(target.path, bytes);
@@ -114,7 +119,7 @@ export function stageSnapshot(
   eof: boolean,
 ): Snapshot {
   const target = snapshotFile(state, sid, name);
-  if (!bytes.length || offset > MAX_FILE || bytes.length > MAX_FILE - offset) {
+  if (!bytes.length || !Number.isSafeInteger(offset) || offset < 0 || bytes.length > maxFile(target.kind) - offset) {
     throw new Error("Invalid or oversized snapshot chunk");
   }
   const folder = snapshotDir(state, sid);
@@ -172,6 +177,10 @@ export function removeSnapshot(state: string, sid: string, name: string): void {
   const target = snapshotFile(state, sid, name);
   try {
     unlinkSync(target.path);
+    if (target.kind === "video") {
+      rmSync(target.path + ".marks.json", { force: true });
+      rmSync(target.path + ".drawings", { recursive: true, force: true });
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
@@ -220,39 +229,33 @@ export function sweepTmp(state: string, keep: (id: string) => boolean): void {
   }
 }
 
-function frameTimes(duration: number, marks: number[]): number[] {
-  const count = Math.min(8, Math.max(1, Math.ceil(duration / 3)));
-  const times = marks
-    .map((ms) => ms / 1000)
-    .filter((time) => time <= duration + 0.5)
-    .map((time) => Math.min(time + 0.2, Math.max(duration - 0.15, 0)));
-  times.sort((a, b) => a - b);
-  const unique: number[] = [];
-  for (const time of times) {
-    if (!unique.length || Math.abs(time - unique[unique.length - 1]!) >= 0.5) unique.push(time);
+function drawingName(index: number, ms: number): string {
+  return `${String(index + 1).padStart(6, "0")}-${Math.round(ms)}ms.jpg`;
+}
+
+// Keep a single chat turn manageable. The full recording and drawing times remain available.
+const MAX_CONTEXT = 60;
+const MAX_JPEG_BYTES = 15 * 1024 ** 2;
+
+function spread<T>(items: T[], count: number): T[] {
+  if (items.length <= count) return items;
+  if (count === 1) return [items[Math.floor(items.length / 2)]!];
+  return Array.from({ length: count }, (_, i) => items[Math.round(i * (items.length - 1) / (count - 1))]!);
+}
+
+export function frameTimes(duration: number, marks: number[]): number[] {
+  const drawing: number[] = [];
+  for (const ms of marks.filter(Number.isFinite).sort((a, b) => a - b)) {
+    if (ms < 0 || ms > (duration + 0.5) * 1000) continue;
+    const time = Math.min(ms / 1000 + 0.2, Math.max(duration - 0.15, 0));
+    if (!drawing.length || time - drawing.at(-1)! >= 0.5) drawing.push(time);
   }
-  if (unique.length > 8) {
-    return Array.from({ length: 8 }, (_, i) => unique[Math.round((i * (unique.length - 1)) / 7)]!);
-  }
-  const context = Array.from({ length: count }, (_, i) => ((i + 0.5) * duration) / count);
-  while (unique.length < 8 && context.length) {
-    let best = 0;
-    let gap = -1;
-    for (let i = 0; i < context.length; i++) {
-      const distance = unique.reduce(
-        (min, time) => Math.min(min, Math.abs(time - context[i]!)),
-        Number.POSITIVE_INFINITY,
-      );
-      if (distance > gap) {
-        gap = distance;
-        best = i;
-      }
-    }
-    if (gap < 0.5) break;
-    unique.push(context.splice(best, 1)[0]!);
-  }
-  unique.sort((a, b) => a - b);
-  return unique;
+  // Sample short demos every three seconds, then grow the sample with runtime.
+  const count = Math.ceil(Math.min(duration / 3, 20 + Math.max(0, duration - 60) / 15, MAX_CONTEXT));
+  const context = Array.from({ length: count }, (_, i) => ((i + 0.5) * duration) / count)
+    .filter(time => !drawing.some(mark => Math.abs(time - mark) < 0.5));
+  const selected = spread(drawing, MAX_CONTEXT - Math.min(12, context.length));
+  return selected.concat(spread(context, MAX_CONTEXT - selected.length)).sort((a, b) => a - b);
 }
 
 /** Session screenshots and recordings under the daemon state folder. */
@@ -278,6 +281,7 @@ export class SnapshotService {
     return (
       method === "snapshots.list" ||
       method === "snapshots.write" ||
+      method === "snapshots.drawing" ||
       method === "snapshots.send" ||
       method === "snapshots.read" ||
       method === "snapshots.remove"
@@ -289,6 +293,21 @@ export class SnapshotService {
     this.catalog.session(session);
     if (method === "snapshots.list") return listSnapshots(this.paths.state, session);
     if (method === "snapshots.write") return this.write(session, params);
+    if (method === "snapshots.drawing") {
+      const { path, kind } = snapshotFile(this.paths.state, session, String(params.name ?? ""));
+      const index = Number(params.drawingIndex);
+      if (kind !== "video" || !existsSync(path) || this.catalog.session(session).settledAt != null) {
+        throw new Error("Recording no longer available");
+      }
+      const marks = JSON.parse(readFileSync(path + ".marks.json", "utf8"));
+      if (!Number.isSafeInteger(index) || index < 0 || !Number.isFinite(marks[index])) throw new Error("Invalid drawing index");
+      const bytes = Buffer.from(String(params.data ?? ""), "base64");
+      if (bytes.length > 4 * 1024 ** 2 || bytes[0] !== 255 || bytes[1] !== 216) throw new Error("Expected a JPEG drawing");
+      const dir = path + ".drawings";
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, drawingName(index, marks[index])), bytes);
+      return null;
+    }
     if (method === "snapshots.read") return this.read(session, String(params.name ?? ""));
     if (method === "snapshots.remove") {
       removeSnapshot(this.paths.state, session, String(params.name ?? ""));
@@ -322,7 +341,16 @@ export class SnapshotService {
     } else {
       snap = writeSnapshot(this.paths.state, session, name, bytes, params.append === true);
     }
-    if (params.eof !== false) this.emit("snapshots.changed", { session });
+    if (params.eof !== false) {
+      if (snap.kind === "video") {
+        const metadata = snap.path + ".marks.json";
+        const marks = Array.isArray(params.marks) ? params.marks.filter(Number.isFinite) : [];
+        if (!params.append || params.eof) rmSync(snap.path + ".drawings", { recursive: true, force: true });
+        if (marks.length) writeFileSync(metadata, JSON.stringify(marks));
+        else if (!params.append || params.eof) rmSync(metadata, { force: true });
+      }
+      this.emit("snapshots.changed", { session });
+    }
     return snap;
   }
 
@@ -341,10 +369,12 @@ export class SnapshotService {
     const name = String(params.name ?? "");
     if (!name.endsWith(".mp4") || snapshotKind(name) !== "video") throw new Error("Select an MP4 recording");
     const path = snapshotFile(this.paths.state, session, name).path;
-    const marks = Array.isArray(params.marks) ? params.marks.map(Number) : [];
-    if (marks.length > 4096) throw new Error("Too many drawing timestamps");
+    const metadata = path + ".marks.json";
+    const marks: number[] = Array.isArray(params.marks) && params.marks.length
+      ? params.marks.map(Number)
+      : existsSync(metadata) ? JSON.parse(readFileSync(metadata, "utf8")) : [];
     const duration = Number(
-      execFileSync(
+      (await run(
         "ffprobe",
         [
           "-v",
@@ -360,15 +390,41 @@ export class SnapshotService {
           path,
         ],
         { encoding: "utf8" },
-      ).trim(),
+      )).stdout.trim(),
     );
-    if (!Number.isFinite(duration) || duration <= 0 || duration > 3600) {
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 3660) {
       throw new Error("Invalid video duration");
     }
-    const images: ImageUpload[] = [];
-    const times: string[] = [];
-    for (const timestamp of frameTimes(duration, marks)) {
-      const output = execFileSync(
+    // Live pen-up JPEGs are independent of the context sampler. Only the chat
+    // payload is size-limited. Every original stays addressable by sequence number.
+    const dir = path + ".drawings";
+    const saved = existsSync(dir) ? new Set(readdirSync(dir)) : new Set<string>();
+    const drawings: { time: number; path: string; size: number }[] = [];
+    const missing: number[] = [];
+    for (const [index, ms] of marks.entries()) {
+      if (!Number.isFinite(ms) || ms < 0) continue;
+      const file = drawingName(index, ms);
+      if (saved.has(file)) {
+        const image = join(dir, file);
+        drawings.push({ time: ms / 1000, path: image, size: statSync(image).size });
+      } else missing.push(ms);
+    }
+    const frames: { time: number; jpeg: Buffer }[] = [];
+    let bytes = 0;
+    let pending = drawings;
+    while (pending.length) {
+      const size = pending.reduce((total, item) => total + item.size, 0);
+      if (size <= MAX_JPEG_BYTES) break;
+      pending = spread(drawings, Math.floor(pending.length * MAX_JPEG_BYTES / size));
+    }
+    for (const item of pending) {
+      frames.push({ time: item.time, jpeg: readFileSync(item.path) });
+      bytes += item.size;
+    }
+    const context: typeof frames = [];
+    for (const timestamp of frameTimes(duration, missing)) {
+      if (drawings.some(d => Math.abs(d.time - timestamp) < 0.5)) continue;
+      const { stdout: output } = await run(
         "ffmpeg",
         [
           "-v",
@@ -384,40 +440,62 @@ export class SnapshotService {
           "-frames:v",
           "1",
           "-vf",
-          "scale=w='min(iw,2000)':h='min(ih,1440)':force_original_aspect_ratio=decrease",
+          "scale=w='min(iw,1440)':h='min(ih,1000)':force_original_aspect_ratio=decrease",
           "-f",
           "image2pipe",
           "-vcodec",
           "mjpeg",
           "-q:v",
-          "2",
+          "4",
           "-",
         ],
         { encoding: "buffer", maxBuffer: 20 << 20 },
       );
       if (!output.length) continue;
-      times.push(`${timestamp.toFixed(2)}s`);
-      images.push({ mediaType: "image/jpeg", data: output.toString("base64") });
+      context.push({ time: timestamp, jpeg: output });
     }
-    if (!images.length) {
+    let extra = context;
+    while (extra.length && bytes + extra.reduce((total, frame) => total + frame.jpeg.length, 0) > MAX_JPEG_BYTES) {
+      extra = spread(context, extra.length - 1);
+    }
+    frames.push(...extra);
+    if (!frames.length) {
       throw new Error("No frames could be read. The recording is still available in Snapshots.");
     }
-    let text = `Review my screen recording. The frames are in order at ${times.join(", ")}. Describe the relevant UI or bug and ask if my intent is unclear.`;
+    const selected = frames.sort((a, b) => a.time - b.time);
+    const images: ImageUpload[] = selected.map(({ jpeg }) => ({ mediaType: "image/jpeg", data: jpeg.toString("base64") }));
+    const times = selected.map(({ time }) => `${time.toFixed(2)}s`);
+    let text = `Review my screen recording (${duration.toFixed(2)}s). The frames are in order at ${times.join(", ")}. Describe the relevant UI or bug and ask if my intent is unclear.`;
+    text += `\nOriginal MP4 on the session machine: ${JSON.stringify(path)}. If you have file access, inspect additional frames there as needed.`;
+    if (drawings.length) {
+      text += `\nCompleted drawings: ${drawings.length} JPEGs in ${JSON.stringify(dir)} (sequence number and milliseconds in each filename). ${pending.length} included here. Inspect the remaining drawings there if you have file access.`;
+    }
+    const drawn = marks.filter(ms => Number.isFinite(ms) && ms >= 0 && ms <= (duration + 0.5) * 1000);
+    if (drawn.length > 256) text += `\nDrawing times in milliseconds: ${JSON.stringify(metadata)}`;
+    else if (drawn.length) text += `\nDrawing times: ${drawn.map(ms => (ms / 1000).toFixed(2) + "s").join(", ")}`;
     if (params.microphone === true) {
-      throw new Error("Configure SATURN_WHISPER_MODEL and whisper-cli on the selected machine");
-    }
-    this.chats.sendMedia(session, text, images);
-    if (params.cleanup === true) {
-      let removed = false;
-      try {
-        removeSnapshot(this.paths.state, session, name);
-        removed = true;
-      } catch {
-        removed = false;
+      const model = resolveWhisperModelPath(this.paths);
+      if (!model) {
+        throw new Error("Download a voice model in Settings → Voice (or set SATURN_WHISPER_MODEL)");
       }
-      this.emit("snapshots.changed", { session });
-      return removed;
+      const dir = mkdtempSync(join(tmpdir(), "saturn-narrate-"));
+      try {
+        const wav = join(dir, "narration.wav");
+        await run("ffmpeg", ["-v", "error", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", wav], { timeout: 120_000 });
+        const lang = params.language === "da" || params.language === "en" ? params.language : "auto";
+        const transcript = (await run("whisper-cli", ["--no-timestamps", "-m", model, "-l", lang, "-f", wav], {
+          encoding: "utf8",
+          timeout: 600_000,
+        })).stdout.trim();
+        if (transcript) text += `\n\nNarration:\n${transcript}`;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
-    return null;
+    const latest = this.catalog.session(session);
+    if (latest.settledAt != null || latest.archived || !existsSync(path)) throw new Error("Recording no longer available");
+    this.chats.sendMedia(session, text, images);
+    // Older desktops issue snapshots.remove on a falsy reply to a cleanup request.
+    return params.cleanup === true ? true : null;
   }
 }

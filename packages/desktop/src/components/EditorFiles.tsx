@@ -1,6 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal, createEffect, onMount, on, onCleanup } from "solid-js";
 import { call } from "../state.ts";
 import { Icon } from "../ui/Icon.tsx";
+import { setReferenceDrag } from "../t3/referenceDrag.ts";
 
 type Entry = { name: string; directory: boolean };
 export function EditorFiles(p: {
@@ -211,6 +212,10 @@ export function EditorFiles(p: {
                 aria-selected={path === p.current}
                 tabindex={cursor() === path ? 0 : -1}
                 title={name}
+                draggable={!dir}
+                onDragStart={(e) => {
+                  if (!dir) setReferenceDrag(e.dataTransfer, { kind: "file", label: name.split("/").at(-1) ?? name, value: name });
+                }}
                 style={{ "padding-left": 6 + 14 * (level - 1) + "px" }}
                 onFocus={() => setCursor(path)}
                 onClick={() => activate(path)}

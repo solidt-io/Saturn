@@ -1,10 +1,14 @@
-import { Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createSignal, on, onCleanup, onMount } from "solid-js";
 import { keyOf, pretty } from "../keys.ts";
 import { st } from "../state.ts";
 import {
   annotating,
   cancelStalePick,
+  liveAnnotate,
   reviewSelection,
+  runLiveAnnotateAction,
+  setLiveAnnotateActive,
+  updateLiveAnnotate,
   browser,
   closeBrowser,
   navigate,
@@ -14,9 +18,24 @@ import {
   show,
   urlFocus,
 } from "../browser.ts";
+import { PALETTE, type AnnotationTool } from "../t3/annotationMarks.ts";
 import { openSettings } from "./SettingsView.tsx";
-import { Icon } from "../ui/Icon.tsx";
+import { Icon, type IconName } from "../ui/Icon.tsx";
 import { showMenu } from "../ui/Menu.tsx";
+
+const LIVE_TOOLS: { id: AnnotationTool; label: string; key: string; icon: IconName }[] = [
+  { id: "comment", label: "Comment (click element or drag box)", key: "C", icon: "comment" },
+  { id: "select", label: "Select / Move (Alt-drag duplicates)", key: "V", icon: "select" },
+  { id: "pen", label: "Pen", key: "P", icon: "pencil" },
+  { id: "highlight", label: "Highlight", key: "H", icon: "highlight" },
+  { id: "arrow", label: "Arrow", key: "A", icon: "arrow" },
+  { id: "line", label: "Line", key: "L", icon: "line" },
+  { id: "rect", label: "Rectangle", key: "R", icon: "box" },
+  { id: "ellipse", label: "Ellipse", key: "O", icon: "ellipse" },
+  { id: "cover", label: "Cover up (redact)", key: "B", icon: "cover" },
+  { id: "text", label: "Handwritten label", key: "T", icon: "type" },
+  { id: "eraser", label: "Eraser", key: "E", icon: "eraser" },
+];
 
 const WIDTH = "saturn.browserWidth";
 const ZOOMS = [30, 50, 67, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300];
@@ -78,11 +97,26 @@ export function BrowserPane() {
     const mo = new MutationObserver(look);
     mo.observe(document.body, { childList: true, subtree: true });
     look();
+    const onShortcut = (e: KeyboardEvent) => {
+      if (!browser.open || !browser.live || e.isComposing) return;
+      if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey) {
+        const k = e.key.toLowerCase();
+        if (k === "c") {
+          e.preventDefault();
+          void setLiveAnnotateActive(true, "comment");
+        } else if (k === "p") {
+          e.preventDefault();
+          void setLiveAnnotateActive(true, "pen");
+        }
+      }
+    };
+    window.addEventListener("keydown", onShortcut, true);
     window.addEventListener("resize", place);
     onCleanup(() => {
       document.documentElement.style.removeProperty("--browser-left");
       ro.disconnect();
       mo.disconnect();
+      window.removeEventListener("keydown", onShortcut, true);
       window.removeEventListener("resize", place);
       if (placed && browser.live) void send({ op: "hide" });
     });
@@ -225,12 +259,12 @@ export function BrowserPane() {
         </button>
         <button
           type="button"
-          class="icon-btn small"
-          aria-pressed={!!annotating()}
+          classList={{ "icon-btn": true, small: true, on: liveAnnotate.active }}
+          aria-pressed={liveAnnotate.active}
           disabled={!browser.live || browser.loading}
-          title="Select elements, then draw and add notes for this chat"
-          aria-label="Annotate page"
-          onClick={() => setPicking(!annotating(), true)}
+          title="Comment or draw directly on the live page (Ctrl+Alt+C / Ctrl+Alt+P)"
+          aria-label="Comment or draw"
+          onClick={() => void setLiveAnnotateActive(!liveAnnotate.active)}
         >
           <Icon name="pencil" size={14} />
         </button>
@@ -247,6 +281,131 @@ export function BrowserPane() {
           <Icon name="x" size={14} />
         </button>
       </form>
+      <Show when={liveAnnotate.active || liveAnnotate.marks > 0 || liveAnnotate.comments > 0}>
+        <div class="browser-annot-bar" role="toolbar" aria-label="Page annotation tools">
+          <Show
+            when={liveAnnotate.active}
+            fallback={
+              <div class="browser-annot-paused">
+                <span class="muted small">
+                  {liveAnnotate.marks} mark{liveAnnotate.marks === 1 ? "" : "s"}, {liveAnnotate.comments} comment{liveAnnotate.comments === 1 ? "" : "s"} on page
+                </span>
+                <span class="grow" />
+                <button type="button" class="btn small" onClick={() => void setLiveAnnotateActive(true)}>
+                  Resume tools
+                </button>
+                <button type="button" class="btn small" onClick={() => runLiveAnnotateAction("clear")}>
+                  Clear
+                </button>
+                <button type="button" class="btn small primary" onClick={() => runLiveAnnotateAction("capture")}>
+                  Add to chat
+                </button>
+              </div>
+            }
+          >
+            <div class="browser-annot-row">
+              <For each={LIVE_TOOLS}>
+                {(t) => (
+                  <button
+                    type="button"
+                    classList={{ "annot-tool": true, on: liveAnnotate.tool === t.id }}
+                    aria-pressed={liveAnnotate.tool === t.id}
+                    title={`${t.label} (${t.key})`}
+                    onClick={() => updateLiveAnnotate({ tool: t.id })}
+                  >
+                    <Icon name={t.icon} size={14} />
+                  </button>
+                )}
+              </For>
+              <span class="annot-sep" />
+              <For each={PALETTE.slice(0, 6)}>
+                {(sw) => (
+                  <button
+                    type="button"
+                    classList={{ "annot-swatch": true, on: liveAnnotate.color === sw }}
+                    style={{ background: sw }}
+                    title={sw}
+                    onClick={() => updateLiveAnnotate({ color: sw })}
+                  />
+                )}
+              </For>
+              <input
+                type="color"
+                class="annot-color-picker"
+                aria-label="Any color"
+                value={liveAnnotate.color}
+                onInput={(e) => updateLiveAnnotate({ color: e.currentTarget.value })}
+              />
+            </div>
+            <div class="browser-annot-row">
+              <Show
+                when={liveAnnotate.tool === "eraser"}
+                fallback={
+                  <div class="annot-sizes">
+                    <For each={[0, 1, 2]}>
+                      {(i) => (
+                        <button
+                          type="button"
+                          classList={{ "annot-size": true, on: liveAnnotate.sizeIdx === i }}
+                          onClick={() => updateLiveAnnotate({ sizeIdx: i })}
+                        >
+                          <i style={{ width: `${5 + i * 3}px`, height: `${5 + i * 3}px` }} />
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                }
+              >
+                <div class="annot-sizes">
+                  <For each={[0, 1, 2, 3, 4]}>
+                    {(i) => (
+                      <button
+                        type="button"
+                        classList={{ "annot-size": true, on: liveAnnotate.eraserIdx === i }}
+                        onClick={() => updateLiveAnnotate({ eraserIdx: i })}
+                      >
+                        <i style={{ width: `${4 + i * 2}px`, height: `${4 + i * 2}px` }} />
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+              <button type="button" class="annot-tool" disabled={!liveAnnotate.canUndo} title="Undo" onClick={() => runLiveAnnotateAction("undo")}>
+                <Icon name="undo" size={13} />
+              </button>
+              <button type="button" class="annot-tool" disabled={!liveAnnotate.canRedo} title="Redo" onClick={() => runLiveAnnotateAction("redo")}>
+                <Icon name="forward" size={13} />
+              </button>
+              <button
+                type="button"
+                class="annot-tool"
+                disabled={!liveAnnotate.marks && !liveAnnotate.comments}
+                title="Clear drawing"
+                onClick={() => runLiveAnnotateAction("clear")}
+              >
+                Clear
+              </button>
+              <label class="annot-meta-inline" title="Include URL, selectors, HTML & CSS">
+                <input
+                  type="checkbox"
+                  checked={liveAnnotate.includeMetadata}
+                  onChange={(e) => updateLiveAnnotate({ includeMetadata: e.currentTarget.checked })}
+                />
+                <span>DOM</span>
+              </label>
+              <span class="grow" />
+              <button type="button" class="btn small" onClick={() => void setLiveAnnotateActive(false)}>
+                Done
+              </button>
+              <Show when={liveAnnotate.marks > 0 || liveAnnotate.comments > 0}>
+                <button type="button" class="btn small primary" onClick={() => runLiveAnnotateAction("capture")}>
+                  Add to chat
+                </button>
+              </Show>
+            </div>
+          </Show>
+        </div>
+      </Show>
       <div class="browser-spot" ref={spot}>
         <Show when={!browser.started}>
           <div class="browser-empty">

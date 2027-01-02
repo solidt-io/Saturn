@@ -1,4 +1,4 @@
-// Adapted from T3 Code threadSearch, path and paletteSearch (MIT, see LICENSE-T3).
+// Adapted from T3 Code threadSearch, path and paletteSearch.
 const LATIN_FOLDS: Record<string, string> = {
   Ŀ: "L",
   ŀ: "l",

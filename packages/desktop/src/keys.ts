@@ -95,7 +95,7 @@ export const ACTIONS: Action[] = [
   { id: "tab.next", group: "Tabs", label: "Next tab", keys: "Ctrl+Tab", run: () => cycleWorkspaceTab(1) },
   { id: "tab.prev", group: "Tabs", label: "Previous tab", keys: "Ctrl+Shift+Tab", run: () => cycleWorkspaceTab(-1) },
   { id: "view.board", group: "Views", label: "Tasks", keys: "Ctrl+Shift+B", run: view("board") },
-  { id: "view.bots", group: "Views", label: "Bots", keys: "", run: view("bots") },
+  { id: "view.bots", group: "Views", label: "Manage agents", keys: "", run: view("bots") },
   { id: "view.sessions", group: "Views", label: "Search threads and archives", keys: "Ctrl+Shift+S", run: view("sessions") },
   { id: "view.forge", group: "Views", label: "Code review and assigned issues", keys: "Ctrl+Shift+G", run: view("forge") },
   { id: "view.services", group: "Views", label: "Docker Compose for this checkout", keys: "Ctrl+Shift+D", run: view("services") },
@@ -119,7 +119,7 @@ export const ACTIONS: Action[] = [
       if (st.active && st.view === "terminal") void switchView(focusedId()!);
     },
   },
-  { id: "prefix", group: "Session", label: "Session command prefix", keys: "Ctrl+A", run: startPrefix },
+  { id: "prefix", group: "Session", label: "Session command prefix", keys: "Ctrl+Alt+A", run: startPrefix },
   { id: "windows", group: "Session", label: "Control windows with plain keys", keys: "Ctrl+Shift+Space", run: toggleWindowMode },
   { id: QUICK, group: "Session", label: "Control windows (outside terminals, with nothing selected)", keys: "Ctrl+C", run: toggleWindowMode },
   {id:"pane.shell",group:"Session",label:"Split terminal",keys:"Ctrl+Alt+T",run:()=>void splitShell()},
@@ -318,6 +318,13 @@ export function isAppShortcut(e: KeyboardEvent): boolean {
 }
 
 export function handleKey(e: KeyboardEvent): boolean {
+  // Keep native selection shortcuts available even while a session prefix is active.
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+    const key = e.key.toLowerCase();
+    if (key === "c" && window.getSelection()?.toString()) return false;
+    if (key === "a" && (st.view === "settings" || (e.target instanceof Element &&
+        e.target.closest("input, textarea, [contenteditable=true], .cm-editor")))) return false;
+  }
   if (recentKey(e)) return true;
   if (e.target instanceof Element && e.target.closest(".formatted-draft") && (e.ctrlKey || e.metaKey) && !e.altKey && /^(a|b|i|u|z|y|enter)$/i.test(e.key)) return false;
   if (document.querySelector("dialog[open]")) return false;

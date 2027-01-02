@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 import { closeHistory, isHistoryTransaction } from "@tiptap/pm/history";
 import type { Transaction } from "@tiptap/pm/state";
 import { ReplaceStep } from "@tiptap/pm/transform";

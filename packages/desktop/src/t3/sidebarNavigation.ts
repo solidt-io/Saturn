@@ -1,4 +1,3 @@
-// Adapted from T3 Code, MIT. See LICENSE-T3.
 type ThreadTraversalDirection = "previous" | "next";
 export function resolveSidebarSweepKeys(
   orderedKeys: readonly string[],

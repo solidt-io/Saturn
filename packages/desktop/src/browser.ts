@@ -3,7 +3,8 @@ import { createStore } from "solid-js/store";
 import { prefs } from "./prefs.ts";
 import { addressOf, isLocal } from "./links.ts";
 import { type BrowserEvent, type BrowserOp, type BrowserPick, type CaptureFile, machineOf, focusedId, setSt, st, toast } from "./state.ts";
-import { attach, refreshList, snap, upload } from "./snapshots.ts";
+import { attach, refreshList, setHandoff, snap, upload } from "./snapshots.ts";
+import { loadHandFontBase64, type AnnotationTool } from "./t3/annotationMarks.ts";
 
 interface BrowserStore {
   open: boolean;
@@ -27,6 +28,82 @@ const EMPTY = { url: "", title: "", loading: false, progress: 0, back: false, fo
 
 const [browser, setBrowser] = createStore<BrowserStore>({ open: false, started: false, live: false, zoom: 100, want: null, ...EMPTY });
 export { browser };
+
+export interface LiveAnnotateStore {
+  active: boolean;
+  tool: AnnotationTool;
+  lastTool: AnnotationTool;
+  color: string;
+  sizeIdx: number;
+  eraserIdx: number;
+  marks: number;
+  comments: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  includeMetadata: boolean;
+}
+
+const [liveAnnotate, setLiveAnnotate] = createStore<LiveAnnotateStore>({
+  active: false,
+  tool: "comment",
+  lastTool: "comment",
+  color: "#ef4444",
+  sizeIdx: 1,
+  eraserIdx: 2,
+  marks: 0,
+  comments: 0,
+  canUndo: false,
+  canRedo: false,
+  includeMetadata: true,
+});
+export { liveAnnotate };
+
+export async function setLiveAnnotateActive(active: boolean, preferredTool?: AnnotationTool): Promise<void> {
+  if (!browser.live) return;
+  const nextTool = preferredTool ?? liveAnnotate.lastTool ?? "comment";
+  setLiveAnnotate({
+    active,
+    tool: nextTool,
+    ...(preferredTool ? { lastTool: preferredTool } : {}),
+  });
+  const fontBase64 = active ? (await loadHandFontBase64()) ?? undefined : undefined;
+  await send({
+    op: "annotate",
+    active,
+    tool: nextTool,
+    color: liveAnnotate.color,
+    sizeIdx: liveAnnotate.sizeIdx,
+    eraserIdx: liveAnnotate.eraserIdx,
+    ...(fontBase64 ? { fontBase64 } : {}),
+  });
+}
+
+export function updateLiveAnnotate(patch: Partial<Pick<LiveAnnotateStore, "tool" | "color" | "sizeIdx" | "eraserIdx" | "includeMetadata">>): void {
+  setLiveAnnotate({
+    ...patch,
+    ...(patch.tool ? { lastTool: patch.tool } : {}),
+  });
+  if (!browser.live) return;
+  void send({
+    op: "annotate",
+    ...(patch.tool ? { tool: patch.tool } : {}),
+    ...(patch.color ? { color: patch.color } : {}),
+    ...(patch.sizeIdx !== undefined ? { sizeIdx: patch.sizeIdx } : {}),
+    ...(patch.eraserIdx !== undefined ? { eraserIdx: patch.eraserIdx } : {}),
+  });
+}
+
+export function runLiveAnnotateAction(action: "undo" | "redo" | "clear" | "capture"): void {
+  if (!browser.live) return;
+  if (action === "capture") {
+    const sid = focusedId();
+    if (!sid || !st.sessions[sid] || st.sessions[sid].archived) {
+      toast("Open a chat session first", "error");
+      return;
+    }
+  }
+  void send({ op: "annotateAction", action, includeMetadata: liveAnnotate.includeMetadata });
+}
 
 /** Bumped when the URL field should take the keyboard. */
 export const [urlFocus, setUrlFocus] = createSignal(0);
@@ -258,6 +335,62 @@ function onEvent(e: BrowserEvent): void {
       if (e.ok) toast(`Saved ${e.path?.split("/").pop() ?? "the download"} to Downloads`);
       else toast("The download failed", "error");
       break;
+    case "annotateState":
+      setLiveAnnotate({
+        active: e.active,
+        tool: e.tool as AnnotationTool,
+        marks: e.marks,
+        comments: e.comments,
+        canUndo: e.canUndo,
+        canRedo: e.canRedo,
+      });
+      break;
+    case "annotateCapture": {
+      setLiveAnnotate({ active: false, marks: 0, comments: 0, canUndo: false, canRedo: false });
+      if (e.error || !e.file) {
+        fail(e.error ?? "Could not capture annotated page");
+        break;
+      }
+      void deliverLiveCapture(e).catch(fail);
+      break;
+    }
+  }
+}
+
+async function deliverLiveCapture(e: Extract<BrowserEvent, { event: "annotateCapture" }>): Promise<void> {
+  const capture = window.saturnHost?.capture;
+  const sid = focusedId();
+  if (!capture || !e.file) return;
+  try {
+    if (!sid || !st.sessions[sid] || st.sessions[sid].archived) {
+      throw new Error("Open a chat session first");
+    }
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    for (let offset = 0; ; offset += 4 << 20) {
+      if (offset >= 32 << 20) throw new Error("Captured image is too large");
+      const piece = await capture.read(e.file.file, offset, 4 << 20);
+      parts.push(Uint8Array.from(atob(piece.data), (c) => c.charCodeAt(0)));
+      if (piece.eof) break;
+    }
+    const blob = new Blob(parts, { type: "image/png" });
+    const file = new File([blob], "page-annotation.png", { type: "image/png" });
+    const addr = pageAddress(e.url || browser.url);
+    const lines: string[] = [e.includeMetadata ? `Page feedback on ${addr}:` : "Page feedback:"];
+    for (const c of e.comments) {
+      const head = `#${c.index} ${c.note || "(marked region)"}`.trim();
+      const details = e.includeMetadata && c.pick ? `\n${describe(c.pick).chat}` : "";
+      lines.push(head + details);
+    }
+    const text = lines.join("\n\n").trim();
+    if (st.sessions[sid].view === "chat") {
+      setHandoff({ sid, files: [file], text });
+      toast("Added page annotation to chat draft");
+    } else {
+      const saved = await upload(sid, e.file, false);
+      await attach(sid, saved, { chat: text, line: `Page annotation on ${addr}:` });
+    }
+  } finally {
+    await capture.discard(e.file.file).catch(() => {});
   }
 }
 

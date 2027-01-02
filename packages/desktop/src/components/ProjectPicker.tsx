@@ -244,7 +244,7 @@ export function ProjectPicker(p: { id: string; pick: (id: string) => void }) {
           setMode("list");
         }}
       >
-        <span class="space-icon">{p.id ? current().slice(0, 1).toUpperCase() : <Icon name="overview" />}</span>
+        <span class="space-icon" style={{ background: projectColor(p.id) }}>{p.id ? current().slice(0, 1).toUpperCase() : <Icon name="overview" />}</span>
         <span class="project-option-name">{current()}</span>
         <Icon name="updown" size={14} />
       </button>

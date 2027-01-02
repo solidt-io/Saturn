@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 export type CommandWrapper = "env" | "sudo";
 
 export const SHELL_PROGRAMS: ReadonlySet<string> = new Set([

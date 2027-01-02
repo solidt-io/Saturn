@@ -12,7 +12,7 @@ function read(): Pin[] {
   }
 }
 export const [pins, setPins] = createSignal(read());
-export const [selectedBot, selectBot] = createSignal<Pin>();
+export const [selectedBot, selectBot] = createSignal<Pin & {edit?:boolean}>();
 export const [pinRevision, refreshPins] = createSignal(0);
 export const pinned = (host: string, id: string) => pins().some((p) => p.host === host && p.id === id);
 export function pinBot(host: string, bot: Pick<Bot, "id" | "name">, pin: boolean) {

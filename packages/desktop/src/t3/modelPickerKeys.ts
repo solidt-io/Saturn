@@ -1,4 +1,3 @@
-// T3 Code, MIT. See LICENSE-T3.
 type ProviderInstanceId = string;
 
 const MODEL_KEY_PREFIX = "model:";

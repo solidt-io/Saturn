@@ -131,6 +131,47 @@ describe("update helpers", () => {
 });
 
 describe("Bun update methods", () => {
+  it("runs local, channel and rollback installs through the real CLI", () => {
+    const { home, paths, repo, bin, daemon } = fixture();
+    daemon.server.stop(true);
+    daemon.close();
+    const cli = join(import.meta.dir, "../../cli/src/main.ts");
+    const run = (...args: string[]) => execFileSync(process.execPath, [cli, "update", ...args], {
+      cwd: repo, env: { ...process.env, SATURN_HOME: home }, stdio: "pipe",
+    });
+    const install = join(repo, "scripts/install.sh");
+    mkdirSync(join(repo, "scripts"));
+    mkdirSync(join(repo, "packages/daemon/src"), { recursive: true });
+    writeFileSync(join(repo, "packages/daemon/src/main.ts"), "");
+    writeFileSync(install, `#!/bin/sh
+set -e
+cd "$SATURN_HOME/data"
+if test -f app; then mv app app.prev; fi
+echo "$SATURN_UPDATE_REF" > app
+`, { mode: 0o755 });
+    writeFileSync(join(bin, "systemctl"), `#!/bin/sh
+echo "$SATURN_HOME/data/app/bin/saturnd"
+echo "$@" >> "$SATURN_HOME/calls"
+`, { mode: 0o755 });
+    git(repo, "add", "-A");
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "installer");
+    git(repo, "switch", "-qc", "local-theme");
+    writeFileSync(join(repo, "untracked"), "keep");
+    const app = () => readFileSync(join(paths.data, "app"), "utf8").trim();
+    run("--local");
+    expect(app()).toBe("local-theme");
+    expect(readFileSync(join(repo, "untracked"), "utf8")).toBe("keep");
+    expect(readFileSync(join(paths.config, "config.toml"), "utf8")).not.toContain("channel =");
+    run("--apply", "main");
+    expect(app()).toBe("main");
+    run("--apply-rollback");
+    expect(app()).toBe("local-theme");
+    writeFileSync(install, "#!/bin/sh\nexit 1\n");
+    expect(() => run("--local", repo)).toThrow();
+    expect(app()).toBe("local-theme");
+    expect(readFileSync(join(home, "calls"), "utf8").match(/restart saturnd/g)).toHaveLength(3);
+  });
+
   it("looks up a channel, installs through saturn, and rolls back", async () => {
     const { paths, repo, bin, daemon, client } = fixture();
     const marker = join(paths.state, "saturn-args");

@@ -6,6 +6,7 @@ import type { ForgeItem, ForgeRepo } from "@saturn/protocol";
 import { attempt, call, openSession, setSt, st, toast } from "../state.ts";
 import { ago, slugify } from "../format.ts";
 import { Icon, PageTitle } from "../ui/Icon.tsx";
+import { setReferenceDrag } from "../t3/referenceDrag.ts";
 import { Segmented } from "../ui/Segmented.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { openLink } from "../browser.ts";
@@ -110,7 +111,19 @@ function startFromIssue(repo: ForgeRepo, it: ForgeItem): void {
 
 function Row(p: { it: ForgeItem; on: boolean; pick(): void }) {
   return (
-    <button classList={{ frow: true, on: p.on, draft: p.it.draft }} onClick={p.pick} aria-current={p.on}>
+    <button
+      classList={{ frow: true, on: p.on, draft: p.it.draft }}
+      onClick={p.pick}
+      aria-current={p.on}
+      draggable
+      onDragStart={(e) =>
+        setReferenceDrag(e.dataTransfer, {
+          kind: "pr",
+          label: `${p.it.repo} #${p.it.number}`,
+          value: p.it.url || `${p.it.repo}#${p.it.number}`,
+        })
+      }
+    >
       <span class="frow-line">
         <span class="frow-title">{p.it.title}</span>
         <span class="frow-age">{ago(p.it.updatedAt)}</span>
