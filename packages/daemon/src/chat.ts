@@ -683,7 +683,9 @@ export class ChatService {
       );
     }
     if (images.length) this.storeImages(images);
-    if (!prompt && !upload && !images.length && !(Array.isArray(params.files) && params.files.length)) {
+    const recordingDraft = params.recordingDraft === true && view === "chat" && !prompt && !upload &&
+      !images.length && !params.files && !params.plan;
+    if (!recordingDraft && !prompt && !upload && !images.length && !(Array.isArray(params.files) && params.files.length)) {
       throw new Error("write a prompt first");
     }
     const attached = upload && this.finishUpload ? this.finishUpload(upload) : [];
@@ -743,7 +745,7 @@ export class ChatService {
         (typeof params.title === "string" && params.title.trim()) ||
         prompt ||
         (Array.isArray(params.files) && (params.files[0] as { name?: string })?.name) ||
-        "recording.mp4"
+        (recordingDraft ? "Screen recording" : "recording.mp4")
       ).slice(0, 60),
       titleLocked: false,
       status: "running",
@@ -798,9 +800,10 @@ export class ChatService {
       ].filter(Boolean);
     }
     this.catalog.saveSession(session);
+    if (recordingDraft) this.catalog.setKv("recording-draft:" + session.id, "1");
     if (params.plan === true) this.catalog.setKv(`planning:${session.id}`, "1");
     this.emit("session.changed", session);
-    if (view === "chat") {
+    if (view === "chat" && !recordingDraft) {
       this.starting.add(session.id);
       void this.boot(session, { text: prompt, images });
     }
@@ -910,7 +913,7 @@ export class ChatService {
   }
 
   private open(id: string, busy = false): void {
-    if (this.live.has(id)) return;
+    if (this.live.has(id) || this.catalog.kv("recording-draft:" + id)) return;
     const session = this.catalog.session(id);
     if (session.view !== "chat" || session.archived) return;
     const items = this.currentItems(session);
@@ -1801,6 +1804,17 @@ export class ChatService {
       this.stop(id);
       if (plan) this.catalog.setKv(`planning:${id}`, "1");
       else this.catalog.delKv(`planning:${id}`);
+    }
+    // A recording draft has no provider thread to resume. Its first message
+    // starts the provider just like a regular compose.start, including setup.
+    if (this.catalog.kv("recording-draft:" + id)) {
+      if (session.archived) throw new Error("This chat is archived");
+      const paths = upload && this.attachUpload ? this.attachUpload(id, upload) : [];
+      const first = [text, ...paths.map(path => "Attached file: " + path)].filter(Boolean).join("\n");
+      this.catalog.delKv("recording-draft:" + id);
+      this.starting.add(id);
+      void this.boot(session, { text: first, images });
+      return;
     }
     const fresh = !this.live.get(id)?.busy;
     if (fresh) this.turns.begin(session, plan || this.planning(id));

@@ -76,6 +76,7 @@ export interface DrawSettings {
 
 /** Snapshots, where the desktop can take them (Hyprland with grim and wf-recorder). */
 export interface CaptureHost {
+  toolbar?(state: import("./recording").ToolbarState | null): Promise<void>;
   check(): Promise<CaptureCheck>;
   globalControls(enabled: boolean): Promise<string | null>;
   windows(): Promise<CaptureWindow[]>;

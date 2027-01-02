@@ -60,7 +60,6 @@ export const DEFAULTS = {
   snap_fps: 30,
   speech_language: "auto" as "auto" | "da" | "en",
   voice_host: "",
-  snap_limit: 5,
   snap_pen: "medium" as PenWidth,
   snap_color: "#ff3b30",
   browser_links: "local" as LinkTarget,

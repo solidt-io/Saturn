@@ -13,7 +13,7 @@ export default function RichPrompt(p: {
   menu?: ReturnType<typeof import("./PromptMenu.tsx").promptMenu>;
   value: string; label: string; change: (value: string) => void;
   recall?: (e:KeyboardEvent)=>boolean;
-  send: () => void; files: (list: FileList) => void;
+  send: () => void; files: (list: FileList, insert: (text:string) => void) => void;
 }) {
   let host!: HTMLDivElement;
   let editor: Editor | undefined;
@@ -72,9 +72,9 @@ export default function RichPrompt(p: {
           if (e.isComposing || e.keyCode===229 || e.shiftKey || e.key !== "Enter" || !(e.ctrlKey || e.metaKey)) return false;
           e.preventDefault(); p.send(); return true;
         },
-        handlePaste: (_,e) => {
+        handlePaste: (view,e) => {
           if (!e.clipboardData?.files.length) return false;
-          p.files(e.clipboardData.files); return true;
+          p.files(e.clipboardData.files, text => view.dispatch(view.state.tr.insertText(text))); return true;
         }
       },
       onTransaction:()=>tick(n=>n+1),

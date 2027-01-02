@@ -18,6 +18,8 @@ import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import {
   OVERLAY_TITLE,
+  TOOLBAR_TITLE,
+  placeToolbar,
   captureCheck,
   captureDiscard,
   captureRead,
@@ -139,6 +141,86 @@ function startStaticServer(distDir: string): Promise<string> {
       if (!addr || typeof addr === "string") return reject(new Error("Failed to bind static server"));
       resolveUrl(`http://127.0.0.1:${addr.port}`);
     });
+  });
+}
+
+import { peakDb, type ToolbarState } from "../src/recording.ts";
+
+let toolbar: BrowserWindow | null = null;
+let controls: ToolbarState | null = null;
+let monitor: ChildProcess | null = null;
+
+function monitorMic(enabled: boolean) {
+  if (!enabled) {
+    monitor?.kill();
+    monitor = null;
+    return;
+  }
+  if (monitor) return;
+  // Same PulseAudio source as wf-recorder. Only send peak levels to the UI.
+  const child = spawn("ffmpeg", ["-nostdin", "-v", "error", "-f", "pulse", "-fragment_size", "4096",
+    "-i", "@DEFAULT_SOURCE@", "-ac", "1", "-ar", "16000", "-f", "s16le", "pipe:1"],
+    {stdio: ["ignore", "pipe", "ignore"]});
+  monitor = child;
+  let peak = -96, last = 0;
+  child.stdout.on("data", (chunk: Buffer) => {
+    if (monitor !== child) return;
+    peak = Math.max(peak, peakDb(new Int16Array(chunk.buffer, chunk.byteOffset, Math.floor(chunk.length / 2))));
+    if (Date.now() - last < 65) return;
+    toolbar?.webContents.send("saturn:event", "level", peak);
+    last = Date.now();
+    peak = -96;
+  });
+  const done = () => { if (monitor === child) monitor = null; };
+  child.once("error", done);
+  child.once("exit", done);
+}
+
+function syncToolbar(state: ToolbarState | null) {
+  const previous = controls;
+  controls = state;
+  if (!state) {
+    monitorMic(false);
+    toolbar?.destroy();
+    toolbar = null;
+    return;
+  }
+  monitorMic(state.microphone);
+  const position = (win: BrowserWindow) => {
+    if (!controls || !hasHyprland()) return;
+    const target = controls.target;
+    void placeToolbar(target, () => toolbar === win && controls?.target === target)
+      .catch(() => { /* Keep the native floating window if placement fails. */ });
+  };
+  if (toolbar) {
+    toolbar.webContents.send("saturn:event", "toolbar", state);
+    if (state.target !== previous?.target) position(toolbar);
+    toolbar.moveTop();
+    return;
+  }
+  const win = new BrowserWindow({
+    title: TOOLBAR_TITLE, width: 600, height: 92, show: false, frame: false,
+    alwaysOnTop: true, skipTaskbar: true, resizable: false, backgroundColor: "#191a20",
+    webPreferences: { preload: join(__dirname, "../electron/preload.cjs"), contextIsolation: false,
+      nodeIntegration: false, backgroundThrottling: false },
+  });
+  toolbar = win;
+  win.setVisibleOnAllWorkspaces(true);
+  win.on("close", event => {
+    if (!controls) return;
+    event.preventDefault();
+    if (!controls.recording && !controls.busy) sendEvent("capture", {event:"closeToolbar"});
+  });
+  win.once("closed", () => {
+    if (toolbar === win) { toolbar = null; monitorMic(false); }
+  });
+  void win.loadURL(uiBaseUrl + "/recorder.html").then(() => {
+    if (toolbar !== win) return;
+    win.webContents.send("saturn:event", "toolbar", controls);
+    win.showInactive();
+    position(win);
+  }).catch(() => {
+    if (toolbar === win) { syncToolbar(null); sendEvent("capture", {event:"toolbarError"}); }
   });
 }
 
@@ -433,6 +515,9 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       voiceChunks = [];
       return data;
     }
+    case "captureToolbar":
+      syncToolbar(params.state as ToolbarState | null);
+      return null;
     case "captureCheck":
       return captureCheck();
     case "captureGlobal": {
@@ -495,6 +580,7 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
       overlayOpening = null;
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         setOverlayInteractive(on);
+        toolbar?.moveTop();
         overlayEval({ ...params, recording: isRecording(), bare: isRecording() });
       }
       return null;
@@ -529,7 +615,7 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
         await captureRecord(String(params.target ?? ""), Number(params.fps ?? 30), Boolean(params.microphone), () => {
           drawRevision++;
           closeOverlay();
-          sendEvent("capture", { event: "stop" });
+          sendEvent("capture", { event: "unexpected" });
         });
         overlayEval({ bare: true, recording: true });
       } catch (e) {
@@ -682,6 +768,7 @@ async function createWindow(): Promise<void> {
   mainWindow.setMenuBarVisibility(false);
   mainWindow.on("closed", () => {
     mainWindow = null;
+    syncToolbar(null);
     if (isRecording()) void captureStop().catch(() => {});
     closeOverlay();
   });
@@ -728,6 +815,13 @@ async function createWindow(): Promise<void> {
   });
 
   ipcMain.on("saturn:ipc", async (event, raw: string) => {
+    if (toolbar && event.sender === toolbar.webContents) {
+      try {
+        const {event: command} = JSON.parse(raw);
+        if (typeof command === "string") sendEvent("capture", {event: command});
+      } catch { /* malformed toolbar event */ }
+      return;
+    }
     if (overlayWindow && !overlayWindow.isDestroyed() && event.sender === overlayWindow.webContents) {
       try {
         const message = JSON.parse(raw);

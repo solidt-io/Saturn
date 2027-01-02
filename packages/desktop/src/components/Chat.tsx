@@ -51,7 +51,7 @@ import { ModelPicker, effortLabels } from "./ModelPicker.tsx";
 import { confirmSheet } from "../ui/Confirm.tsx";
 import { Icon } from "../ui/Icon.tsx";
 import { FileChips, usePendingFiles } from "./Files.tsx";
-import { zoom, IMAGE_TYPES, MessageImages, PendingStrip, usePending } from "./Images.tsx";
+import { pasteAtCaret, zoom, IMAGE_TYPES, MessageImages, PendingStrip, usePending } from "./Images.tsx";
 import { prefs, setPref } from "../prefs.ts";
 import { handoff, setHandoff } from "../snapshots.ts";
 
@@ -727,7 +727,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
   const [sending, setSending] = createSignal(false);
   const [changingSetting, setChangingSetting] = createSignal(false);
   const [dragging, setDragging] = createSignal(false);
-  const images = usePending();
+  const images = usePending(edit => setText(edit));
   const docs = usePendingFiles();
   const intake=useImageSend(images);
   const preparing=intake.preparing;
@@ -969,7 +969,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
     };
     const paste = (e: ClipboardEvent) => {
       if (!active() || chat()?.approvals.length || !shouldRedirectInputToComposer(e) || !e.clipboardData) return;
-      if (e.clipboardData.files.length) { void addFiles(e.clipboardData.files); ta.focus(); }
+      if (e.clipboardData.files.length) { images.paste(e.clipboardData.files, addFiles, insert); ta.focus(); }
       else if (e.clipboardData.getData("text/plain")) insert(e.clipboardData.getData("text/plain"));
       else return;
       e.preventDefault();
@@ -1613,7 +1613,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
               <button type="button" aria-label="Dismiss suggestion" title="Dismiss (Esc)" onClick={() => { dismiss(true); ta.focus(); }}>×</button>
             </div>
           </Show>
-          <Show when={rich()}><RichPrompt menu={menu} label="Message" value={text()} recall={recallPrompt} change={value=>{recalled=null;setText(value);}} files={addFiles} send={() => void send()} /></Show>
+          <Show when={rich()}><RichPrompt menu={menu} label="Message" value={text()} recall={recallPrompt} change={value=>{recalled=null;setText(value);}} files={(files,insert) => images.paste(files,addFiles,insert)} send={() => void send()} /></Show>
             <textarea
             style={{ display: rich() ? "none" : undefined }}
               ref={ta}
@@ -1639,7 +1639,7 @@ export function Chat(p: { id: string; visible: boolean; focused:boolean }) {
               const files = e.clipboardData?.files;
               if (!files?.length) return;
               e.preventDefault();
-              addFiles(files);
+              images.paste(files, addFiles, value => pasteAtCaret(ta, value));
             }}
             onKeyDown={(e) => {
               if (!hint() && menu.handle(e, e.shiftKey || modEnter())) {

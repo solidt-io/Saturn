@@ -12,9 +12,8 @@ import {
   discardPending,
   retryCapture,
   elapsed,
-  remaining,
-  extraMinutes,
-  extendRecording,
+  cancelStart,
+  toggleMicrophone,
   dismissStopNotice,
   globalControls,
   imageUrl,
@@ -105,7 +104,7 @@ function RecordingControls() {
     <>
       <button class="btn small danger" onClick={() => void stopRecording()}>
         <Icon name="stop" size={12} />
-        Stop {clock(elapsed())} / {clock(snap.limit)}
+        Stop {clock(elapsed())}
       </button>
       <button class="btn small" onClick={() => void stopRecording(true)}>Discard recording</button>
     </>
@@ -121,13 +120,10 @@ export function RecordingStatus() {
           <button class="btn small" onClick={dismissStopNotice}>Dismiss</button>
         </div>
       </Show>
-      <Show when={snap.recording && remaining() <= 30}>
-        <div class="banner recording-notice">
-          <span role="alert">Recording will stop automatically.</span>
-          <strong role="timer">{clock(remaining())}</strong>
-          <Show when={extraMinutes() > 0}>
-            <button class="btn small primary" onClick={extendRecording}>Add {extraMinutes()} min</button>
-          </Show>
+      <Show when={snap.starting}>
+        <div class="banner recording-notice" role="status">
+          Recording starts in {snap.starting}
+          <button class="btn small" onClick={cancelStart}>Cancel recording</button>
         </div>
       </Show>
       <Show when={snap.recording && snap.sid && (snap.sid !== focusedId() || st.view !== "terminal")}>
@@ -142,9 +138,17 @@ export function RecordingStatus() {
 }
 
 export function SnapBar() {
-  const [mic, setMic] = createSignal(false);
+
   const sid = () => snap.sid;
-  createEffect(() => { sid(); setMic(false); });
+  createEffect(() => {
+    const h = window.saturnHost?.capture;
+    const target = snap.check?.record && snap.sid && snap.target;
+    void h?.toolbar?.(target ? {
+      target, microphone: snap.microphone, recording: snap.recording, starting: snap.starting,
+      tool: snap.draw ? snap.tool : "interact", busy: !!snap.working || !!snap.countdown || !!pendingCapture(),
+      color: prefs().snap_color, chat: st.sessions[snap.sid!]?.view === "chat",
+    } : null).catch(error => toast(String(error), "error"));
+  });
   createEffect(() => {
     const id = sid();
     const s = id ? st.sessions[id] : undefined;
@@ -263,21 +267,16 @@ export function SnapBar() {
             </button>
             <Show when={snap.check?.region}><button class="btn small" disabled={busy() || !!snap.recording || !!pendingCapture()} onClick={() => void shoot(true)}>Select area</button></Show>
             <label title="Include the default microphone in the video sent to this session’s machine">
-              <input type="checkbox" checked={mic()} disabled={!!snap.recording || busy()} onChange={e => setMic(e.currentTarget.checked)} /> Mic
+              <input type="checkbox" checked={snap.microphone} disabled={!!snap.recording || busy()} onChange={toggleMicrophone} /> Mic
             </label>
             <Show
               when={snap.recording}
               fallback={<>
-                <Show when={st.sessions[snap.sid ?? ""]?.view === "chat"}>
-                  <button class="btn small primary" disabled={!snap.target || busy() || !!pendingCapture() || !snap.check?.record}
-                    title="Send frames, the MP4 path and optional narration to chat. Keep the video until the session is settled."
-                    onClick={() => void record(mic(),true)}>Record for agent</button>
-                </Show>
                 <button
                   class="btn small"
                   disabled={!snap.target || busy() || !!pendingCapture() || !snap.check?.record}
-                  onClick={() => void record(mic())}
-                  title={snap.check?.record ? "" : "Needs wf-recorder"}
+                  onClick={() => void record()}
+                  title={snap.check?.record ? "Starts in 3 seconds. Chat recordings are sent on Stop." : "Needs wf-recorder"}
                 >
                   <Icon name="record" size={12} class="rec-dot" />
                   Record
@@ -285,7 +284,7 @@ export function SnapBar() {
               </>
               }
             >
-              <span class="snap-note">Draw with the pencil · Move to the bottom for tools · Recording visible area · {snap.windows.find(w => w.id === snap.target)?.title} · Keep it uncovered</span>
+              <span class="snap-note">Recording visible area · {snap.windows.find(w => w.id === snap.target)?.title} · Keep it uncovered</span>
               <RecordingControls />
             </Show>
           </div>

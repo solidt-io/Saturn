@@ -22,6 +22,7 @@ interface Requests {
   captureOverlayCommand: { params: { cmd: "clear" | "undo" }; response: void };
   captureShoot: { params: { target: string }; response: CaptureFile };
   captureRecord: { params: { target: string; fps: number; microphone: boolean }; response: void };
+  captureToolbar: { params: { state: import("./recording").ToolbarState | null }; response: void };
   captureStop: { params: None; response: CaptureFile };
   captureRead: { params: { file: string; offset: number; length: number }; response: { data: string; eof: boolean } };
   captureDiscard: { params: { file: string }; response: void };
@@ -90,6 +91,7 @@ if (ipc) {
       command: (cmd) => request("captureOverlayCommand", { cmd }),
       shoot: (target) => request("captureShoot", { target }),
       record: (target, fps, microphone) => request("captureRecord", { target, fps, microphone }),
+      toolbar: state => request("captureToolbar", { state }),
       stop: () => request("captureStop", {}),
       read: (file, offset, length) => request("captureRead", { file, offset, length }),
       discard: (file) => request("captureDiscard", { file }),

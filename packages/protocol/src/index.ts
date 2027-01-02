@@ -1358,6 +1358,7 @@ export interface Methods {
       effort?: Effort;
       prompt: string;
       attachments?: Attachment[];
+      recordingDraft?: boolean;
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
       images?: ImageUpload[];
       files?: FileUpload[];

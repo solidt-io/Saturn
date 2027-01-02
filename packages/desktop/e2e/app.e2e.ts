@@ -130,8 +130,10 @@ beforeAll(async () => {
   browser = await ({ webkit, chromium }[process.env.SATURN_E2E_BROWSER ?? "webkit"] ?? webkit).launch({ executablePath: process.env.SATURN_E2E_EXECUTABLE });
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   // Stands in for src/host.ts: the same Host interface, answered from the test instead of Electrobun's main process.
+  const clipPath = join(root, "fixture.mp4");
+  execFileSync("ffmpeg", ["-v","error","-f","lavfi","-i","color=size=64x64:duration=1","-f","lavfi","-i","anullsrc","-shortest","-c:a","aac","-c:v","mpeg4",clipPath]);
   await ctx.addInitScript(
-    ({ url, token, repo, machines }) => {
+    ({ url, token, repo, machines, video }) => {
       const w = window as unknown as Record<string, unknown>;
       let clip = "";
       w.__opened = [];
@@ -197,7 +199,7 @@ beforeAll(async () => {
           command: note("command"),
           shoot: note("shoot", () => made("image", png)),
           record: note("record"),
-          stop: note("stop", () => made("video", btoa("fake mp4 bytes"))),
+          stop: note("stop", () => made("video", video)),
           read: note("read", (file: string) => {
             if (w.__failCapture) {
               w.__failCapture = false;
@@ -213,7 +215,7 @@ beforeAll(async () => {
         };
       }
     },
-    { url: `ws://127.0.0.1:${port}`, token, repo, machines: [{ name: "odin", url: odinUrl, token: odinToken, icon: "🛰️", error: null }] },
+    { video: readFileSync(clipPath).toString("base64"), url: `ws://127.0.0.1:${port}`, token, repo, machines: [{ name: "odin", url: odinUrl, token: odinToken, icon: "🛰️", error: null }] },
   );
   // A failing run leaves a Playwright trace (DOM snapshots, screenshots, console) at $SATURN_E2E_TRACE.
   if (process.env.SATURN_E2E_TRACE) await ctx.tracing.start({ screenshots: true, snapshots: true });
@@ -255,44 +257,23 @@ describe("Saturn desktop", () => {
     expect((await client.call("projects.list", {})).map((p) => p.name)).toContain("demo");
   });
 
-  it("warns before automatic stop and lets the user extend only this recording", async () => {
+  it("shows live input in the floating recorder and sends tool commands", async () => {
     const tab = await page.context().newPage();
-    tab.setDefaultTimeout(5000);
-    const existing = new Set((await sessions()).map(s => s.id));
     try {
-      await tab.goto(page.url());
-      await tab.locator(".project-name", { hasText: "demo" }).first().click({ button: "right" });
-      await tab.getByText("New shell", { exact: true }).click();
-      await tab.locator(".term:visible").waitFor();
-      await tab.getByRole("button", { name: "Snapshots", exact: true }).click();
-      const bar = tab.getByRole("toolbar", { name: "Snapshots" });
-      await bar.getByLabel("Window or screen to capture").selectOption("0xfeed");
-      await tab.clock.install();
-      const record = bar.getByRole("button", { name: "Record", exact: true });
-      await record.click();
-      await bar.getByText(/Stop .* \/ 5:00/).waitFor();
-      await tab.clock.fastForward(270500);
-      const add = tab.getByRole("button", { name: "Add 5 min" });
-      await add.click();
-      expect(await add.isVisible()).toBe(false);
-      await tab.clock.fastForward(300000);
-      await add.waitFor();
-      await tab.clock.fastForward(31000);
-      const notice = tab.getByText(/Recording stopped at the 10-minute limit/);
-      await notice.waitFor();
-      await tab.clock.fastForward(10000);
-      expect(await notice.isVisible()).toBe(true);
-      await tab.getByRole("button", { name: "Dismiss", exact: true }).click();
-      await record.click();
-      await bar.getByText(/Stop .* \/ 5:00/).waitFor();
-      await bar.getByText("Discard recording").click();
-      expect(await notice.isVisible()).toBe(false);
-    } finally {
-      await tab.close();
-      for (const s of await sessions()) {
-        if (!existing.has(s.id) && s.kind === "shell") await client.call("sessions.settle", { id: s.id });
-      }
-    }
+      await tab.setViewportSize({width:600,height:92});
+      await tab.goto(new URL("/recorder.html", page.url()).href);
+      await tab.evaluate(() => {
+        window.ipc = {postMessage: value => { document.title = JSON.parse(value).event; }};
+        window.__saturnEvent!("toolbar", {microphone:true, chat:true, tool:"pen", recording:Date.now()});
+        window.__saturnEvent!("level", -12);
+      });
+      expect(await tab.getByRole("meter").getAttribute("aria-valuenow")).toBe("-12");
+      expect(await tab.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight)).toBe(true);
+      await tab.getByRole("button", {name:"Arrow"}).click();
+      expect(await tab.title()).toBe("tool:arrow");
+      await tab.getByRole("button", {name:/Stop/}).click();
+      expect(await tab.title()).toBe("stop");
+    } finally { await tab.close(); }
   });
 
   it("retains task navigation and keeps Usage in the footer", async () => {
@@ -2062,30 +2043,33 @@ describe("Saturn desktop", () => {
     await eventually("drawing on", async () => (await bar.getByRole("button", { name: "Draw on the capture" }).getAttribute("aria-pressed")) === "true");
 
     await bar.getByRole("button", { name: "Screenshot" }).click();
-    await page.getByRole("dialog", {name:"Review screenshot"}).getByText("Add to draft").click();
+    const annotation = page.getByRole("dialog", {name:"Annotate screenshot"});
+    await annotation.getByPlaceholder("Add an overall note for the agent…").fill("Screenshot");
+    await annotation.getByText("Add to draft").click();
     const box = page.locator(".chat:not(.hidden) .chat-input");
     await eventually("the screenshot in the message", async () => (await box.locator(".img-thumb img").count()) === 1);
     const shots = await client.call("snapshots.list", { session: chat.id });
     expect(shots).toEqual([]); // The unedited screenshot stays local.
     await box.getByRole("button", { name: "Remove screenshot.png" }).click();
 
+    await box.locator("textarea").fill("");
     expect(await bar.getByLabel("Mic").isChecked()).toBe(false);
     await bar.getByLabel("Window or screen to capture").selectOption("screen:DP-2");
     await bar.getByLabel("Mic").check();
     await bar.getByRole("button", { name: "Record", exact: true }).click();
     await eventually("screen recording", async () => bar.getByLabel("Window or screen to capture").isDisabled());
     expect(await bar.getByLabel("Window or screen to capture").inputValue()).toBe("screen:DP-2");
+    await bar.getByText("Discard recording").waitFor();
     await page.evaluate(() => Object.assign(window, { __failCapture: true }) && true);
     await portalEvent("stop");
-    await bar.getByRole("button", { name: "Retry upload" }).click();
-    await eventually("the recording's path in the message", async () => (await box.locator("textarea").inputValue()).endsWith("rec-2.mp4"));
-    await box.locator("textarea").fill("");
+    await bar.getByRole("button", { name: "Retry and send" }).click();
+    await page.locator(".chat-user", {hasText:"Review my screen recording"}).last().waitFor();
     expect((await client.call("snapshots.list", { session: chat.id })).map((s) => s.kind)).toEqual(["video"]);
     await eventually("the recording in the bar", async () => (await bar.locator(".snap-chip").count()) === 1);
     expect(await calls()).toEqual(expect.arrayContaining(["overlay", "draw", "shoot", "read", "discard", "record", "stop"]));
 
     const reads = (await calls()).filter((name) => name === "read").length;
-    await bar.getByRole("button", {name: "Record for agent"}).click();
+    await bar.getByRole("button", {name: "Record", exact:true}).click();
     await bar.getByText("Discard recording").waitFor();
     await page.keyboard.press("Control+Shift+S");
     const recording = page.getByRole("toolbar", {name:"Recording in progress"});
@@ -2112,7 +2096,7 @@ describe("Saturn desktop", () => {
     await client.call("sessions.settle", { id: shell.id });
     const settled = page.getByRole("group", { name: "Settled threads" });
     expect(await settled.count()).toBe(0);
-    const gap = await page.evaluate(() => document.querySelector(".sidebar-foot")!.getBoundingClientRect().top - document.querySelector(".settled-dock")!.getBoundingClientRect().bottom);
+    const gap = await page.evaluate(() => document.querySelector(".side-bottom-nav, .sidebar-foot")!.getBoundingClientRect().top - document.querySelector(".settled-dock")!.getBoundingClientRect().bottom);
     expect(gap).toBeLessThan(12);
     await page.getByRole("button", { name: "Settled", exact: true }).click();
     await settled.locator(".session").waitFor();
@@ -2131,6 +2115,63 @@ describe("Saturn desktop", () => {
     expect(existsSync(join(home, "state", "tmp", shell.id))).toBe(false);
     await bar.waitFor({ state: "hidden" });
     expect(existsSync(join(home, "state", "tmp", chat.id, "snapshots", "rec-2.mp4"))).toBe(true);
+  });
+
+  it("sends a recording as the first message, without a timer or placeholder prompt", async () => {
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(6000);
+    const existing = new Set((await sessions()).map(s => s.id));
+    try {
+      await tab.goto(page.url());
+      await tab.getByRole("button", { name: /^New thread/ }).first().click();
+      const composer = tab.getByRole("region", { name: "New thread" });
+      await composer.getByRole("button", {name:"Agent and model"}).click();
+      await composer.getByRole("group", {name:"Agents"}).getByRole("menuitemradio", {name:"fake",exact:true}).click();
+      await composer.getByRole("menuitemradio", {name:"fake default"}).click();
+      await composer.getByRole("button", {name:"Agent and model"}).click();
+      await composer.getByRole("radio", {name:"Chat"}).click();
+      const paste = async (label: string) => {
+        const input = tab.getByRole("textbox", { name: label, exact: true });
+        await input.fill("here  there");
+        await input.evaluate(el => {
+          (el as HTMLTextAreaElement).setSelectionRange(5,6);
+          const data = new DataTransfer();
+          const canvas = document.createElement("canvas");
+          const bytes = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0));
+          data.items.add(new File([bytes], "image.png", {type:"image/png"}));
+          el.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
+        });
+        expect(await input.inputValue()).toBe("here 🖼 image.png there");
+        await tab.getByRole("button", {name:"Remove image.png"}).click();
+        expect(await input.inputValue()).toBe("here there");
+        await input.fill("");
+      };
+      await paste("Prompt");
+      await composer.getByRole("button", {name:"Record", exact:true}).click();
+      const bar = tab.getByRole("toolbar", { name: "Snapshots" });
+      await bar.getByLabel("Window or screen to capture").selectOption("0xfeed");
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").count()).toBe(0);
+      await paste("Message");
+      await bar.getByLabel("Mic").check();
+      await tab.clock.install();
+      const record = bar.getByRole("button", {name:"Record", exact:true});
+      await record.click();
+      await tab.getByText("Cancel recording").click();
+      await tab.clock.fastForward(1100);
+      await record.click();
+      await tab.clock.runFor(3200);
+      await bar.getByText("Discard recording").waitFor();
+      await tab.clock.fastForward(3700000);
+      await bar.getByRole("button", {name:/Stop 61:/}).click();
+      await tab.locator(".chat:not(.hidden) .chat-assistant", {hasText:"Review my screen recording"}).waitFor();
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").count()).toBe(1);
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").innerText()).toContain("Microphone signal was too low");
+    } finally {
+      await tab.close();
+      for (const s of await sessions()) {
+        if (!existing.has(s.id) && s.title === "Screen recording") await client.call("sessions.settle", {id:s.id});
+      }
+    }
   });
 
   it("draws on the capture overlay only in draw mode, and hides the frame for a capture", async () => {
@@ -3074,7 +3115,7 @@ describe("Saturn desktop", () => {
     const toolbar = page.getByRole("toolbar", {name:"Snapshots"});
     await toolbar.getByLabel("Window or screen to capture").selectOption("0xfeed");
     await toolbar.getByRole("button", {name:"Screenshot",exact:true}).click();
-    const review = page.getByRole("dialog", {name:"Review screenshot"});
+    const review = page.getByRole("dialog", {name:"Annotate screenshot"});
     await review.getByRole("button", {name:"Add to draft"}).click();
     await page.locator(".chat-input:visible .img-thumb img").waitFor();
     await toolbar.getByRole("button", {name:"Close Snapshots"}).click();
