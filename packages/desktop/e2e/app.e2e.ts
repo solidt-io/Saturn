@@ -250,10 +250,10 @@ describe("Saturn desktop", () => {
     await page.keyboard.press("Escape");
     await sheet.waitFor({state:"detached"});
     await page.getByRole("button", { name: "Choose folders" }).click();
+    await page.locator(".launch-actions").getByText("Open terminal").waitFor();
     const order=page.getByRole("button",{name:"Sort sessions by status"});
     if(await order.getAttribute("aria-pressed")==="true") await order.click();
     await page.locator(".project-name", { hasText: "demo" }).waitFor();
-    await page.locator(".launch-actions").getByText("Open terminal").waitFor();
     expect(await page.locator("html").getAttribute("data-theme")).toBe("dark");
     expect((await client.call("projects.list", {})).map((p) => p.name)).toContain("demo");
   });
@@ -3229,6 +3229,9 @@ describe("Saturn desktop", () => {
     await toolbar.getByRole("button", {name:"Close Snapshots"}).click();
     expect(side.access).toBe("readonly");
     const prefix = async (keys:string) => {
+      // focusPane moves keyboard focus on the next animation frame. A visible pane alone
+      // cannot receive the next workspace shortcut yet.
+      await page.locator(".workspace-pane.current:focus-within").waitFor();
       await page.keyboard.press("Control+Alt+a");
       for (const key of keys) await page.keyboard.press(key);
     };
