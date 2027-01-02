@@ -220,13 +220,10 @@
   color: var(--sec);
 }
 .review-split {
-  border-radius: 14px;
-  border: 1px solid var(--sep);
-  background: var(--content);
-  box-shadow: var(--lift);
+  background: transparent;
 }
 .review-inbox {
-  width: clamp(240px, 27%, 360px);
+  width: clamp(265px, 31%, 430px);
   flex: none;
   padding: 12px 10px;
   display: flex;
@@ -344,10 +341,8 @@
   padding: 18px 20px 30px;
 }
 .review-note {
-  border: 1px solid var(--sep);
-  border-radius: 11px;
-  padding: 15px 18px;
-  background: var(--paper);
+  border-bottom: 1px solid var(--sep);
+  padding: 12px 0;
   margin: 0 auto 12px;
   max-width: 86ch;
   overflow-wrap: anywhere;
@@ -706,3 +701,24 @@
 .vim-status [data-mode="replace"] { --mode-color: var(--red); }
 .vim-status [data-mode="command"], .vim-status [data-mode="search"] { --mode-color: var(--acc); }
 .vim-status span { overflow: hidden; text-overflow: ellipsis; }
+
+.skill-dialog[open] {display:flex;flex-direction:column;width:min(94vw,980px);height:85vh;background:var(--content);color:var(--text);border:1px solid var(--sep);border-radius:12px}
+.skill-dialog::backdrop {background:#0008}
+.md-reading {overflow:auto;flex:1;padding:20px;line-height:1.6;overflow-wrap:anywhere}
+.md-reading > * {max-width:84ch;margin-inline:auto}
+
+.buffer-layout {position:relative;display:flex;flex:1;min-height:0;min-width:0;container-type:inline-size}
+.buffer-layout > .editor-host {min-width:0}
+.buffer-layout > .md-reading {min-width:0;border-left:1px solid var(--sep)}
+@container (max-width:560px) { .buffer-layout > .md-reading {position:absolute;inset:0;background:var(--content);z-index:5} }
+.code-path {overflow:auto;white-space:nowrap;font:12px var(--mono);padding:4px 10px;color:var(--sec);flex:none}
+.code-pop {position:fixed;z-index:120;display:flex;gap:4px;background:var(--paper);border:1px solid var(--sep);padding:5px;border-radius:9px;box-shadow:var(--lift);max-width:min(350px,96vw)}
+.code-pop pre {margin:0 0 6px;max-height:80px;overflow:auto;white-space:pre-wrap;font:12px var(--mono)}
+.code-pop form {min-width:0}
+.code-pop input {width:100%;margin-bottom:5px}
+.editor-host .tok-meta,.editor-host .tok-operator {color:light-dark(#a03055,#e495b4)}
+.editor-host .tok-variableName {color:light-dark(#165d68,#8bd5ca)}
+.editor-host .tok-heading {color:light-dark(#2351a1,#8ebaff)}
+.vim-status kbd:empty {display:none}
+.md-reading .formatted-draft {max-height:none;min-height:50vh}
+.editor-host .cm-editor[hidden] {display:none!important}

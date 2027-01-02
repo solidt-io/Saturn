@@ -1,7 +1,7 @@
 import type {ForgeItem,ForgeDetail} from "@saturn/protocol";
 import {createSignal} from "solid-js";
 import type {FilePathPosition} from "./t3/filePosition.ts";
-export type ReviewTarget = {comments?:ForgeDetail["comments"];id:string;item:ForgeItem;diff:string;head:string;dirty:boolean;file?:string;line?:number};
+export type ReviewTarget = {base?:string;comments?:ForgeDetail["comments"];id:string;item:ForgeItem;diff:string;head:string;dirty:boolean;file?:string;line?:number};
 export const [reviewTarget,setReviewTarget]=createSignal<ReviewTarget>();
 export const [editorTarget,setEditorTarget]=createSignal<(FilePathPosition & {id:string})>();
 export function revealSource(id:string,target:FilePathPosition) {

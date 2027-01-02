@@ -1,3 +1,4 @@
+import { setReportOpen } from "./BugReport.tsx";
 import { openPluginPane } from "../editors.ts";
 import { For, Show, createEffect, createMemo, createSignal, onMount } from "solid-js";
 import { activeSession, addProject, attempt, call, newShell, openSession, runCommand, runTest, setSt, st } from "../state.ts";
@@ -120,6 +121,7 @@ export function Palette() {
       label: "Wiki settings",
       run: () => setSt("view", "wiki"),
     });
+    out.push({ group: "Action", label: "Report a bug · I’m stuck", run: () => setReportOpen(true) });
     return out;
   });
 

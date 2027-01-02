@@ -1,6 +1,6 @@
 import { createLeader, type Command } from "./Leader.tsx";
 import { keyboard } from "../vimMode.ts";
-import { For, Show, createMemo, createSelector, createSignal, createEffect, on, onMount, onCleanup } from "solid-js";
+import { createResource, For, Show, createMemo, createSelector, createSignal, createEffect, on, onMount, onCleanup } from "solid-js";
 import type { ForgeDetail } from "@saturn/protocol";
 import { Markdown } from "./Markdown.tsx";
 import { numberedLines, splitPatch, pairedLines, type PatchLine } from "../reviewDiff.ts";
@@ -12,6 +12,7 @@ export function ReviewDiff(p: {
   comments?: ForgeDetail["comments"];
   revision: string;
   diff: string;
+  load?: (path:string)=>Promise<string>;
   open?: (path: string, line?: number) => void;
 }) {
   const [split, setSplit] = createSignal(false);
@@ -51,7 +52,10 @@ export function ReviewDiff(p: {
   let deadline = 0;
   const [cursor, setCursor] = createSignal(-1);
   const isCurrent = createSelector(cursor);
-  const rows = createMemo(() => (current() ? numberedLines(current()) : []));
+  const [loaded] = createResource(()=>p.load && current() ? {path:current().path,revision:p.revision} : false,
+    async ({path})=>splitPatch(await p.load!(path))[0]);
+  const visibleFile = () => !p.load ? current() : loaded.loading || loaded.error ? undefined : loaded();
+  const rows = createMemo(() => {const file=visibleFile();return file ? numberedLines(file) : [];});
   const [limit, setLimit] = createSignal(800);
   function focus() {
     root.focus({ preventScroll: true });
@@ -92,7 +96,7 @@ export function ReviewDiff(p: {
     adjacent(delta);
   }
   function openLine() {
-    const file = current();
+    const file = visibleFile();
     if (!file || file.binary || file.kind === "deleted") return;
     const line =
       rows()[cursor()]?.line ??
@@ -276,10 +280,10 @@ export function ReviewDiff(p: {
         </Show>
         <Show
           keyed
-          when={current()}
+          when={visibleFile()}
           fallback={
             <p class="hint pad">
-              {files().length
+              {loaded.loading ? "Loading file…" : loaded.error ? String(loaded.error) : files().length
                 ? "No matching files"
                 : p.diff.trim()
                   ? "Unable to display this patch. Try opening the local review or the original PR."
@@ -368,7 +372,7 @@ export function ReviewDiff(p: {
                     fallback={
                       <p class="hint pad">
                         {f.binary
-                          ? "Binary file"
+                          ? "Binary file or patch unavailable"
                           : f.kind === "renamed"
                             ? "Renamed without content changes"
                             : "No text changes"}

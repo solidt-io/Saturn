@@ -56,12 +56,44 @@ export function imageFiles(list: FileList | null | undefined): File[] {
 }
 
 /** Images picked, pasted or dropped, waiting to go out with the next message. */
-export function usePending() {
+export function usePending(editDraft?: (edit: (text: string) => string) => void) {
+  const reference = (name: string) => "🖼 " + name;
+  const reservations = new Set<string>();
+  const pendingPaste = new WeakSet<File>();
+  function removeReference(name: string) {
+    reservations.delete(name);
+    editDraft?.(text => {
+      const label = reference(name);
+      const at = text.indexOf(label);
+      if (at < 0) return text;
+      return text.slice(0, at) + text.slice(at + label.length).replace(/^ /, "");
+    });
+  }
   const [list, setList] = createSignal<Pending[]>([]);
   const drop = (items: Pending[]) => items.forEach((p) => URL.revokeObjectURL(p.url));
   onCleanup(() => drop(list()));
   return {
     list,
+    // Insert before decoding so typing or moving the caret during a large paste
+    // cannot move the reference. Reserve names across concurrent pastes.
+    paste(files: FileList, attach: (files: File[]) => void, insert: (text: string) => void) {
+      const labels: string[] = [];
+      const batch = Array.from(files, f => {
+        if (!IMAGE_TYPES.includes(f.type)) return f;
+        const base = (f.name || "image.png").replace(/[\\/\r\n]/g, "_");
+        let name = base;
+        for (let n = 2; reservations.has(name) || list().some(img => img.name === name); n++) {
+          name = base.replace(/(\.[^.]+)?$/, " (" + n + ")$1");
+        }
+        reservations.add(name);
+        labels.push(reference(name));
+        const file = name === f.name ? f : new File([f], name, {type:f.type});
+        pendingPaste.add(file);
+        return file;
+      });
+      if (labels.length) insert(labels.join(" ") + " ");
+      attach(batch);
+    },
     restore(items: Pick<Pending,"name"|"upload">[]) {
       const restored = items.map(({name,upload}) => {
         const bytes = Uint8Array.from(atob(upload.data), c => c.charCodeAt(0));
@@ -72,24 +104,30 @@ export function usePending() {
     uploads: () => list().map((p) => p.upload),
     async add(files: File[], valid = () => true): Promise<boolean> {
       let added = 0;
-      for (const f of files) {
-        if (list().length >= MAX_IMAGES) {
-          toast(`At most ${MAX_IMAGES} images per message`, "error");
-          return false;
+      try {
+        for (const f of files) {
+          if (list().length >= MAX_IMAGES) {
+            toast(`At most ${MAX_IMAGES} images per message`, "error");
+            return false;
+          }
+          if (!IMAGE_TYPES.includes(f.type)) {
+            toast(`${f.name || "That file"} is not a PNG, JPEG, GIF or WebP image`, "error");
+            continue;
+          }
+          try {
+            const blob = await shrink(f);
+            if (blob.size > MAX_BYTES) throw new Error(`${f.name || "the image"} is over 5 MB`);
+            const upload = { mediaType: blob.type || f.type, data: await base64(blob) };
+            if (!valid() || list().length >= MAX_IMAGES) return false;
+            added++;
+            setList([...list(), { upload, url: URL.createObjectURL(blob), name: f.name || "pasted image" }]);
+          } catch (e) {
+            toast((e as Error).message, "error");
+          }
         }
-        if (!IMAGE_TYPES.includes(f.type)) {
-          toast(`${f.name || "That file"} is not a PNG, JPEG, GIF or WebP image`, "error");
-          continue;
-        }
-        try {
-          const blob = await shrink(f);
-          if (blob.size > MAX_BYTES) throw new Error(`${f.name || "the image"} is over 5 MB`);
-          const upload = { mediaType: blob.type || f.type, data: await base64(blob) };
-          if (!valid() || list().length >= MAX_IMAGES) return false;
-          added++;
-          setList([...list(), { upload, url: URL.createObjectURL(blob), name: f.name || "pasted image" }]);
-        } catch (e) {
-          toast((e as Error).message, "error");
+      } finally {
+        if (valid()) for (const file of files) {
+          if (pendingPaste.delete(file) && !list().some(img => img.name === file.name)) removeReference(file.name);
         }
       }
       return added === files.length;
@@ -104,14 +142,21 @@ export function usePending() {
     },
     remove(i: number): void {
       const cur = list();
+      removeReference(cur[i].name);
       drop([cur[i]]);
       setList(cur.filter((_, j) => j !== i));
     },
     clear(): void {
+      reservations.clear();
       drop(list());
       setList([]);
     },
   };
+}
+
+export function pasteAtCaret(ta: HTMLTextAreaElement, value: string) {
+  ta.setRangeText(value, ta.selectionStart, ta.selectionEnd, "end");
+  ta.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 export type PendingImages = ReturnType<typeof usePending>;

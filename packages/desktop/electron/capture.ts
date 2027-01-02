@@ -58,6 +58,7 @@ interface HyprMonitor {
   specialWorkspace?: HyprWorkspace | null;
 }
 
+export const TOOLBAR_TITLE = "Saturn recording controls";
 export const OVERLAY_TITLE = "Saturn overlay";
 const CAPTURE_DIR = join(tmpdir(), `saturn-capture-${process.pid}`);
 
@@ -214,7 +215,7 @@ export function placeOverlay(overlayAddress: string, target: HyprClient): void {
 export function focusWindow(address: string): void {
   if (address.startsWith("screen:")) {
     try {
-      const appWin = clients().find((c) => c.pid === process.pid && c.title !== OVERLAY_TITLE && (c.mapped ?? true) && !c.hidden);
+      const appWin = clients().find((c) => c.pid === process.pid && c.title !== OVERLAY_TITLE && c.title !== TOOLBAR_TITLE && (c.mapped ?? true) && !c.hidden);
       if (appWin) focusWindow(appWin.address);
     } catch {
       // ignore
@@ -233,11 +234,11 @@ export function focusWindow(address: string): void {
   }
 }
 
-export async function findOverlay(waitMs = 3000): Promise<string | null> {
+export async function findOverlay(waitMs = 3000, title = OVERLAY_TITLE): Promise<string | null> {
   const end = Date.now() + waitMs;
   while (Date.now() < end) {
     try {
-      const hit = clients().find((c) => c.pid === process.pid && c.title === OVERLAY_TITLE);
+      const hit = clients().find((c) => c.pid === process.pid && c.title === title);
       if (hit) return hit.address;
     } catch {
       return null;
@@ -245,6 +246,26 @@ export async function findOverlay(waitMs = 3000): Promise<string | null> {
     await new Promise((r) => setTimeout(r, 40));
   }
   return null;
+}
+
+export async function placeToolbar(target: string, current: () => boolean, height = 92) {
+  const address = await findOverlay(3000, TOOLBAR_TITLE);
+  if (!address || !current()) return;
+  const source = findTarget(target);
+  const screens = monitors().map(monitorToClient).filter((m): m is HyprClient => !!m);
+  const screen = screens.find(m => m.monitor !== source.monitor) ?? screens[0];
+  if (!screen) return;
+  const [x,y] = screen.at;
+  const [w,h] = screen.size;
+  const top = source.at[1] > y + 145 || source.monitor !== screen.monitor;
+  placeOverlay(address, { ...screen, size: [600, height],
+    at: [x + Math.max(0, Math.round((w - 600) / 2)), top ? y + 42 : y + h - height - 20] });
+}
+
+export function previewFrame(done: (data: string | null) => void) {
+  if (!activeRec) return done(null);
+  execFile("grim", ["-t","jpeg","-q","68","-s","0.25","-g",activeRec.region,"-"],
+    { encoding: "buffer", timeout: 1500 }, (err, data) => done(err ? null : "data:image/jpeg;base64," + data.toString("base64")));
 }
 
 export function isRecording(): boolean {
@@ -338,7 +359,7 @@ export function captureWindows(): CaptureWindow[] {
       .filter((c): c is HyprClient => c !== null),
   ];
   return list
-    .filter((c) => (c.mapped ?? true) && !c.hidden && !(c.pid === process.pid && c.title === OVERLAY_TITLE) && c.size[0] > 0)
+    .filter((c) => (c.mapped ?? true) && !c.hidden && !(c.pid === process.pid && (c.title === OVERLAY_TITLE || c.title === TOOLBAR_TITLE)) && c.size[0] > 0)
     .map((c) => ({
       id: c.address,
       title: c.title ?? "",
@@ -394,7 +415,7 @@ export async function captureRecord(target: string, fps: number, microphone: boo
   };
   child.stderr?.on("data", (chunk: Buffer) => {
     const text = chunk.toString("utf8");
-    rec.stderr += text;
+    rec.stderr = (rec.stderr + text).slice(-4096);
     if (text.includes("kb/s:")) rec.finished = true;
   });
 

@@ -118,7 +118,7 @@ const drawing = () => document.body.classList.contains("draw");
 const tell = (event: string) => window.ipc?.postMessage(JSON.stringify({ event }));
 
 canvas.addEventListener("pointerdown", (e) => {
-  if (!drawing() || current || e.button !== 0) return;
+  if (!drawing() || current || (e.button !== 0 && e.button !== 1)) return;
   canvas.setPointerCapture(e.pointerId);
   current = { ...pen, points: [[e.clientX, e.clientY]] };
   redraw();

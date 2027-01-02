@@ -262,6 +262,7 @@ export function startDesignServer(options: DesignServerOptions) {
       }
       return started;
     }
+    if (method === "skills.document") return skills.document(params);
     if (method === "skills.list") return skills.handle(params);
     if (bots.supports(method)) return bots.handle(method, params);
     if (orchestrator.supports(method)) return orchestrator.handle(method, params);

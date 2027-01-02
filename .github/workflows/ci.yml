@@ -42,6 +42,8 @@ jobs:
         env:
           SATURN_E2E_BROWSER: ${{ matrix.browser }}
           SATURN_E2E_TRACE: ${{ runner.temp }}/trace-${{ matrix.browser }}.zip
+      - if: matrix.browser == 'chromium'
+        run: bun --filter @saturn/desktop smoke
       - if: failure()
         uses: actions/upload-artifact@v4
         with:

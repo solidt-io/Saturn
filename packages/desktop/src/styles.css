@@ -4193,6 +4193,15 @@ button.img-thumb:focus-visible {
 }
 
 /* Snapshots: the capture bar above a session */
+.recording-notice {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: color-mix(in srgb, var(--orange) 18%, var(--win));
+  font-variant-numeric: tabular-nums;
+}
 .snapbar {
   flex: none;
   display: flex;
@@ -5188,6 +5197,7 @@ button.img-thumb:focus-visible {
   background: var(--elev); border: 1px solid var(--sep-2); border-radius: 12px;
   box-shadow: 0 8px 24px #0002; overscroll-behavior: contain;
 }
+.prompt-menu-status { padding: 8px 12px; color: var(--sec); font-size: 13px; }
 .prompt-menu button, .stash-entry { display: flex; align-items: center; gap: 12px; width: 100%; }
 .prompt-menu button { text-align: left; padding: 8px 12px; border-radius: 7px; }
 .prompt-menu button:hover { background: var(--fill); }
@@ -5415,3 +5425,9 @@ body:has(.chat:not(.hidden)) .toast { bottom:auto; top:60px; }
 .file-lines button {font:inherit;height:20px;text-align:right;padding:0 8px;color:var(--ter)}
 .file-lines button:hover {color:var(--acc)}
 .host-warning {display:inline-flex;color:var(--orange,#e8a34b);flex:none;align-items:center}
+
+dialog.bug-report { margin: auto; color: inherit; }
+dialog.bug-report::backdrop { background: rgb(0 0 0 / 55%); }
+dialog.bug-report > * { flex: none; }
+dialog.bug-report textarea { width: 100%; resize: vertical; }
+dialog.bug-report textarea[spellcheck="false"] { font: 12px/1.5 monospace; }

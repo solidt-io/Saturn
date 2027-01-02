@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src data:; style-src 'self' 'unsafe-inline'">
+  <title>Saturn recording controls</title>
+  <style>
+    * { box-sizing:border-box }
+    body { margin:0; color:#f4f4f6; background:#191a20; font:13px system-ui; user-select:none }
+    main { padding:8px 10px; height:100vh; display:grid; gap:7px; border:1px solid #44454e; -webkit-app-region:drag }
+    section { display:flex; align-items:center; gap:4px }
+    button { -webkit-app-region:no-drag; cursor:pointer; padding:0 7px; border:0; border-radius:6px; height:31px; background:#2b2c33; color:inherit; font:inherit; display:flex; align-items:center; gap:5px }
+    button:hover { background:#424550 }
+    button:disabled { opacity:.5; cursor:default }
+    button[aria-pressed=true] { color:#bcd8ff; background:#264469; box-shadow:inset 0 0 0 1px #558fdb }
+    svg { stroke:currentColor; stroke-width:1.75; stroke-linecap:round; stroke-linejoin:round; fill:none }
+    #lead { font-weight:600; min-width:93px; justify-content:center; background:#bd3449; color:white }
+    #lead.live { background:#912536 }
+    .grip { color:#aaaebd; font-size:19px; cursor:grab; margin-right:4px }
+    .meter { flex:1; margin:0 6px; font-size:10px; color:#adafbb }
+    .scale { display:flex; justify-content:space-between; font-variant-numeric:tabular-nums }
+    .rail { height:10px; background:#393a44; border-radius:2px; margin-bottom:2px; overflow:hidden }
+    #level { height:100%; background:linear-gradient(to right,#35c784 0 66%,#ffcc42 66% 90%,#ff5151 90%); clip-path:inset(0 100% 0 0) }
+    output { font:12px ui-monospace,monospace; min-width:82px; text-align:center }
+    .quiet { color:#ffc26b }
+    small { white-space:nowrap;overflow:hidden;text-overflow:ellipsis; color:#bec2cc; margin-left:auto; font-size:11px }
+    #colors button { border-radius:50%; width:16px; height:16px; padding:0 }
+    #colors [aria-pressed=true] { outline:2px solid white; outline-offset:1px; box-shadow:none }
+    #colors { display:flex; gap:7px; margin:0 6px }
+  </style>
+</head>
+<body><main role="toolbar" aria-label="Recording controls">
+  <section><span class="grip" title="Drag to move">⠿</span><button id="lead">Record</button><button id="mic">Mic</button>
+    <div class="meter"><div class="rail"><div id="level" role="meter" aria-label="Microphone peak in dB" aria-valuemin="-60" aria-valuemax="0"></div></div>
+      <div class="scale"><span>−60</span><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0</span></div>
+    </div><output>Mic off</output><button id="preview">Preview</button><button id="close" aria-label="Close recording controls">×</button>
+  </section>
+  <section id="tools"><div id="colors"></div><small></small></section>
+<img hidden alt="Recorded area" style="width:100%;height:230px;object-fit:contain;background:black"></main><script type="module" src="./recorder.ts"></script></body></html>

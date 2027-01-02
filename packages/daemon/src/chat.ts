@@ -1,3 +1,4 @@
+import { codexEnv } from "./codex-home.ts";
 import { SkillService } from "./skills.ts";
 import {
   existsSync,
@@ -226,6 +227,13 @@ function resultText(content: unknown, pictured: boolean): string {
       return "";
     })
     .join("\n");
+}
+
+// A saved tool cannot still be executing when no driver owns the conversation.
+function interruptedTools(items: ChatItem[]): ChatItem[] {
+  return items.map(item => item.kind === "tool" && item.status === "running"
+    ? { ...item, status: "error", output: item.output || "Interrupted before completion." }
+    : item);
 }
 
 /** Claude-style stream-json chats for the Bun daemon. */
@@ -478,6 +486,16 @@ export class ChatService {
   stop(id: string): void {
     const live = this.live.get(id);
     if (!live) return;
+    const active = live.busy || live.background || live.approvals.length ||
+      live.items.some(item => item.kind === "tool" && item.status === "running");
+    if (active) {
+      live.busy = false;
+      live.background = 0;
+      live.approvals = [];
+      live.items = interruptedTools(live.items);
+      this.emitReset(id);
+      this.status(id);
+    }
     this.remember(id, live.items);
     live.pi?.stop();
     live.proc.kill();
@@ -683,7 +701,9 @@ export class ChatService {
       );
     }
     if (images.length) this.storeImages(images);
-    if (!prompt && !upload && !images.length && !(Array.isArray(params.files) && params.files.length)) {
+    const recordingDraft = params.recordingDraft === true && view === "chat" && !prompt && !upload &&
+      !images.length && !params.files && !params.plan;
+    if (!recordingDraft && !prompt && !upload && !images.length && !(Array.isArray(params.files) && params.files.length)) {
       throw new Error("write a prompt first");
     }
     const attached = upload && this.finishUpload ? this.finishUpload(upload) : [];
@@ -743,7 +763,7 @@ export class ChatService {
         (typeof params.title === "string" && params.title.trim()) ||
         prompt ||
         (Array.isArray(params.files) && (params.files[0] as { name?: string })?.name) ||
-        "recording.mp4"
+        (recordingDraft ? "Screen recording" : "recording.mp4")
       ).slice(0, 60),
       titleLocked: false,
       status: "running",
@@ -759,8 +779,9 @@ export class ChatService {
         spec.chat === "acp" || spec.chat === "codex" || spec.chat === "pi" || spec.chat === "claude"
           ? spec.chat
           : "claude",
-      ref,
-      refs: { [agent]: ref },
+      // Codex assigns the actual thread ID only after thread/start succeeds.
+      ref: view === "chat" && spec.chat === "codex" ? null : ref,
+      refs: view === "chat" && spec.chat === "codex" ? {} : { [agent]: ref },
       access: (params.access as Access) ?? "auto",
       parentId: typeof params.parentId === "string" ? params.parentId : null,
       effort: typeof params.effort === "string" ? (params.effort as Session["effort"]) : null,
@@ -798,9 +819,10 @@ export class ChatService {
       ].filter(Boolean);
     }
     this.catalog.saveSession(session);
+    if (recordingDraft) this.catalog.setKv("recording-draft:" + session.id, "1");
     if (params.plan === true) this.catalog.setKv(`planning:${session.id}`, "1");
     this.emit("session.changed", session);
-    if (view === "chat") {
+    if (view === "chat" && !recordingDraft) {
       this.starting.add(session.id);
       void this.boot(session, { text: prompt, images });
     }
@@ -910,10 +932,10 @@ export class ChatService {
   }
 
   private open(id: string, busy = false): void {
-    if (this.live.has(id)) return;
+    if (this.live.has(id) || this.catalog.kv("recording-draft:" + id)) return;
     const session = this.catalog.session(id);
     if (session.view !== "chat" || session.archived) return;
-    const items = this.currentItems(session);
+    const items = interruptedTools(this.currentItems(session));
     this.spawn(session, { text: "", images: [] }, true, items, busy);
   }
 
@@ -1368,7 +1390,7 @@ export class ChatService {
     const spec = agentRun(this.paths, session.agent ?? "");
     const bin = agentBinary(spec.run) || session.command[0] || "codex";
     if (spec.home) mkdirSync(spec.home, { recursive: true });
-    const env = spec.home ? { ...process.env, CODEX_HOME: spec.home } : process.env;
+    const env = spec.home ? { ...process.env, ...codexEnv(spec.home) } : process.env;
     const proc = Bun.spawn([bin, "app-server"], {
       cwd: session.cwd,
       stdin: "pipe",
@@ -1401,21 +1423,24 @@ export class ChatService {
     this.live.set(session.id, live);
     this.saved.delete(session.id);
     this.status(session.id);
-    void this.readCodex(session.id, proc.stdout);
+    void this.readCodex(session.id, proc.stdout, live);
     void this.drain(proc.stderr);
-    void proc.exited.then((code) => this.codexExit(session.id, code));
+    void proc.exited.then((code) => this.codexExit(session.id, code, live));
     if (!resume && (prompt.text || prompt.images.length)) live.codexQueue = [prompt];
     void this.openCodex(session, resume);
   }
 
   private async openCodex(session: Session, resume: boolean): Promise<void> {
     const id = session.id;
+    const owner = this.live.get(id);
+    if (!owner) return;
     try {
       await this.codexCall(id, "initialize", {
         clientInfo: { name: "saturn", title: "Saturn", version: "0.1.0" },
         capabilities: { experimentalApi: true },
       });
-      this.live.get(id)?.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
+      if (this.live.get(id) !== owner) return;
+      owner.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
       const config: Json = {
         "features.default_mode_request_user_input": true,
       };
@@ -1430,11 +1455,28 @@ export class ChatService {
       if (session.model) params.model = session.model;
       const method = resume && session.ref ? "thread/resume" : "thread/start";
       if (method === "thread/resume") params.threadId = session.ref;
-      const result = await this.codexCall(id, method, params);
+      let result: Json;
+      try {
+        result = await this.codexCall(id, method, params);
+      } catch (error) {
+        // Older Saturn builds saved a placeholder before the first successful
+        // start. A new provider may also have only the previous agent's history.
+        const newProvider = owner.handoffPending && this.readHandoff(id)?.from === 0;
+        if (method !== "thread/resume" || this.live.get(id) !== owner ||
+            !(error instanceof Error && /no rollout found for thread id/i.test(error.message)) ||
+            (!newProvider && owner.items.some(item => item.kind !== "notice"))) throw error;
+        delete params.threadId;
+        result = await this.codexCall(id, "thread/start", params);
+        if (session.prompt && !newProvider && owner === this.live.get(id)) {
+          this.push(id, { kind:"notice", id:newId(), tone:"error",
+            text:"The previous Codex thread never started. Your original prompt was not sent. Send it again to continue." });
+        }
+      }
       const thread = jsonObj(result, "thread");
-      const threadId = jsonStr(thread, "id") || session.ref || "";
+      const threadId = jsonStr(thread, "id");
+      if (!threadId) throw new Error("Codex did not return a thread ID");
       const live = this.live.get(id);
-      if (!live) return;
+      if (!live || live !== owner) return;
       live.codexThread = threadId;
       live.ready = true;
       if (threadId && threadId !== session.ref) {
@@ -1462,6 +1504,7 @@ export class ChatService {
       for (const queuedPrompt of queued) this.codexTurn(id, queuedPrompt);
       if (!queued.length && !live.busy) this.status(id);
     } catch (error) {
+      if (this.live.get(id) !== owner) return;
       this.push(id, {
         kind: "notice",
         id: newId(),
@@ -1474,6 +1517,9 @@ export class ChatService {
         live.ready = true;
         this.emitReset(id);
         this.status(id);
+        this.remember(id, live.items);
+        this.live.delete(id);
+        live.proc.kill();
       }
     }
   }
@@ -1498,7 +1544,7 @@ export class ChatService {
     });
   }
 
-  private async readCodex(id: string, stdout: ReadableStream<Uint8Array>): Promise<void> {
+  private async readCodex(id: string, stdout: ReadableStream<Uint8Array>, owner: LiveChat): Promise<void> {
     const reader = stdout.getReader();
     const decoder = new TextDecoder();
     let buf = "";
@@ -1508,6 +1554,7 @@ export class ChatService {
       buf += decoder.decode(value, { stream: true });
       let nl = buf.indexOf("\n");
       while (nl >= 0) {
+        if (this.live.get(id) !== owner) return;
         this.onCodex(id, buf.slice(0, nl));
         buf = buf.slice(nl + 1);
         nl = buf.indexOf("\n");
@@ -1691,29 +1738,28 @@ export class ChatService {
     const params: Json = { threadId: live.codexThread, input };
     if (session.effort && session.effort !== "default") params.effort = session.effort;
     void this.codexCall(id, "turn/start", params).catch((error) => {
+      if (this.live.get(id) !== live) return;
       this.push(id, {
         kind: "notice",
         id: newId(),
         text: error instanceof Error ? error.message : String(error),
         tone: "error",
       });
-      const current = this.live.get(id);
-      if (current) {
-        current.busy = false;
-        this.status(id);
-      }
+      live.busy = false;
+      this.status(id);
     });
   }
 
-  private codexExit(id: string, code: number): void {
-    const live = this.live.get(id);
-    if (!live || live.driver !== "codex") return;
+  private codexExit(id: string, code: number, live: LiveChat): void {
+    if (this.live.get(id) !== live) return;
     for (const pending of live.codexPending?.values() ?? []) {
       pending.reject(new Error("codex stopped"));
     }
     live.codexPending?.clear();
     if (!live.stopping) {
-      const wasReady = live.ready;
+      live.approvals = [];
+      live.background = 0;
+      live.items = interruptedTools(live.items);
       live.ready = true;
       live.busy = false;
       if (code !== 0) {
@@ -1724,8 +1770,10 @@ export class ChatService {
           tone: "error",
         });
       }
-      if (!wasReady) this.emitReset(id);
+      this.remember(id, live.items);
+      this.emitReset(id);
       this.status(id);
+      this.live.delete(id);
     }
   }
 
@@ -1801,6 +1849,17 @@ export class ChatService {
       this.stop(id);
       if (plan) this.catalog.setKv(`planning:${id}`, "1");
       else this.catalog.delKv(`planning:${id}`);
+    }
+    // A recording draft has no provider thread to resume. Its first message
+    // starts the provider just like a regular compose.start, including setup.
+    if (this.catalog.kv("recording-draft:" + id)) {
+      if (session.archived) throw new Error("This chat is archived");
+      const paths = upload && this.attachUpload ? this.attachUpload(id, upload) : [];
+      const first = [text, ...paths.map(path => "Attached file: " + path)].filter(Boolean).join("\n");
+      this.catalog.delKv("recording-draft:" + id);
+      this.starting.add(id);
+      void this.boot(session, { text: first, images });
+      return;
     }
     const fresh = !this.live.get(id)?.busy;
     if (fresh) this.turns.begin(session, plan || this.planning(id));

@@ -9,7 +9,9 @@ import { type CaptureCheck, type CaptureFile, type CaptureWindow, type DrawTool,
 /** One piece of a recording per request, well under saturnd's message limit once it is base64. */
 const CHUNK = 4 << 20;
 const PEN = { thin: 2, medium: 4, thick: 8 };
-export const COLORS = ["#ff3b30", "#ffcc00", "#0a84ff", "#30d158"];
+import { colors as COLORS } from "./recording.ts";
+import { setPref } from "./prefs.ts";
+export { COLORS };
 
 interface SnapState {
   /** The session the bar captures for; its snapshots go to that session's tmp folder. */
@@ -22,6 +24,9 @@ interface SnapState {
   draw: boolean;
   tool: DrawTool;
   recording: number | null;
+  starting: number;
+  microphone: boolean;
+  stopNotice: string | null;
   countdown: number;
   working: string | null;
   list: Snapshot[];
@@ -37,6 +42,9 @@ const [snap, setSnap] = createStore<SnapState>({
   draw: false,
   tool: "pen",
   recording: null,
+  starting: 0,
+  microphone: false,
+  stopNotice: null,
   countdown: 0,
   working: null,
   list: [],
@@ -45,6 +53,30 @@ export { snap };
 
 const [now, setNow] = createSignal(Date.now());
 export const elapsed = (): number => (snap.recording ? Math.max(0, Math.floor((now() - snap.recording) / 1000)) : 0);
+
+export function toggleMicrophone() {
+  if (!snap.recording && !snap.working) setSnap("microphone", !snap.microphone);
+}
+
+export const dismissStopNotice = () => setSnap("stopNotice", null);
+
+function notifyRecording(message: string) {
+  // A system notification can reach someone drawing outside the Saturn window.
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification("Saturn", { body: message, tag: "saturn-recording", silent: true });
+    }
+  } catch {
+    // The in-app banner also works without a desktop notification service.
+  }
+}
+
+function automaticStop(reason: string) {
+  const message = "Recording stopped " + reason;
+  setSnap("stopNotice", message);
+  notifyRecording(message);
+  void stopRecording(false, true);
+}
 
 /** Pictures taken in this window, so the bar can show them without asking saturnd again. */
 const thumbs = new Map<string, string>();
@@ -106,17 +138,25 @@ export async function openSnapshots(sid: string): Promise<void> {
       toast("Global controls disconnected. Use the recording toolbar.");
     }
     if (e.event === "toggleDraw" && snap.shortcuts && snap.target && !snap.working) setDraw(!snap.draw);
+    if (e.event === "toolbarError") toast("Recording toolbar unavailable. Use Snapshots to stop.", "error");
     if (e.event === "stop") void stopRecording();
+    if (e.event === "unexpected" && snap.recording) automaticStop("because the recorder exited. Check Snapshots before sharing.");
+    if (e.event === "record") void record();
+    if (e.event === "mic") toggleMicrophone();
+    if (e.event === "cancel") cancelStart();
+    if (e.event.startsWith("color:") && COLORS.includes(e.event.slice(6))) void setPref({ snap_color: e.event.slice(6) }).catch(fail);
+    if (e.event === "interact") setDraw(false);
+    if (e.event === "undo" || e.event === "clear") overlayCommand(e.event);
+    if (e.event === "closeToolbar" && !snap.recording && !snap.working) void closeSnapshots();
     for (const { id: tool } of drawTools) {
-      if (e.event === "tool:" + tool) setSnap("tool", tool);
+      if (e.event === "tool:" + tool) setTool(tool);
     }
     if (e.event === "escape") setDraw(false);
     if (e.event === "moved" && snap.recording) {
-      void stopRecording(false, true);
-      toast("Capture stopped because the window moved. Review the recording before sharing.");
+      automaticStop("because the window moved. Review the recording before sharing.");
     }
     if (e.event === "gone" || e.event === "closed") {
-      if (snap.recording) void stopRecording(false, true);
+      if (snap.recording) automaticStop("because the capture target closed or disappeared.");
       setSnap({ target: null, draw: false });
       if (e.event === "gone") toast("The capture target is no longer available");
       void refreshWindows();
@@ -132,8 +172,9 @@ export async function openSnapshots(sid: string): Promise<void> {
 
 export async function closeSnapshots(): Promise<void> {
   if (snap.shortcuts || snap.requesting) void globalControls(false);
-  if (snap.recording) await stopRecording(true);
-  setSnap({ sid: null, target: null, draw: false, list: [] });
+  cancelStart();
+  if (snap.recording) await stopRecording(false, true);
+  setSnap({ sid: null, target: null, draw: false, microphone: false, list: [] });
   await host()
     ?.overlay(null)
     .catch(() => {});
@@ -311,14 +352,24 @@ export async function sendRecording(sid: string, name: string, microphone: boole
   }
 }
 
-export async function record(microphone: boolean, send = false): Promise<void> {
+export function cancelStart() {
+  setSnap("starting", 0);
+}
+
+export async function record(): Promise<void> {
   const h = host();
-  const target = snap.target;
-  const sid = snap.sid;
-  if (!sid || pendingCapture() || !h || !target || snap.recording || snap.working) return;
+  const { target, sid, microphone } = snap;
+  if (!sid || pendingCapture() || !h || !target || snap.recording || snap.countdown || snap.working) return;
+  const send = st.sessions[sid]?.view === "chat";
   setSnap("working", "Starting recording…");
   try {
     const machine = machineOf(sid);
+    for (let seconds = 3; seconds; seconds--) {
+      setSnap("starting", seconds);
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!snap.starting || snap.sid !== sid || snap.target !== target) return;
+    }
+    setSnap("starting", 0);
     await h.record(target, prefs().snap_fps, microphone);
     if (snap.sid !== sid || snap.target !== target) {
       const file = await h.stop();
@@ -326,17 +377,15 @@ export async function record(microphone: boolean, send = false): Promise<void> {
       return;
     }
     destination = { machine, sid, microphone, send };
-    setSnap("recording", Date.now());
-    setNow(Date.now());
-    const limit = Math.max(1, prefs().snap_limit) * 60;
-    ticker = setInterval(() => {
-      setNow(Date.now());
-      if (elapsed() >= limit) void stopRecording();
-    }, 500);
+    const start = Date.now();
+    setNow(start);
+    setSnap({ recording: start, stopNotice: null });
+    ticker = setInterval(() => setNow(Date.now()), 500);
   } catch (e) {
     setSnap("draw", false);
     fail(e);
   } finally {
+    setSnap("starting", 0);
     setSnap("working", null);
   }
 }
@@ -348,7 +397,7 @@ export async function stopRecording(discard = false, keepOnly = false): Promise<
   destination = null;
   setSnap("working", "Stopping recording…");
   clearInterval(ticker);
-  setSnap({ recording: null, draw: false });
+  setSnap({ recording: null, draw: false, microphone: false });
   try {
     const file = await h.stop();
     if (discard) {

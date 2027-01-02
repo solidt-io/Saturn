@@ -98,6 +98,24 @@ try {
   // Exercise Settings -> Appearance, Voice, General and Usage -> Limits
   await page.click('button[aria-label="Settings"]');
   await page.waitForSelector(".appearance-modes", { timeout: 5_000 });
+  // Verify the exact text that leaves the dialog without touching GitHub or the real clipboard.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      writeText: async (body: string) => { document.body.dataset.report = body; },
+    } });
+    window.open = (url) => { document.body.dataset.issueUrl = String(url); return window; };
+  });
+  await page.click('.settings-tab:has-text("Report a bug")');
+  const report = page.locator("dialog.bug-report");
+  await report.locator("textarea").first().fill("Stuck here");
+  await report.locator("textarea").last().fill("Edited diagnostics");
+  await report.getByText("Copy & open GitHub").click();
+  await page.waitForFunction(() => document.body.dataset.issueUrl !== undefined, undefined, {timeout: 3000});
+  const sent = await page.evaluate(() => ({ ...document.body.dataset }));
+  if (sent.report !== "Stuck here\n\nEdited diagnostics" || sent.issueUrl !== "https://github.com/solidt-io/Saturn/issues/new")
+    throw new Error("Report contents or destination changed");
+  await page.keyboard.press("Escape");
+  await report.waitFor({state: "detached", timeout: 3000});
   await page.click('button:has-text("Light")');
   await page.click('button:has-text("Dark")');
   await page.click('button:has-text("Inset · Left rail")');

@@ -1,3 +1,5 @@
+import { openIssue } from "./bugReport.ts";
+
 // Captures fatal boot/module errors so Saturn never silently renders a blank black screen.
 function showBootError(title: string, err: unknown): void {
   const root = document.getElementById("root");
@@ -18,7 +20,11 @@ function showBootError(title: string, err: unknown): void {
   btn.style.cssText =
     "margin-top:12px;padding:6px 14px;border-radius:7px;background:#232427;color:#f0f0f1;border:1px solid #323438;cursor:pointer;";
   btn.onclick = () => location.reload();
-  box.append(h, pre, btn);
+  const report = document.createElement("button");
+  report.textContent = "Report a bug on GitHub";
+  report.style.cssText = btn.style.cssText + "margin-left:8px;";
+  report.onclick = () => void openIssue();
+  box.append(h, pre, btn, report);
   root.replaceChildren(box);
 }
 

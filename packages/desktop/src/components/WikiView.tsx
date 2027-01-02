@@ -28,11 +28,8 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
   const [path, setPath] = createSignal(w()?.path ? shortPath(w()!.path!, st.hello?.home) : "~/wiki");
   const [remote, setRemote] = createSignal(w()?.remote ?? "");
   const [syncAt, setSyncAt] = createSignal(w()?.sync.at ?? "");
-  const defaultRun = () => st.agents.some(a => a.chat === "codex" && a.installed !== false)
-    ? "codex exec --sandbox workspace-write {prompt}"
-    : st.agents.some(a => a.chat === "claude" && a.installed !== false) ? "claude -p --permission-mode acceptEdits {prompt}" : "";
-  const [run, setRun] = createSignal(w()?.maintainer.run ?? (w()?.path ? "" : defaultRun()));
-  const [at, setAt] = createSignal(w()?.maintainer.at ?? (run() && !w()?.path ? "03:00" : ""));
+  const [run, setRun] = createSignal(w()?.maintainer.run ?? "");
+  const [at, setAt] = createSignal(w()?.maintainer.at ?? "");
   const [enabled, setEnabled] = createSignal(!!run());
   const [prAuto, setPrAuto] = createSignal(w()?.maintainer.prAuto ?? false);
   const [model, setModel] = createSignal(w()?.maintainer.model ?? "");
@@ -49,7 +46,7 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
   };
   const [busy, setBusy] = createSignal(false);
 
-  const valid = () => (!syncAt() || TIME.test(syncAt())) && (!enabled() || ((!at() || TIME.test(at())) && run().includes("{prompt}")));
+  const valid = () => (!syncAt() || TIME.test(syncAt())) && (!enabled() || ((!at() || TIME.test(at())) && run().includes("{prompt}") && (!run().includes("{model}") || !!model())));
 
   const save = async () => {
     setBusy(true);
@@ -94,7 +91,7 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           <input value={syncAt()} onInput={(e) => setSyncAt(e.currentTarget.value)} placeholder="03:30" class="short" />
         </label>
       </div>
-      <div class="group">
+      <div class="group" style={{overflow:"visible"}}>
         <label class="form-row">
           <span class="form-label">
             LLM Wiki
@@ -103,8 +100,7 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           <input type="checkbox" checked={enabled()} onChange={(e) => {
             setEnabled(e.currentTarget.checked);
             if (enabled() && !run()) {
-              pick(agents()[0]?.name ?? "claude", "");
-              if (!at()) setAt("03:00");
+              setModel("");
             }
           }} />
         </label>
@@ -119,7 +115,14 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           <Show when={agents().length}>
             <div class="form-row">
               <span class="form-label">
-                Wiki model
+                <select aria-label="Wiki agent" value={agent()} onChange={e => {
+                  const value = e.currentTarget.value;
+                  if (value) pick(value,""); else setRun("");
+                }}>
+                  <option value="">Choose agent or custom command</option>
+                  <For each={agents()}>{a => <option value={a.name}>{a.name}</option>}</For>
+                </select>
+                Agent and model
                 <small>{agent() || "Custom command. Picking a model replaces the command."}</small>
               </span>
               <ModelPicker
@@ -164,15 +167,8 @@ export function WikiForm(p: { onDone?: () => void; compact?: boolean }) {
           </label>
         </Show>
       </div>
-      <Show when={!run() && defaultRun()}>
-        <button type="button" class="btn" onClick={() => {
-          setEnabled(true);
-          setRun(defaultRun());
-          if (!at()) setAt("03:00");
-        }}>Use {defaultRun().split(" ")[0]} daily at {at() || "03:00"}</button>
-      </Show>
       <Show when={!valid()}>
-        <div class="error-text">Times are HH:MM, and the command needs {"{prompt}"}.</div>
+        <div class="error-text">Choose an agent and model or enter a custom command. Times are HH:MM, and the command needs {"{prompt}"}.</div>
       </Show>
       <div class="modal-actions">
         <Show when={p.onDone}>
@@ -373,9 +369,12 @@ function Pages() {
     () => [st.wikiRev, st.wiki?.sync.lastRun] as const,
     () => call("wiki.pages", {}),
   );
+  const group = (path:string) => /^index\.md$|^README\.md$/i.test(path) ? "Start here" :
+    path.includes("/") ? path.split("/")[0] : "Pages";
   const shown = createMemo(() => {
     const q = filter().trim().toLowerCase();
-    return (pages() ?? []).filter((x) => x.path !== AGENTS && !SKILL.test(x.path) && !BOARD.test(x.path) && (!q || x.path.toLowerCase().includes(q)));
+    return (pages() ?? []).filter((x) => x.path !== AGENTS && !SKILL.test(x.path) && !BOARD.test(x.path) && (!q || x.path.toLowerCase().includes(q)))
+      .sort((a,b)=>group(a.path)===group(b.path) ? a.path.localeCompare(b.path) : group(a.path)==="Start here" ? -1 : group(b.path)==="Start here" ? 1 : group(a.path).localeCompare(group(b.path)));
   });
   return (
     <>
@@ -389,13 +388,14 @@ function Pages() {
       />
       <div class="wiki-items">
         <For each={shown()} fallback={<p class="muted wiki-empty">{pages.loading ? "Loading…" : filter() ? "No page matches." : "No pages yet."}</p>}>
-          {(x) => (
-            <button classList={{ "wiki-item": true, on: open() === x.path }} onClick={() => void select(x.path)}>
+          {(x,index) => (<>
+            <Show when={!index() || group(shown()[index()-1].path)!==group(x.path)}><div class="wiki-section">{group(x.path)}</div></Show>
+            <button title={x.path} classList={{ "wiki-item": true, on: open() === x.path }} onClick={() => void select(x.path)}>
               <span class="wiki-item-name">{pageName(x.path).name}</span>
               <Show when={pageName(x.path).dir}>
                 <span class="wiki-item-sub">{pageName(x.path).dir}</span>
               </Show>
-            </button>
+            </button></>
           )}
         </For>
       </div>

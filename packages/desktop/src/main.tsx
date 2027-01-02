@@ -1,5 +1,6 @@
 import "./bootGuard.ts";
 import "./host.ts";
+import { openIssue } from "./bugReport.ts";
 import "./theme.ts";
 import { ErrorBoundary } from "solid-js";
 import { render } from "solid-js/web";
@@ -45,6 +46,7 @@ render(
             <button class="btn" onClick={reset}>
               Retry
             </button>
+            <button class="btn" onClick={() => void openIssue()}>Report a bug on GitHub</button>
             <button class="btn primary" onClick={() => location.reload()}>
               Reload
             </button>

@@ -392,7 +392,7 @@ export class SnapshotService {
         { encoding: "utf8" },
       )).stdout.trim(),
     );
-    if (!Number.isFinite(duration) || duration <= 0 || duration > 3660) {
+    if (!Number.isFinite(duration) || duration <= 0) {
       throw new Error("Invalid video duration");
     }
     // Live pen-up JPEGs are independent of the context sampler. Only the chat
@@ -475,19 +475,27 @@ export class SnapshotService {
     else if (drawn.length) text += `\nDrawing times: ${drawn.map(ms => (ms / 1000).toFixed(2) + "s").join(", ")}`;
     if (params.microphone === true) {
       const model = resolveWhisperModelPath(this.paths);
-      if (!model) {
-        throw new Error("Download a voice model in Settings → Voice (or set SATURN_WHISPER_MODEL)");
-      }
       const dir = mkdtempSync(join(tmpdir(), "saturn-narrate-"));
       try {
         const wav = join(dir, "narration.wav");
-        await run("ffmpeg", ["-v", "error", "-y", "-i", path, "-vn", "-ac", "1", "-ar", "16000", wav], { timeout: 120_000 });
-        const lang = params.language === "da" || params.language === "en" ? params.language : "auto";
-        const transcript = (await run("whisper-cli", ["--no-timestamps", "-m", model, "-l", lang, "-f", wav], {
-          encoding: "utf8",
-          timeout: 600_000,
-        })).stdout.trim();
-        if (transcript) text += `\n\nNarration:\n${transcript}`;
+        const { stderr } = await run("ffmpeg", ["-nostdin", "-hide_banner", "-nostats", "-y", "-i", path,
+          "-vn", "-ac", "1", "-ar", "16000", "-af", "volumedetect", wav], { encoding:"utf8", timeout: 120_000 });
+        const peak = stderr.match(/max_volume:\s*(-?[\d.]+) dB/);
+        if (peak && Number(peak[1]) <= -60) {
+          text += "\n\nMicrophone signal was too low to transcribe. Ask for the missing instructions if needed.";
+        } else if (model) {
+          const lang = params.language === "da" || params.language === "en" ? params.language : "auto";
+          const transcript = (await run("whisper-cli", ["--no-timestamps", "-m", model, "-l", lang, "-f", wav], {
+            encoding: "utf8",
+            timeout: 600_000,
+          })).stdout.trim();
+          if (transcript) text += "\n\nNarration:\n" + transcript;
+          else text += "\n\nNo speech was transcribed. Check the original MP4 for narration.";
+        } else {
+          text += "\n\nNo speech model is installed. Use the original MP4 for narration if available.";
+        }
+      } catch {
+        text += "\n\nAutomatic transcription failed. Check the original MP4 for narration before acting.";
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

@@ -35,6 +35,7 @@ const RELAY_METHODS = new Set([
   "forge.setReviewers",
   "forge.approve",
   "forge.list",
+  "composer.pulls",
   "forge.view",
   "forge.merge",
   "forge.close",

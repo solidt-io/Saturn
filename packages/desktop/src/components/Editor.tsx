@@ -1,3 +1,7 @@
+import {lazy} from "solid-js";
+const RichPrompt=lazy(()=>import("./RichPrompt.tsx"));
+import {Markdown} from "./Markdown.tsx";
+import {editorOptions} from "../editorOptions.ts";
 import { openReviewSummary } from "./ForgeView.tsx";
 import { createLeader, type Command } from "./Leader.tsx";
 import { keyboard } from "../vimMode.ts";
@@ -46,7 +50,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
   }
   let disposed = false;
   createEffect(() => {
-    keyboard();
+    keyboard(); editorOptions();
     for (const b of buffers.values()) updateMode(b.view);
   });
   const [file, setFile] = createSignal("");
@@ -76,9 +80,11 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
   }
   function select(path: string) {
     setShowReview(false);
-    view?.dom.classList.add("hidden");
+    setReport(undefined);
+    setRich(false); setReading(false); setPopup(undefined); setComment(null);
+    if (view) view.dom.hidden = true;
     view = buffers.get(path)?.view;
-    view?.dom.classList.remove("hidden");
+    if (view) view.dom.hidden = false;
     setFile(path);
     location();
     input.value = path;
@@ -130,9 +136,18 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
       () => void save(),
       (u) => {
         if (view === u.view && (u.docChanged || u.selectionSet)) location();
-        if (u.docChanged) checkDirty(path);
+        if (u.docChanged) {
+          checkDirty(path);
+          if (view===u.view) setReport(undefined);
+          if (view===u.view && reading()) setMarkdown(content());
+        }
+        if (view===u.view && (u.selectionSet || u.docChanged)) {
+          setPopup(undefined);
+          if (!u.state.selection.main.empty && !u.docChanged) requestAnimationFrame(()=>place(false));
+        }
       },
     );
+    next.scrollDOM.addEventListener("scroll",()=>{if(!comment()) setPopup(undefined);});
     buffers.set(path, { view: next, original, revision: result.revision, dirty: false });
     setPaths([...buffers.keys()]);
     setBusy(false);
@@ -178,7 +193,43 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
     view.dispatch({ selection: { anchor, head }, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
   }
   const [comment, setComment] = createSignal<string | null>(null);
-  const [notes, setNotes] = createSignal<string[]>([]);
+  const [notes,setNotes] = createSignal<{path:string;line:number;text:string}[]>([]);
+  const [checking,setChecking]=createSignal(false);
+  const [report,setReport]=createSignal<{server:string;issues:{line:number;message:string}[]}>();
+  async function checkFile(){
+    if(!view || checking()) return;
+    const path=file(),text=content();
+    setChecking(true);
+    const result=await attempt(call("editor.check",{sessionId:p.id,path,text}));
+    setChecking(false);
+    if (!disposed && view && file()===path && content()===text) setReport(result);
+  }
+  const [rich,setRich]=createSignal(false);
+  const [reading,setReading]=createSignal(false);
+  const [markdown,setMarkdown]=createSignal("");
+  const isMarkdown=()=>/\.(md|markdown|mdx)$/i.test(file());
+  function toggleReading(){
+    if (!view || !isMarkdown()) return;
+    setRich(false); setMarkdown(content()); setReading(!reading());
+    requestAnimationFrame(()=>view?.requestMeasure());
+  }
+  const [popup,setPopup]=createSignal<{left:string;top:string}>();
+  function place(force:boolean) {
+    if (!view || (!force && view.state.selection.main.empty) || showReview()) return;
+    const rect=view.coordsAtPos(view.state.selection.main.head);
+    if (!rect && !force) return;
+    const bounds=host.getBoundingClientRect();
+    const x=rect?.left ?? bounds.left, y=rect?.bottom ?? bounds.top;
+    setPopup({left:Math.max(4,Math.min(x,innerWidth-360))+"px",top:Math.max(4,Math.min(y+6,innerHeight-180))+"px"});
+  }
+  function beginComment(){
+    const snippet=selection();
+    if (!snippet) return;
+    setComment(snippet); place(true);
+  }
+  function dismiss(){
+    setPopup(undefined);setComment(null);
+  }
   function selection() {
     if (!view) return;
     const { from, to } = view.state.selection.main;
@@ -191,6 +242,8 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
   }
   function ask(text = selection()) {
     if (!text) return;
+    dismiss();
+    if (st.sessions[p.id]?.view !== "chat") return newChatTab(p.id,text);
     setHandoff({ sid: p.id, files: [], text });
     focusPane("main");
   }
@@ -228,21 +281,12 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
         { key: "w", label: "Save", run: () => void save() },
         { key: "x", label: "Close buffer", run: () => void close(file()) },
       );
-      if (st.sessions[p.id]?.view === "chat") {
+      {
         const actions: Command[] = [
           { key: "v", label: "Add to chat", run: () => ask() },
-          { key: "c", label: "Comment", run: () => setComment(selection() || null) },
+          { key: "c", label: "Comment", run: () => beginComment() },
           { key: "s", label: "Ask in side chat", run: () => newChatTab(p.id, selection() || "") },
         ];
-        if (notes().length)
-          actions.push({
-            key: "m",
-            label: "Send notes to draft",
-            run: () => {
-              ask(notes().join("\n\n"));
-              setNotes([]);
-            },
-          });
         commands.push({ key: "a", label: "Chat", children: actions });
       }
     }
@@ -266,12 +310,16 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
   });
   let windowUntil = 0;
   function shortcuts(e: KeyboardEvent) {
+    if (e.target instanceof Element && e.target.closest(".rich-prompt") && !(e.ctrlKey && e.key==="s")) return;
     if (e.isComposing || e.altKey || !(e.target instanceof Element) || e.target.closest("dialog,.review-diff")) return;
     const ctrl = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
     const windowMotion = Date.now() < windowUntil;
     windowUntil = 0;
-    if (ctrl && !e.shiftKey && key === "s") void save();
+    if (key==="escape" && popup()) { dismiss(); if (e.target.closest("input")) {e.preventDefault(); view?.focus(); return;} }
+    if (e.key==="F8") void checkFile();
+    else if (ctrl && e.shiftKey && key==="m" && isMarkdown()) toggleReading();
+    else if (ctrl && !e.shiftKey && key === "s") void save();
     else if (ctrl && !e.shiftKey && key === "p") setPicker("files");
     else if (ctrl && key === "b") tree(!browse());
     else if ((ctrl || windowMotion) && key === "h") tree(true);
@@ -399,47 +447,28 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
           find={() => setPicker("files")}
         />
         <div class="editor-buffer">
-          <Show when={comment()}>
-            {(snippet) => (
-              <form
-                onSubmit={(e) => {
+          <Show when={popup()}>{pos=>
+            <div class="code-pop" style={pos()} onMouseDown={e=>{if(e.target instanceof HTMLButtonElement)e.preventDefault();}}>
+              <Show when={comment()} fallback={<>
+                <button class="btn" title="Space A V" onClick={()=>ask()}>Quote</button>
+                <button class="btn" title="Space A C" onClick={beginComment}>Comment</button>
+                <button class="btn" aria-label="Dismiss" onClick={dismiss}>×</button>
+              </>}>{snippet=>
+                <form onSubmit={e=>{
                   e.preventDefault();
-                  const note = String(new FormData(e.currentTarget).get("note") ?? "").trim();
-                  if (note) setNotes([...notes(), snippet() + note]);
-                  setComment(null);
-                  view?.focus();
-                }}
-              >
-                <input
-                  required
-                  name="note"
-                  ref={(el) => queueMicrotask(() => el.focus())}
-                  placeholder={"Comment on " + snippet().split("\n")[0]}
-                />
-                <button class="btn">Add</button>
-                <button class="btn" type="button" onClick={() => setComment(null)}>
-                  Cancel
-                </button>
-              </form>
-            )}
-          </Show>
-          <Show when={notes().length}>
-            <div class="editor-tools">
-              <button
-                class="btn"
-                title="Space A M"
-                onClick={() => {
-                  ask(notes().join("\n\n"));
-                  setNotes([]);
-                }}
-              >
-                Add {notes().length} comments to chat
-              </button>
-              <button class="btn" onClick={() => setNotes(notes().slice(0, -1))}>
-                Undo last
-              </button>
+                  const note=String(new FormData(e.currentTarget).get("note")||"").trim();
+                  if(!note || !view) return;
+                  setNotes([...notes(),{path:file(),line:view.state.doc.lineAt(view.state.selection.main.from).number,text:note}]);
+                  ask(snippet()+note);
+                }}>
+                  <pre>{snippet().slice(0,600)}</pre>
+                  <input required name="note" ref={el=>queueMicrotask(()=>el.focus())} placeholder="Comment on selection"/>
+                  <button class="btn">Add to draft</button>
+                  <button class="btn" type="button" onClick={dismiss}>Cancel</button>
+                </form>
+              }</Show>
             </div>
-          </Show>
+          }</Show>
           <Show when={paths().length || review()}>
             <div class="buffer-strip" role="group" aria-label="Open files">
               <Show when={review()}>
@@ -483,11 +512,15 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
                 {dirty() ? "● " : ""}
                 {file()} · {cursor()}
               </span>
-              <Show when={st.sessions[p.id]?.view === "chat"}>
+              <button class="btn" title="F8 · Run the local language server in this project" disabled={checking()} onClick={checkFile}>{checking()?"Checking…":"Check"}</button>
+              <Show when={isMarkdown()}><button class="btn" aria-pressed={rich()} onClick={()=>{
+                setReading(false);setMarkdown(content());setRich(!rich());dismiss();
+              }}>{rich()?"Source":"Rich"}</button><button class="btn" title="Ctrl+Shift+M" aria-pressed={reading()} onClick={toggleReading}>{reading()?"Source":"Preview"}</button></Show>
+              <Show when={file()}>
                 <button class="btn" title="Space A S" onClick={() => newChatTab(p.id, selection() || "")}>
                   Ask in side chat
                 </button>
-                <button class="btn" title="Space A C" onClick={() => setComment(selection() || null)}>
+                <button class="btn" title="Space A C" onClick={() => beginComment()}>
                   Comment
                 </button>
                 <button class="btn" title="Space A V" disabled={busy()} onClick={() => ask()}>
@@ -524,7 +557,34 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
               </button>
             </div>
           </Show>
-          <div ref={host} class="editor-host" classList={{ hidden: showReview() || !file() }} inert={busy()} />
+          <Show when={file() && !showReview()}>
+            <div class="code-path" title={st.sessions[p.id]?.cwd}>{st.sessions[p.id]?.cwd}/{file()}</div>
+            <Show when={report()}>{r=><div class="code-path" style={{"max-height":"120px"}}>
+              {r().server} · {r().issues.length} diagnostics
+              <button class="btn" onClick={()=>setReport(undefined)}>×</button>
+              <For each={r().issues}>{issue=><div><button class="linkish" onClick={()=>jump(file(),issue.line)}>Line {issue.line} · {issue.message}</button></div>}</For>
+            </div>}</Show>
+            <For each={notes().filter(n=>n.path===file())}>{n=>
+              <div class="code-path">
+                <button class="linkish" onClick={()=>jump(n.path,n.line)}>Line {n.line} · {n.text}</button>
+                <button class="btn" title="Dismiss marker" onClick={()=>setNotes(notes().filter(x=>x!==n))}>×</button>
+              </div>
+            }</For>
+          </Show>
+          <div class="buffer-layout" classList={{hidden:showReview() || !file()}}>
+            <Show when={rich()}><div class="md-reading"><RichPrompt document label="Rich Markdown" value={markdown()}
+              change={text=>{
+                if(!view || busy())return;
+                const updated=text+(text && content().endsWith("\n") && !text.endsWith("\n")?"\n":"");
+                view.dispatch({changes:{from:0,to:view.state.doc.length,insert:updated}});
+                setMarkdown(text);
+              }} send={()=>void save()} files={()=>{}}/></div></Show>
+            <div ref={host} class="editor-host" classList={{hidden:rich()}} inert={busy()} onContextMenu={e=>{
+              if (!view || view.state.selection.main.empty) return;
+              e.preventDefault(); place(true);
+            }} />
+            <Show when={reading()}><div class="md-reading"><Markdown text={markdown()}/></div></Show>
+          </div>
           <Show when={review()}>
             {(r) => (
               <div class="editor-review" classList={{ hidden: !showReview() }}>
@@ -544,6 +604,7 @@ export default function Editor(p: { id: string; visible: boolean; focused: boole
                   comments={r().comments}
                   revision={r().item.forge + ":" + r().item.repo + "#" + r().item.number + ":" + r().head}
                   diff={r().diff}
+                  load={r().base ? path=>call("forge.filePatch",{path,base:r().base!,head:r().head,forge:r().item.forge,repo:r().item.repo,number:r().item.number}) : undefined}
                   open={(path, line) => void jump(path, line)}
                 />
               </div>

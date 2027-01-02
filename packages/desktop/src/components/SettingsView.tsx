@@ -1,3 +1,5 @@
+import { setReportOpen } from "./BugReport.tsx";
+import { EditorSettings } from "./EditorSettings.tsx";
 import { SkillsView } from "./SkillsView.tsx";
 import {keyboard,setVimMode} from "../vimMode.ts";
 import { For, type JSX, Match, Show, Switch, createMemo, createSignal, onCleanup, onMount } from "solid-js";
@@ -684,7 +686,7 @@ function Wiki() {
 }
 
 export type Pane =
-  "appearance" | "general" | "voice" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "worktrees" | "phone" | "skills" | "wiki" | "plugins" | "keyboard";
+  "appearance" | "general" | "voice" | "thread" | "browser" | "device" | "snapshots" | "providers" | "environments" | "worktrees" | "phone" | "skills" | "wiki" | "plugins" | "editor" | "keyboard";
 
 const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "appearance", label: "Appearance", icon: "palette" },
@@ -701,6 +703,7 @@ const PANES: { id: Pane; label: string; icon: IconName }[] = [
   { id: "skills", label: "Skills", icon: "skills" },
   { id: "wiki", label: "LLM Wiki", icon: "wiki" },
   { id: "plugins", label: "Plugins", icon: "bolt" },
+  { id: "editor", label: "Editor", icon: "pencil" },
   { id: "keyboard", label: "Keyboard", icon: "keyboard" },
 ];
 
@@ -724,6 +727,9 @@ export function SettingsView() {
             </button>
           )}
         </For>
+        <button class="settings-tab" onClick={() => setReportOpen(true)}>
+          <Icon name="chat" size={15} />Report a bug
+        </button>
       </nav>
       <div class="page settings narrow-page">
         <div class="page-head">
@@ -773,6 +779,7 @@ export function SettingsView() {
           <Match when={pane() === "plugins"}>
             <PluginsPane />
           </Match>
+          <Match when={pane() === "editor"}><EditorSettings /></Match>
           <Match when={pane() === "keyboard"}>
             <Keyboard />
           </Match>

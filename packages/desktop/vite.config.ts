@@ -19,7 +19,7 @@ export default defineConfig({
     outDir: "../dist",
     emptyOutDir: true,
     target: "safari16",
-    rollupOptions: { input: { main: resolve(import.meta.dirname, "src/index.html"), overlay: resolve(import.meta.dirname, "src/overlay.html") } },
+    rollupOptions: { input: { recorder: resolve(import.meta.dirname, "src/recorder.html"), main: resolve(import.meta.dirname, "src/index.html"), overlay: resolve(import.meta.dirname, "src/overlay.html") } },
   },
   server: { port: 5199, strictPort: true },
 });

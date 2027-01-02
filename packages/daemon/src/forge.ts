@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -19,6 +20,7 @@ import type {
   ForgeReviewer,
   ForgeState,
   Project,
+  Result,
   Repo,
   ReviewState,
   Session,
@@ -83,6 +85,7 @@ fragment PR on PullRequest {
 function git(cwd: string, args: string[]): string {
   return execFileSync("git", args, {
     cwd,
+    maxBuffer: 32 * 1024 * 1024,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   }).trim();
@@ -715,12 +718,14 @@ export class ForgeService {
       method === "forge.get" ||
       method === "forge.detail" ||
       method === "forge.patch" ||
+      method === "forge.filePatch" ||
       method === "forge.workspace" ||
       method === "forge.open" ||
       method === "forge.approve" ||
       method === "forge.reviewerCandidates" ||
       method === "forge.setReviewers" ||
       method === "forge.clone" ||
+      method === "composer.pulls" ||
       method === "forge.list" ||
       method === "forge.view" ||
       method === "forge.merge" ||
@@ -751,12 +756,28 @@ export class ForgeService {
     if (method === "forge.get") return this.get(params.refresh === true);
     if (method === "forge.detail") return this.detail(params, false);
     if (method === "forge.patch") return this.detail(params, true);
+    if (method === "forge.filePatch") {
+      const {forge,repo,number,head,base,path}=params;
+      if (typeof forge!=="string" || typeof repo!=="string" || typeof number!=="number" || typeof path!=="string" || !path) throw new Error("Missing file");
+      this.reviewItem(forge,repo,number);
+      const {local}=this.localRepo(forge,repo);
+      const prefix="refs/saturn/reviews/"+number;
+      if (git(local.path,["rev-parse","--verify",prefix+"/head"])!==head || git(local.path,["rev-parse","--verify",prefix+"/base"])!==base) throw new Error("Revision changed. Reopen this review.");
+      return run("git",["-C",local.path,"--literal-pathspecs","diff","--no-renames","--no-ext-diff","--no-textconv","--no-color",base+"..."+head,"--",path]);
+    }
     if (method === "forge.workspace") return this.workspace(params);
     if (method === "forge.open") return this.open(params);
     if (method === "forge.approve") return this.approve(params);
     if (method === "forge.reviewerCandidates") return this.reviewerCandidates(params);
     if (method === "forge.setReviewers") return this.setReviewers(params);
     if (method === "forge.clone") return this.clone(params);
+    if (method === "composer.pulls") {
+      const cwd = params.sessionId
+        ? this.catalog.session(String(params.sessionId)).cwd
+        : this.catalog.project(String(params.projectId ?? "")).repos[0]?.path;
+      if (!cwd) throw new Error("Choose a project or a session");
+      return composerPulls(cwd, this.accounts(), String(params.cursor ?? ""));
+    }
     if (method === "forge.list") return this.list(params);
     if (method === "forge.view") return this.view(params);
     if (method === "forge.merge") return this.merge(params);
@@ -913,6 +934,12 @@ export class ForgeService {
     const path = issue ? `issues/${number}` : `pulls/${number}`;
     if (patch) {
       if (issue) throw new Error("Issues have no diff");
+      if (github && params.page !== undefined) {
+        const page = Number(params.page);
+        if (!Number.isInteger(page) || page < 1 || page > 60) throw new Error("Invalid file page");
+        const rows = JSON.parse(await this.apiGet(account,repo,path+"/files?per_page=50&page="+page,false));
+        return githubFilePatch(rows);
+      }
       return this.apiGet(account, repo, github ? path : `${path}.diff`, true);
     }
     const optional = async (enabled: boolean, endpoint: string) => (enabled ? this.pages(account, repo, endpoint) : []);
@@ -1084,7 +1111,7 @@ export class ForgeService {
     return { branch: detail.branch, base: detail.base, fork: detail.fork, title: detail.title };
   }
 
-  private async workspace(params: Record<string, unknown>): Promise<{ session: Session; head: string; diff: string; dirty: boolean }> {
+  private async workspace(params: Record<string, unknown>): Promise<{ session: Session; base?:string; head: string; diff: string; dirty: boolean }> {
     const forge = String(params.forge ?? "");
     const repo = String(params.repo ?? "");
     const number = Number(params.number ?? 0);
@@ -1106,7 +1133,9 @@ export class ForgeService {
     if (!sha) throw new Error("Unable to read PR head");
     const baseSha = tryGit(local.path, ["rev-parse", "--verify", `${prefix}/base^{commit}`]);
     if (!baseSha) throw new Error("Unable to read base");
-    const diff = run("git", [
+    const paths = run("git",["-C",local.path,"diff","--no-renames","--no-ext-diff","--no-textconv","--name-only","-z",baseSha+"..."+sha,"--"]).split("\0").filter(Boolean);
+    const lazy=paths.length>300;
+    const diff = lazy ? paths.map(path=>"diff --git "+JSON.stringify("a/"+path)+" "+JSON.stringify("b/"+path)+"\n").join("") : run("git", [
       "-C",
       local.path,
       "-c",
@@ -1149,7 +1178,7 @@ export class ForgeService {
         command: [this.catalog.shellPath()],
         title: `Review #${number} · ${item.title}`.slice(0, 60),
       });
-    return { session, head: sha, diff, dirty };
+    return { session, head: sha, diff, dirty,...(lazy ? {base:baseSha} : {}) };
   }
 
   private async open(params: Record<string, unknown>): Promise<ForgeOpened> {
@@ -1668,6 +1697,40 @@ export function parseFjView(
   };
 }
 
+// The review inbox only covers selected PRs. Ask the checkout's own origin
+// for lightweight pages, without loading checks or blocking the daemon on gh.
+export async function composerPulls(cwd: string, accounts: ForgeAccountConfig[], cursor: string): Promise<Result<"composer.pulls">> {
+  const remotes = [tryGit(cwd, ["remote", "get-url", "origin"]), tryGit(cwd, ["config", "--get", "remote.origin.url"])];
+  for (const remote of remotes) {
+    const key = repoKey(remote);
+    if (!key) continue;
+    const [host, owner, name, ...rest] = key.split("/");
+    const account = accounts.find(a => a.host.toLowerCase().replace(/:\d+$/, "") === host);
+    if (!account || rest.length || !owner || !name || ![owner,name].every(part => /^[\w.-]+$/.test(part) && !/^\.{1,2}$/.test(part))) continue;
+    if (account.kind === "github") {
+      const query = 'query($owner:String!,$name:String!,$after:String){repository(owner:$owner,name:$name){pullRequests(first:100,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){nodes{number title state isDraft}pageInfo{hasNextPage endCursor}}}}';
+      const args = ["api", "graphql", "--hostname", account.host, "-f", "query=" + query, "-f", "owner=" + owner, "-f", "name=" + name];
+      if (cursor) args.push("-f", "after=" + cursor);
+      const { stdout } = await promisify(execFile)("gh", args, {timeout: 20000, encoding: "utf8", env: {...process.env, GH_PROMPT_DISABLED:"1"}});
+      const {nodes, pageInfo} = JSON.parse(stdout).data.repository.pullRequests;
+      return {
+        pulls: nodes.map((pr: {number:number; title:string; state:string; isDraft:boolean}) =>
+          ({number:pr.number, title:pr.title, draft:pr.isDraft, state:ghState(pr.state)})),
+        next: pageInfo.hasNextPage ? pageInfo.endCursor : null,
+      };
+    }
+    const page = Number(cursor || 1);
+    if (!Number.isSafeInteger(page) || page < 1) throw new Error("Invalid page");
+    const api = new ForgejoApi(account.url, forgeToken(account));
+    const rows = await api.get<Record<string,unknown>[]>(`/repos/${owner}/${name}/pulls?state=all&sort=newest&limit=50&page=${page}`);
+    return {
+      pulls: rows.map(pr => ({number:Number(pr.number), title:String(pr.title), state:fjState(pr), draft:pr.draft === true})),
+      next: rows.length === 50 ? String(page + 1) : null,
+    };
+  }
+  throw new Error("No configured forge for this checkout");
+}
+
 async function listItems(account: ForgeAccountConfig, repo: string, pr: boolean, filter: Filter): Promise<ForgeListed[]> {
   if (account.kind === "github") {
     const what = pr ? "pr" : "issue";
@@ -1767,4 +1830,14 @@ async function commentItem(account: ForgeAccountConfig, repo: string, number: nu
     return;
   }
   await new ForgejoApi(account.url, forgeToken(account)).call(`/repos/${repo}/issues/${number}/comments`, "POST", { body });
+}
+
+export function githubFilePatch(rows: {filename:string;previous_filename?:string;status:string;patch?:string}[]) {
+  return rows.map(row => {
+    const before = row.previous_filename ?? row.filename;
+    const header = "diff --git "+JSON.stringify("a/"+before)+" "+JSON.stringify("b/"+row.filename);
+    const kind = row.status === "added" ? "new file mode 100644\n" : row.status === "removed" ? "deleted file mode 100644\n" :
+      row.status === "renamed" ? "rename from "+JSON.stringify(before)+"\nrename to "+JSON.stringify(row.filename)+"\n" : "";
+    return header+"\n"+kind+(row.patch || "Binary files or patch unavailable")+"\n";
+  }).join("");
 }

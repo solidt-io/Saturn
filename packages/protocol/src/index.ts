@@ -1213,6 +1213,7 @@ export interface Methods {
   "chat.plan": Methods["chat.send"];
   "compose.plan": Methods["compose.start"];
   "workspace.transfer": { params: {op:keyof TransferOps} & TransferOps[keyof TransferOps][0]; result: TransferOps[keyof TransferOps][1] };
+  "skills.document": { params:{path:string;projectId?:string;revision?:string;text?:string};result:{text:string;revision:string;readOnly:boolean} };
   "skills.list": { params: SkillChange; result: SkillList };
   "bots.list": { params: {}; result: Bot[] };
   "bots.save": { params: BotProfile; result: Bot };
@@ -1358,6 +1359,7 @@ export interface Methods {
       effort?: Effort;
       prompt: string;
       attachments?: Attachment[];
+      recordingDraft?: boolean;
       /** Only for the chat view; a CLI started in a terminal takes its prompt as text. */
       images?: ImageUpload[];
       files?: FileUpload[];
@@ -1370,9 +1372,15 @@ export interface Methods {
     };
     result: Session;
   };
+  "composer.pulls": {
+    params: ({ sessionId: string } | { projectId: string }) & { cursor?: string };
+    result: { pulls: Pick<ForgeListed, "number" | "title" | "state" | "draft">[]; next: string | null };
+  };
   "composer.paths": {params:({sessionId:string}|{projectId:string}) & {path:string};result:{name:string;directory:boolean}[]};
   "editor.search": { params: { sessionId: string; query: string }; result: {path:string;line:number;text:string}[] };
   "editor.list": { params: { sessionId: string; path: string }; result: {name: string; directory: boolean}[] };
+  "editor.check": {params:{sessionId:string;path:string;text:string};result:{server:string;issues:{line:number;message:string}[]}};
+  "editor.tools": {params:Record<string,never>;result:{name:string;path:string|null}[]};
   "editor.read": { params: { sessionId: string; path: string }; result: { text: string; revision: string } };
   "editor.save": { params: { sessionId: string; path: string; revision: string; text: string }; result: { revision: string } };
   "editor.open": { params: { sessionId: string; file: string; line?: number | null }; result: Session };
@@ -1465,8 +1473,9 @@ export interface Methods {
   "forge.reviewerCandidates": { params: ForgeRef; result: {candidates: ForgeReviewer[]; warnings: string[]} };
   "forge.setReviewers": { params: ForgeRef & {reviewers: Pick<ForgeReviewer,"login"|"team">[]; requested: boolean}; result: null };
   "forge.detail": { params: ForgeRef; result: ForgeDetail };
-  "forge.patch": { params: ForgeRef; result: string };
-  "forge.workspace": { params: ForgeRef; result: {session:Session; head:string; diff:string; dirty:boolean} };
+  "forge.patch": { params: ForgeRef & {page?:number}; result: string };
+  "forge.filePatch": {params:ForgeRef & {head:string;base:string;path:string};result:string};
+  "forge.workspace": { params: ForgeRef; result: {base?:string;session:Session; head:string; diff:string; dirty:boolean} };
   "forge.open": { params: { forge: string; repo: string; number: number; mode: "shell" | "diff" | "review" }; result: ForgeOpened };
   "forge.approve": { params: { forge: string; repo: string; number: number }; result: null };
   "forge.clone": { params: { forge: string; repo: string; dir?: string }; result: Project };

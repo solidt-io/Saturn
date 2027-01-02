@@ -258,6 +258,29 @@ describe("Saturn desktop", () => {
     expect((await client.call("projects.list", {})).map((p) => p.name)).toContain("demo");
   });
 
+  it("shows live input in the floating recorder and sends tool commands", async () => {
+    const tab = await page.context().newPage();
+    try {
+      await tab.setViewportSize({width:600,height:92});
+      await tab.goto(new URL("/recorder.html", page.url()).href);
+      await tab.evaluate(() => {
+        window.ipc = {postMessage: value => { document.title = JSON.parse(value).event; }};
+        window.__saturnEvent!("toolbar", {microphone:true, chat:true, tool:"pen", recording:Date.now()});
+        window.__saturnEvent!("level", -12);
+      });
+      expect(await tab.getByRole("meter").getAttribute("aria-valuenow")).toBe("-12");
+      expect(await tab.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight)).toBe(true);
+      await tab.getByRole("button", {name:"Arrow"}).click();
+      expect(await tab.title()).toBe("tool:arrow");
+      await tab.keyboard.press("Escape");
+      expect(await tab.title()).toBe("interact");
+      await tab.getByRole("button",{name:"Preview"}).click();
+      expect(await tab.title()).toBe("preview");
+      await tab.getByRole("button", {name:/Stop/}).click();
+      expect(await tab.title()).toBe("stop");
+    } finally { await tab.close(); }
+  });
+
   it("retains task navigation and keeps Usage in the footer", async () => {
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
     await page.getByRole("button",{name:"Usage",exact:true}).first().click();
@@ -442,6 +465,9 @@ describe("Saturn desktop", () => {
     const mode = editor.getByRole("status", { name: "Vim mode" });
     const checkMode = (name: string) => mode.filter({ hasText: new RegExp("^" + name + "$") }).waitFor();
     await checkMode("NORMAL");
+    await page.keyboard.type("100");
+    await editor.locator(".vim-status kbd",{hasText:"100"}).waitFor();
+    await page.keyboard.press("Escape");
     for (const [key, label] of [
       ["i", "INSERT"],
       ["v", "VISUAL"],
@@ -558,6 +584,35 @@ describe("Saturn desktop", () => {
     await editor.getByRole("button", { name: "Save" }).click();
     await eventually("saved edit", async () => readFileSync(join(repo, "example.txt"), "utf8") === "before!");
     await page.getByRole("button", { name: "Editor", exact: true }).click();
+  });
+
+  it("previews Markdown, expands math and quotes a Vim selection",async()=>{
+    writeFileSync(join(repo,"math.md"),"# Math\n\n");
+    const editor=page.getByRole("region",{name:"Session editor"});
+    await editor.waitFor({state:"hidden"});
+    await page.keyboard.press("Control+Alt+e");
+    await editor.getByRole("textbox",{name:"Text of example.txt"}).waitFor();
+    const path = editor.getByLabel("File path");
+    await path.fill("math.md");
+    await path.press("Enter");
+    const source=editor.getByRole("textbox",{name:"Text of math.md"});
+    await source.focus();
+    await page.keyboard.press("G");
+    await page.keyboard.press("i");
+    await page.keyboard.type("dmx=2");
+    await page.keyboard.press("Escape");
+    await editor.getByRole("button",{name:"Preview",exact:true}).click();
+    expect(await source.innerText()).toContain("$$\nx=2\n$$");
+    await editor.locator(".md-reading .katex").first().waitFor();
+    await editor.getByRole("button",{name:"Source",exact:true}).click();
+    await source.focus();
+    await page.keyboard.press("V");
+    await editor.locator(".code-pop").getByText("Comment").click();
+    await editor.getByPlaceholder("Comment on selection").fill("Explain the equation");
+    await editor.locator(".code-pop button",{hasText:"Cancel"}).click();
+    await editor.getByRole("button",{name:"Save",exact:true}).click();
+    await page.keyboard.press("Control+Alt+e");
+    await page.keyboard.press("Escape");
   });
 
   it("compares CPU and available RAM over time in Environments", async () => {
@@ -820,6 +875,70 @@ describe("Saturn desktop", () => {
       (await sessions()).find((s) => s.id === session.id && s.ref === session.ref && s.modelLabel === "Opus 5.5 · xhigh effort"),
     );
     expect(await page.locator(".chat:not(.hidden) .chat-user").allTextContents()).toEqual(["first message", "second message"]);
+  });
+
+  it("completes repository pull requests in new and existing chats", async () => {
+    const config = join(home, "config", "config.toml");
+    const original = readFileSync(config, "utf8");
+    const requests: string[] = [];
+    const forge = Bun.serve({hostname:"127.0.0.1", port:0, fetch(req) {
+      const url = new URL(req.url);
+      if (url.pathname !== "/api/v1/repos/o/demo/pulls" || url.searchParams.get("state") !== "all") return new Response(null, {status:404});
+      const cursor = url.searchParams.get("page")!;
+      requests.push(cursor);
+      return Response.json(cursor === "1" ? Array.from({length:50}, (_,i) => ({
+        number: 82-i, title: i===49 ? "Recording tools" : "Change " + i, state:"open", draft:i===0,
+      })) : [{number:4, title:"Early feature", state:"closed", merged:true}]);
+    }});
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(5000);
+    const git = (...args:string[]) => execFileSync("git", args, {cwd:repo});
+    try {
+      const url = "http://127.0.0.1:" + forge.port;
+      writeFileSync(config, original + '\n[forge.pulls]\nkind = "forgejo"\nurl = "' + url + '"\n');
+      git("remote","add","origin",url+"/o/demo.git");
+      await tab.goto(page.url());
+      await tab.getByRole("button", {name:/^New thread/}).first().click();
+      const prompt = tab.getByRole("textbox", {name:"Prompt",exact:true});
+      await prompt.fill("Review #");
+      const menu = tab.getByRole("listbox",{name:"Message suggestions"});
+      await menu.getByRole("option",{name:/#82 .*draft/}).waitFor();
+      await menu.getByText("Load older pull requests").click();
+      await menu.getByRole("option",{name:/#4 Early feature merged/}).waitFor();
+      await prompt.fill("Review #record");
+      await prompt.press("Tab");
+      expect(await prompt.inputValue()).toBe("Review #33 ");
+      expect(requests).toEqual(["1","2"]);
+      await prompt.fill("");
+      await prompt.press("Escape");
+      const chat = page.locator(".chat:visible");
+      const input = chat.getByRole("textbox",{name:"Message",exact:true});
+      await input.fill("See #33");
+      await chat.getByRole("option",{name:/#33 Recording tools/}).waitFor();
+      await input.press("Enter");
+      expect(await input.inputValue()).toBe("See #33 ");
+      await input.fill("");
+      await chat.getByLabel("Rich text",{exact:true}).click();
+      const rich = chat.locator(".formatted-draft");
+      await rich.click();
+      await page.keyboard.type("See #33");
+      await chat.getByRole("option",{name:/#33 Recording tools/}).waitFor();
+      await rich.press("Tab");
+      expect(await rich.innerText()).toContain("See #33");
+      await chat.getByLabel("Rich text",{exact:true}).click();
+      await input.fill("abc#33");
+      expect(await chat.getByRole("listbox",{name:"Message suggestions"}).count()).toBe(0);
+      git("remote","set-url","origin",url+"/o/other.git");
+      await input.fill("#");
+      await chat.getByText("Pull requests unavailable for this repository").waitFor();
+      expect(await chat.getByRole("option",{name:/Recording tools/}).count()).toBe(0);
+      await input.fill("");
+    } finally {
+      await tab.close();
+      writeFileSync(config,original);
+      git("remote","remove","origin");
+      forge.stop(true);
+    }
   });
 
   it("limits personal worker access to a selected chat",async()=>{
@@ -2049,15 +2168,14 @@ describe("Saturn desktop", () => {
     await bar.getByText("Discard recording").waitFor();
     await page.evaluate(() => Object.assign(window, { __failCapture: true }) && true);
     await portalEvent("stop");
-    await bar.getByRole("button", { name: "Retry upload" }).click();
-    await eventually("the recording's path in the message", async () => (await box.locator("textarea").inputValue()).endsWith("rec-2.mp4"));
-    await box.locator("textarea").fill("");
+    await bar.getByRole("button", { name: "Retry and send" }).click();
+    await page.locator(".chat-user", {hasText:"Review my screen recording"}).last().waitFor();
     expect((await client.call("snapshots.list", { session: chat.id })).map((s) => s.kind)).toEqual(["video"]);
     await eventually("the recording in the bar", async () => (await bar.locator(".snap-chip").count()) === 1);
     expect(await calls()).toEqual(expect.arrayContaining(["overlay", "draw", "shoot", "read", "discard", "record", "stop"]));
 
     const reads = (await calls()).filter((name) => name === "read").length;
-    await bar.getByRole("button", {name: "Record for agent"}).click();
+    await bar.getByRole("button", {name: "Record", exact:true}).click();
     await bar.getByText("Discard recording").waitFor();
     await page.keyboard.press("Control+Shift+S");
     const recording = page.getByRole("toolbar", {name:"Recording in progress"});
@@ -2105,6 +2223,63 @@ describe("Saturn desktop", () => {
     expect(existsSync(join(home, "state", "tmp", chat.id, "snapshots", "rec-2.mp4"))).toBe(true);
   });
 
+  it("sends a recording as the first message, without a timer or placeholder prompt", async () => {
+    const tab = await page.context().newPage();
+    tab.setDefaultTimeout(6000);
+    const existing = new Set((await sessions()).map(s => s.id));
+    try {
+      await tab.goto(page.url());
+      await tab.getByRole("button", { name: /^New thread/ }).first().click();
+      const composer = tab.getByRole("region", { name: "New thread" });
+      await composer.getByRole("button", {name:"Agent and model"}).click();
+      await composer.getByRole("group", {name:"Agents"}).getByRole("menuitemradio", {name:"fake",exact:true}).click();
+      await composer.getByRole("menuitemradio", {name:"fake default"}).click();
+      await composer.getByRole("button", {name:"Agent and model"}).click();
+      await composer.getByRole("radio", {name:"Chat"}).click();
+      const paste = async (label: string) => {
+        const input = tab.getByRole("textbox", { name: label, exact: true });
+        await input.fill("here  there");
+        await input.evaluate(el => {
+          (el as HTMLTextAreaElement).setSelectionRange(5,6);
+          const data = new DataTransfer();
+          const canvas = document.createElement("canvas");
+          const bytes = Uint8Array.from(atob(canvas.toDataURL().split(",")[1]), c => c.charCodeAt(0));
+          data.items.add(new File([bytes], "image.png", {type:"image/png"}));
+          el.dispatchEvent(new ClipboardEvent("paste", {clipboardData:data, bubbles:true, cancelable:true}));
+        });
+        expect(await input.inputValue()).toBe("here 🖼 image.png there");
+        await tab.getByRole("button", {name:"Remove image.png"}).click();
+        expect(await input.inputValue()).toBe("here there");
+        await input.fill("");
+      };
+      await paste("Prompt");
+      await composer.getByRole("button", {name:"Record", exact:true}).click();
+      const bar = tab.getByRole("toolbar", { name: "Snapshots" });
+      await bar.getByLabel("Window or screen to capture").selectOption("0xfeed");
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").count()).toBe(0);
+      await paste("Message");
+      await bar.getByLabel("Mic").check();
+      await tab.clock.install();
+      const record = bar.getByRole("button", {name:"Record", exact:true});
+      await record.click();
+      await tab.getByText("Cancel recording").click();
+      await tab.clock.fastForward(1100);
+      await record.click();
+      await tab.clock.runFor(3200);
+      await bar.getByText("Discard recording").waitFor();
+      await tab.clock.fastForward(3700000);
+      await bar.getByRole("button", {name:/Stop 61:/}).click();
+      await tab.locator(".chat:not(.hidden) .chat-assistant", {hasText:"Review my screen recording"}).waitFor();
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").count()).toBe(1);
+      expect(await tab.locator(".chat:not(.hidden) .chat-user").innerText()).toContain("Microphone signal was too low");
+    } finally {
+      await tab.close();
+      for (const s of await sessions()) {
+        if (!existing.has(s.id) && s.title === "Screen recording") await client.call("sessions.settle", {id:s.id});
+      }
+    }
+  });
+
   it("draws on the capture overlay only in draw mode, and hides the frame for a capture", async () => {
     const o = await browser.newPage({ viewport: { width: 400, height: 300 } });
     await o.addInitScript(() => {
@@ -2121,18 +2296,18 @@ describe("Saturn desktop", () => {
         for (let i = 0; i < d.length; i += 4) if (d[i]! > 200 && d[i + 3]! > 90) n++;
         return n;
       });
-    const drag = async () => {
+    const drag = async (button: "left" | "middle" = "left") => {
       await o.mouse.move(50, 150);
-      await o.mouse.down();
+      await o.mouse.down({button});
       await o.mouse.move(200, 150, { steps: 5 });
       await o.mouse.move(350, 160, { steps: 5 });
-      await o.mouse.up();
+      await o.mouse.up({button});
     };
     await drag();
     expect(await red()).toBe(0);
     await o.evaluate(() => window.__overlay!({ draw: true, tool: "pen", color: "#ff0000", width: 8 }));
     expect(await o.locator(".frame").isVisible()).toBe(true);
-    await drag();
+    await drag("middle");
     const drawn = await red();
     expect(drawn).toBeGreaterThan(500);
     await o.evaluate(() => window.__overlay!({ bare: true }));
@@ -3123,7 +3298,8 @@ describe("Saturn desktop", () => {
     git("checkout","-qb","cache");
     writeFileSync(file,"export const size = 8;\nexport const cache = new Map();\n");
     writeFileSync(join(project,"src/options.ts"),"export const enabled = true;\n");
-    git("add","src/options.ts");
+    for (let i=0;i<300;i++) writeFileSync(join(project,"z"+i+".txt"),"extra file");
+    git("add",".");
     git("-c","user.name=t","-c","user.email=t@t","commit","-qam","Add cache");
     const sha=git("rev-parse","HEAD");
     const patch=git("diff","main...HEAD");
@@ -3220,6 +3396,8 @@ describe("Saturn desktop", () => {
       await review.getByRole("button",{name:"Open in Saturn"}).click();
       const editor=page.getByRole("region",{name:"Session editor"});
       await editor.getByText("1 viewed").waitFor();
+      await editor.getByText("302 files").waitFor();
+      await editor.getByText("+export const cache = new Map();",{exact:true}).waitFor();
       await editor.locator(".review-diff").focus();
       await page.keyboard.press("G");
       await editor.locator(".vim-line[data-kind=add]").waitFor();
@@ -3324,6 +3502,11 @@ it("applies project skill switches and starts newly discovered skills disabled",
   };
   create("sample-saturn");
   const sample=(await client.call("skills.list",{})).skills.find(s=>s.name==="sample-saturn")!;
+  const doc = await client.call("skills.document",{path:sample.path});
+  const update = {path:sample.path,revision:doc.revision,text:doc.text+"Updated skill"};
+  await client.call("skills.document",update);
+  expect(readFileSync(sample.path,"utf8")).toBe(update.text);
+  await expect(client.call("skills.document",update)).rejects.toThrow("changed on disk");
   await client.call("skills.list",{paths:[sample.path],enabled:true});
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByRole("navigation",{name:"Settings"}).getByRole("button",{name:"Skills"}).click();

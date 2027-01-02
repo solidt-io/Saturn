@@ -17,7 +17,7 @@ import { openEditorWindow, setReviewTarget } from "../editors.ts";
 
 const COLUMNS: { kind: ForgeItem["kind"]; title: string; empty: string }[] = [
   { kind: "review", title: "Review requested", empty: "No reviews waiting on you" },
-  { kind: "pr", title: "Your pull requests", empty: "No open pull requests" },
+  { kind: "pr", title: "Authored", empty: "No open pull requests" },
   { kind: "issue", title: "Issues assigned", empty: "Nothing assigned to you" },
 ];
 
@@ -55,31 +55,6 @@ function sessionFor(repo: ForgeRepo, branch: string | null): string | null {
     .filter((x) => !x.archived && x.projectId === repo.projectId && x.branch === branch)
     .sort((a, b) => b.lastActivity - a.lastActivity)[0];
   return s?.id ?? null;
-}
-
-async function open(it: ForgeItem, mode: "review"): Promise<void> {
-  const r = await attempt(call("forge.open", { forge: it.forge, repo: it.repo, number: it.number, mode }));
-  if (!r) return;
-  setSt("sessions", r.session.id, r.session);
-  openSession(r.session.id);
-  if (r.note) toast(r.note);
-
-  setSt({
-    seed: {
-      projectId: r.projectId,
-      branch: r.branch,
-      agent: null,
-      model: null,
-      prompt: [
-        `Review pull request #${it.number} "${it.title}" by ${it.author ?? "unknown"} (${it.url}).`,
-        `The branch ${r.branch} is checked out here; the diff against ${it.base ?? "the base branch"} is attached.`,
-        "Read the changed code in context and run the tests if that helps. List your findings with file:line, most important first: bugs, then risky changes, then smaller remarks.",
-        "Do not push, comment on the pull request or change files.",
-      ].join("\n"),
-      attachments: r.diffFile ? [{ kind: "file", label: `diff #${it.number}`, value: r.diffFile }] : [],
-    },
-    composer: true,
-  });
 }
 
 async function approve(it: ForgeItem): Promise<void> {
@@ -126,13 +101,14 @@ function Row(p: { it: ForgeItem; on: boolean; pick(): void }) {
     >
       <span class="frow-line">
         <span class="frow-title">{p.it.title}</span>
+        <Show when={p.it.additions != null}><span class="plus">+{p.it.additions}</span><span class="minus">−{p.it.deletions}</span></Show>
         <span class="frow-age">{ago(p.it.updatedAt)}</span>
       </span>
       <span class="frow-line">
         <span class="session-meta">
           {p.it.repo} #{p.it.number}
-          {p.it.author && p.it.kind !== "pr" ? ` · ${p.it.author}` : ""}
-          {p.it.draft ? " · draft" : ""}
+          {p.it.author ? ` · ${p.it.author}` : ""}
+          {p.it.draft ? " · Draft" : p.it.review === "approved" ? " · Approved" : p.it.review === "changes" ? " · Changes requested" : ""}
         </span>
         <CiDot ci={p.it.ci} />
       </span>
@@ -188,11 +164,25 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
     () => call("forge.detail", ref),
   );
   const [code, setCode] = createSignal(tab() === "code");
+  const [page, setPage] = createSignal(0);
   const [diff, { refetch: retry }] = createResource(
-    () => (code() && !issue() ? it().updatedAt + ":" + st.forge?.fetchedAt : false),
-    () => call("forge.patch", ref),
+    () => (code() && !issue() ? page()+":"+it().updatedAt + ":" + st.forge?.fetchedAt : false),
+    async () => {
+      if (page()) return call("forge.patch",{...ref,page:page()});
+      try { return await call("forge.patch",ref); }
+      catch (err) {
+        if (!/HTTP 406|diff exceeded|maximum number of files/i.test(String(err))) throw err;
+        setPage(1);
+        return "";
+      }
+    },
   );
   const data = () => (detail.error ? undefined : detail());
+  function draftReview() {
+    if (busy() || !p.repo.projectId) return;
+    setSt({seed:{projectId:p.repo.projectId, branch:it().fork ? null : it().branch,
+      agent:null,model:null,attachments:[],prompt:"Review "+it().url+" ("+it().title+"). Verify the PR head before reviewing. Discuss findings with me here. Do not edit files or post to GitHub."}, composer:true});
+  }
   async function workspace(file?: string, line?: number) {
     if (busy()) return;
     setBusy(true);
@@ -212,6 +202,7 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
     setReviewTarget({
       id: session.id,
       item: source,
+      base:result.base,
       head,
       diff,
       dirty,
@@ -257,13 +248,15 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
         { key: "m", label: "Commits", run: () => showTab("commits") },
       );
       if (data()) list.push({ key: "r", label: "Manage reviewers", run: manageReviewers });
-      if (local()) list.push({ key: "o", label: "Open in Saturn", run: () => void workspace() });
+      if (local()) list.push(
+        { key: "o", label: "Open in Saturn", run: () => void workspace() },
+        { key: "a", label: "Review with agent", run: draftReview },
+      );
     }
     return list;
   });
   const navigate = (e: KeyboardEvent) => {
     if (
-      !keyboard() ||
       e.defaultPrevented ||
       e.metaKey ||
       e.altKey ||
@@ -278,7 +271,12 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
     )
       return;
     if (e.target !== document.body && !e.target.closest(".review-page")) return;
-    if (current() === "code" && !e.target.closest(".review-inbox")) return;
+    if (local() && !issue() && e.altKey === false && e.ctrlKey && e.shiftKey && ["e","a"].includes(e.key.toLowerCase())) {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key.toLowerCase()==="e") void workspace(); else draftReview();
+      return;
+    }
+    if (!keyboard() || (current() === "code" && !e.target.closest(".review-inbox"))) return;
     if (commands.handle(e)) return;
     const scroll = pane.querySelector(".review-scroll");
     if (e.ctrlKey) {
@@ -356,11 +354,11 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
                 </button>
               }
             >
-              <button class="btn primary" disabled={busy()} onClick={() => void workspace()}>
+              <button class="btn primary" title="Review in editor (Ctrl+Shift+E)" disabled={busy()} onClick={() => void workspace()}>
                 <Icon name="pencil" size={14} />
                 {busy() ? "Opening…" : "Open in Saturn"}
               </button>
-              <button class="btn" onClick={() => void open(it(), "review")}>
+              <button class="btn" title="Prepare a private chat draft (Ctrl+Shift+A)" onClick={draftReview}>
                 Review with agent
               </button>
               <Show when={session()}>
@@ -420,6 +418,8 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
                     <div class="review-meta">
                       <strong>{it().author}</strong> updated {ago(it().updatedAt)}
                     </div>
+                    <div class="review-meta">Reviewers · {d().reviewers?.map(r=>r.login).join(", ") || "None"}</div>
+                    <div class="review-meta">Labels · {it().labels?.join(", ") || "None"}</div>
                     <Show when={d().body} fallback={<p class="muted">No description provided.</p>}>
                       {(body) => <Markdown text={body()} />}
                     </Show>
@@ -478,6 +478,13 @@ function Detail(p: { it: ForgeItem; repo: ForgeRepo }) {
       </Show>
       <Show when={code() && !issue()}>
         <div class="review-code" classList={{ hidden: current() !== "code" }}>
+          <Show when={page()}>
+            <div class="review-meta">
+              <button class="btn" disabled={diff.loading || page()===1} onClick={()=>setPage(page()-1)}>Previous</button>
+              File page {page()} · GitHub shows up to 3,000 files. Some patches may be omitted.
+              <button class="btn" disabled={diff.loading || !!diff.error || page()===60 || (diff()?.match(/^diff --git /gm)?.length ?? 0)<50} onClick={()=>setPage(page()+1)}>Next</button>
+            </div>
+          </Show>
           <Show
             when={!diff.error}
             fallback={
@@ -513,6 +520,7 @@ export function ForgeView() {
   onMount(() => void refresh());
   const repos = () => st.forge?.repos ?? [];
   const scoped = () => repos().find((r) => key(r) === scope());
+  const [order,setOrder] = createSignal("updated");
   const items = createMemo(() => {
     const text = query().trim().toLowerCase();
     return (st.forge?.items ?? [])
@@ -523,9 +531,10 @@ export function ForgeView() {
             filter() === i.kind ||
             (filter() === "needs" &&
               (i.kind === "review" || (i.kind === "pr" && (i.ci === "failure" || i.review === "changes"))))) &&
-          (i.repo + " #" + i.number + " " + i.title + " " + i.author + " " + i.branch).toLowerCase().includes(text),
+          (i.repo + " #" + i.number + " " + i.title + " " + i.author + " " + i.branch + " " + (i.labels??[]).join(" ")).toLowerCase().includes(text),
       )
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort((a,b) => order()==="old" ? a.updatedAt-b.updatedAt : order()==="size" ?
+          (b.additions??0)+(b.deletions??0)-(a.additions??0)-(a.deletions??0) : b.updatedAt-a.updatedAt);
   });
   const item = () => items().find((i) => itemKey(i) === selected()) ?? items()[0];
   const repo = () => repos().find((r) => r.forge === item()?.forge && r.name === item()?.repo);
@@ -567,7 +576,7 @@ export function ForgeView() {
           <input
             type="search"
             aria-label="Search forge"
-            placeholder="Search pull requests and issues"
+            placeholder="Search title, #number, author or label"
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
           />
@@ -580,6 +589,9 @@ export function ForgeView() {
                 </option>
               )}
             </For>
+          </select>
+          <select aria-label="Sort reviews" onChange={e=>setOrder(e.currentTarget.value)}>
+            <option value="updated">Sort · Recently updated</option><option value="old">Oldest update</option><option value="size">Largest diff</option>
           </select>
           <Segmented
             label="Filter"

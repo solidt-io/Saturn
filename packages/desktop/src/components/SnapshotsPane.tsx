@@ -76,20 +76,6 @@ export function SnapshotsPane() {
             ]}
           />
         </Row>
-        <Row label="Stop after" hint="Automatic stop time. Video uploads support up to 8 GiB.">
-          <Segmented<string>
-            label="Stop a recording after"
-            value={n(prefs().snap_limit)}
-            onChange={(v) => set({ snap_limit: Number(v) })}
-            options={[
-              { id: "1", label: "1 min" },
-              { id: "5", label: "5 min" },
-              { id: "15", label: "15 min" },
-              { id: "30", label: "30 min" },
-              { id: "60", label: "60 min" },
-            ]}
-          />
-        </Row>
       </div>
       <h2 class="label">Drawing</h2>
       <div class="group">

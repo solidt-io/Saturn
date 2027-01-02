@@ -3,7 +3,18 @@ import type { ChatItem } from "@saturn/protocol";
 
 const planInstruction="Plan only. Inspect without editing files or running commands. Ask for clarification if needed. Return a proposed Markdown plan with a title, implementation steps and tests. Wait for explicit approval before implementing.\n\n";
 export function visiblePrompt(text:string) {
-  return text.startsWith(planInstruction)?text.slice(planInstruction.length):text;
+  const body = text.startsWith(planInstruction) ? text.slice(planInstruction.length) : text;
+  // Providers can echo the daemon's skill catalogue into persisted user turns.
+  // Match only the generated preamble, never a mention in the user's own text.
+  const end = body.indexOf("\n\n");
+  if (end < 0) return body;
+  const lines = body.slice(0, end).split("\n");
+  const disabled = lines[0].startsWith("Do not load these disabled skill files: [");
+  if (disabled) lines.shift();
+  if (!lines.length && disabled) return body.slice(end + 2);
+  if (lines.shift() !== "Saturn skills available for this turn. Read the corresponding SKILL.md when requested or relevant:" ||
+      !lines.length || !lines.every(line => /^(?:Requested )?\[".*",".*\/SKILL\.md"\]$/.test(line))) return body;
+  return body.slice(end + 2);
 }
 
 interface ComposerPromptHistoryEntry {

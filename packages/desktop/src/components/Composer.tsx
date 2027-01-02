@@ -1,3 +1,4 @@
+import { canCapture, openSnapshots, snap } from "../snapshots.ts";
 import {useImageSend} from "./HeldSend.tsx";
 import { promptMenu } from "./PromptMenu.tsx";
 import { defaultModel } from "../favorites.ts";
@@ -16,7 +17,7 @@ import { DEFAULT_ACCESS } from "@saturn/protocol";
 import type { Access, Attachment, Effort, Project, SessionView } from "@saturn/protocol";
 import { activeSession, agentsOf, attempt, call, callOn, connOf, currentProject, machineName, machineOf, openSession, setSt, st, toast } from "../state.ts";
 import type { ComposerSeed } from "../state.ts";
-import { IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
+import { pasteAtCaret, IMAGE_TYPES, PendingStrip, usePending } from "./Images.tsx";
 import { FileChips, usePendingFiles } from "./Files.tsx";
 import { Segmented } from "../ui/Segmented.tsx";
 import { Popover } from "../ui/Popover.tsx";
@@ -177,7 +178,7 @@ export function Composer() {
   };
   const [view, setView] = createSignal<SessionView>(seed?.workspaceId || prefs().new_session !== "fixed" ? "chat" : last?.view ?? "chat");
   const [access, setAccess] = createSignal<Access>(sideChat ? "readonly" : DEFAULT_ACCESS);
-  const images = usePending();
+  const images = usePending(edit => setPrompt(edit));
   const intake=useImageSend(images);
   const preparing=intake.preparing;
   const docs = usePendingFiles();
@@ -399,14 +400,17 @@ export function Composer() {
   const duplicate = () => also().some(t=>same(t,currentTarget()));
   const targetName = (t:Target) => [t.agent, t.model||"default", t.effort].filter(Boolean).join(" · ");
   createEffect(on([projectId,canCompare],()=>setAlso([])));
-  const ready = () => !restoring() && !preparing() && !busy() && !duplicate() && (!automatic() || (!!base() && hosts().length > 0)) && !!agentDef() && (!sideChat || (asChat() && ["codex","claude","pi"].includes(agentDef()?.chat ?? ""))) && !!projectId() && (!!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
-  const start = async () => {
+  const ready = (recording = false) => !restoring() && !preparing() && !busy() && !duplicate() && (!automatic() || (!!base() && hosts().length > 0)) && !!agentDef() && (!sideChat || (asChat() && ["codex","claude","pi"].includes(agentDef()?.chat ?? ""))) && !!projectId() && (recording || !!prompt().trim() || (asChat() && images.list().length > 0) || docs.list().length > 0);
+  const canRecord = () => asChat() && !sideChat && !planning() && !also().length && !snap.recording && !snap.working &&
+    !prompt().trim() && !images.list().length && !docs.list().length && !extra().length;
+  const start = async (recording = false) => {
+    if (recording && !canRecord()) return;
     if(intake.hold(()=>[projectId(),generation,agent(),model(),effort(),view(),workspace(),branch(),base(),auto(),
       access(),planning(),also(),prompt(),docs.list(),attachFails(),extra()],()=>void start()))return;
     const plan=planning();
     if(plan && (!canPlan() || also().some(t=>agents().find(a=>a.name===t.agent)?.chat==="acp"))) return toast("Choose Claude, Codex or Pi chat for plan mode.","error");
     const imgs = asChat() ? images.uploads() : [];
-    if (!ready()) return;
+    if (!ready(recording)) return;
     setBusy(true);
     const chosen = { agent: agent(), model: model(), effort: effort(), view: view() };
     const balance = automatic();
@@ -422,6 +426,7 @@ export function Composer() {
       model: chosen.model,
       effort: chosen.effort ?? undefined,
       prompt: prompt(),
+      ...(recording ? {recordingDraft:true} : {}),
       attachments: attachments(),
       ...(imgs.length ? { images: imgs } : {}),
       view: asChat() ? "chat" as const : "terminal" as const,
@@ -494,6 +499,7 @@ export function Composer() {
     sent();
     if (seed?.workspaceId) attach(seed.workspaceId, s.id, seed.split);
     else openSession(s.id);
+    if (recording) await openSnapshots(s.id);
   };
 
   const replaceDraft = (text:string) => {
@@ -567,7 +573,7 @@ export function Composer() {
             <Show when={sideChat}><p class="hint">Read-only side chat · Includes recent messages from the main thread. Select Codex, Claude or Pi. Use Handoff to send findings back.</p></Show>
             <intake.Banner/>
             <menu.Menu />
-            <Show when={rich()}><RichPrompt menu={menu} label="Prompt" value={prompt()} change={setPrompt} files={list=>addFiles([...list])} send={() => void start()} /></Show>
+            <Show when={rich()}><RichPrompt menu={menu} label="Prompt" value={prompt()} change={setPrompt} files={(list,insert) => asChat() ? images.paste(list,addFiles,insert) : addFiles([...list])} send={() => void start()} /></Show>
             <textarea
               style={{ display: rich() ? "none" : undefined }}
               ref={ta}
@@ -575,7 +581,7 @@ export function Composer() {
               rows={3}
               value={prompt()}
               aria-label="Prompt"
-              placeholder={asChat() ? "Ask anything, @ files, $ skills, / commands" : "Ask anything"}
+              placeholder={asChat() ? "Ask anything, # PRs, @ files, $ skills, / commands" : "Ask anything"}
               onInput={(e) => {
                 setPrompt(e.currentTarget.value);
                 menu.update();
@@ -591,7 +597,8 @@ export function Composer() {
                 const f = [...(e.clipboardData?.files ?? [])];
                 if (!f.length) return;
                 e.preventDefault();
-                addFiles(f);
+                if (asChat()) images.paste(e.clipboardData!.files, addFiles, value => pasteAtCaret(ta, value));
+                else addFiles(f);
               }}
             />
 
@@ -619,6 +626,10 @@ export function Composer() {
               <div class="ns-tools">
                 <PromptStash draft={prompt()} replace={replaceDraft} docs={docs} images={images} disabled={busy() || !asChat()}/>
                 <button type="button" class="format-toggle" aria-label="Rich text" title="Toggle rich text or Markdown source" aria-pressed={rich()} onClick={toggleRich}>Aa</button>
+                <Show when={canCapture() && canRecord()}>
+                  <button type="button" class="btn small" disabled={!ready(true)} onClick={() => void start(true)}
+                    title="Start a chat with a screen recording. Choose a window or display next.">Record</button>
+                </Show>
             <button class="ns-tool icon" onClick={() => picker.click()} aria-label="Attach files" title="Attach files (or paste or drop them)">
                   <Icon d={ICONS.attach} size={16} />
                 </button>
