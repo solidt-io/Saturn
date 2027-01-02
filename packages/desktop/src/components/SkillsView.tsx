@@ -1,15 +1,33 @@
-import { For, Show, createMemo, createResource, createSignal } from "solid-js";
+import { lazy, For, Show, createMemo, createResource, createSignal } from "solid-js";
 import type { SkillChange, SkillEntry } from "@saturn/protocol";
 import { callOn, currentProject, machineOf, st, toast } from "../state.ts";
 import { editWikiSkills } from "./WikiView.tsx";
 import { Toggle } from "./ThreadPane.tsx";
 
+import {Markdown} from "./Markdown.tsx";
+const DocumentEditor=lazy(()=>import("./DocumentEditor.tsx"));
 export function SkillsView() {
   const [host,setHost] = createSignal(machineOf(currentProject()?.id) ?? "");
   const [project,setProject] = createSignal("");
   const [query,setQuery] = createSignal("");
   const [folder,setFolder] = createSignal("");
   const [busy,setBusy] = createSignal(false);
+  const [doc,setDoc]=createSignal<{path:string;revision:string;text:string;readOnly:boolean}>();
+  const [text,setText]=createSignal("");
+  const [preview,setPreview]=createSignal(false);
+  async function edit(path:string, save=false) {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      const current=doc();
+      const result=await callOn(host()||null,"skills.document",{path,projectId:project()||undefined,...(save?{revision:current?.revision,text:text()}:{})});
+      setText(result.text);
+      setDoc({...result,path});
+      if (save) {toast("Skill saved"); void refetch();}
+      else setPreview(result.readOnly);
+    } catch (e) { toast(String(e),"error"); }
+    finally {setBusy(false);}
+  }
   const scope = createMemo(()=>({host:host() || null, projectId:project() || undefined}));
   const [data,{mutate,refetch}] = createResource(scope, s=>callOn(s.host,"skills.list",{projectId:s.projectId,visit:true}));
   async function change(values: SkillChange) {
@@ -67,7 +85,7 @@ export function SkillsView() {
             </Show>
             <Show when={rows().length}><div class="group">
               <For each={rows()}>{item=><div class="form-row">
-                <span class="form-label" title={item.path}>{item.name} <Show when={item.fresh}><b class="skill-new">New</b></Show>
+                <span class="form-label" title={item.path}><button class="linkish" onClick={()=>edit(item.path)}>{item.name}</button> <Show when={item.fresh}><b class="skill-new">New</b></Show>
                   <small>{item.description || item.path}</small>
                 </span>
                 <Show when={item.override}><button class="linkish" onClick={()=>toggle([item],null)}>Reset</button></Show>
@@ -78,5 +96,17 @@ export function SkillsView() {
         }}</For>
       </Show>
     </fieldset>
+    <Show when={doc()}>{file=><dialog class="skill-dialog" ref={el=>queueMicrotask(()=>el.showModal())} onCancel={e=>{e.preventDefault(); if (!busy() && (text()===file().text || confirm("Discard skill edits?"))) setDoc(undefined);}}>
+      <div class="editor-tools"><code class="grow">{file().path}</code>
+        <Show when={!file().readOnly} fallback="Read only">
+          <button class="btn" onClick={()=>setPreview(!preview())}>{preview()?"Source":"Preview"}</button>
+          <button class="btn primary" disabled={busy() || text()===file().text} onClick={()=>edit(file().path,true)}>Save</button>
+        </Show>
+        <button class="btn" disabled={busy()} onClick={()=>{if (text()===file().text || confirm("Discard skill edits?")) setDoc(undefined);}}>Close</button>
+      </div>
+      <Show when={preview()} fallback={<DocumentEditor path={file().path} visible={true} text={text()} change={setText} preview={()=>setPreview(true)} save={()=>void edit(file().path,true)}/>}>
+        <div class="md-reading"><Markdown text={text()}/></div>
+      </Show>
+    </dialog>}</Show>
   </>;
 }

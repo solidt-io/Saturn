@@ -142,5 +142,6 @@ export function settleRun(config: string): string | null {
 }
 
 export function wikiPath(config: string): string | null {
-  return tableString(config, "wiki", "path");
+  const path = tableString(config, "wiki", "path");
+  return path?.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
 }

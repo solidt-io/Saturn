@@ -1,3 +1,4 @@
+import { checkFile } from "./diagnostics.ts";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -18,7 +19,7 @@ function git(cwd: string, args: string[]): string {
   return execFileSync(
     "git",
     ["--no-lazy-fetch", "--literal-pathspecs", ...args],
-    { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    { cwd, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
   );
 }
 
@@ -54,6 +55,8 @@ export class WorkspaceService {
 
   supports(method: string): boolean {
     return (
+      method === "editor.check" ||
+      method === "editor.tools" ||
       method === "editor.list" ||
       method === "editor.read" ||
       method === "editor.save" ||
@@ -64,6 +67,7 @@ export class WorkspaceService {
   }
 
   async handle(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (method === "editor.tools") return ["nvim","texlab","nil","nixd","typescript-language-server","yaml-language-server","vscode-json-language-server","lua-language-server","rust-analyzer","pyright-langserver","ruff","biome","eslint","chktex"].map(name=>({name,path:Bun.which(name)}));
     if (method === "workspace.transfer") return await handleTransfer(this.catalog, params);
     if (method === "sessions.changes") {
       const session = this.catalog.session(String(params.id ?? ""));
@@ -75,6 +79,11 @@ export class WorkspaceService {
     const session = this.catalog.session(String(params.sessionId ?? ""));
     const path = String(params.path ?? "");
     switch (method) {
+      case "editor.check": {
+        const file=inside(session.cwd,resolve(session.cwd,path));
+        if(!statSync(file).isFile() || typeof params.text!=="string" || params.text.length>LIMIT) throw new Error("Invalid file");
+        return checkFile(session.cwd,file,params.text);
+      }
       case "editor.list":
         return this.list(session.cwd, path);
       case "editor.read":
@@ -154,7 +163,7 @@ export class WorkspaceService {
           query,
           ".",
         ],
-        { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+        { cwd, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
       );
     } catch (error) {
       const status = (error as { status?: number }).status;
@@ -162,7 +171,7 @@ export class WorkspaceService {
         output = execFileSync(
           "git",
           ["grep", "-I", "-n", "-z", "-F", "-i", "--untracked", "--exclude-standard", "-e", query, "--", "."],
-          { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+          { cwd, maxBuffer: 32 * 1024 * 1024, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
         );
       }
     }

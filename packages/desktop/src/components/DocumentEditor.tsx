@@ -1,3 +1,4 @@
+import {editorOptions} from "../editorOptions.ts";
 import { getCM, Vim } from "@replit/codemirror-vim";
 import { createLeader } from "./Leader.tsx";
 import { keyboard } from "../vimMode.ts";
@@ -47,7 +48,7 @@ export default function DocumentEditor(p: {
   });
   createEffect(
     on(
-      keyboard,
+      [keyboard,editorOptions],
       () => {
         if (view) updateMode(view);
       },

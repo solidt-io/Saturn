@@ -23,7 +23,7 @@ const home = join(root, "home");
 const repo = join(root, "demo");
 const env = {
   ...process.env,
-  SATURN_WHISPER_MODEL: "test-model",
+  SATURN_WHISPER_MODEL: join(root, "test-model"),
   SATURN_E2E_FORGE:"fixture",
   PATH: root + ":" + process.env.PATH,
   SATURN_HOME: home,
@@ -86,6 +86,7 @@ async function scrollback(id: string, text: string): Promise<void> {
 
 beforeAll(async () => {
   requireBinaries(saturnd);
+  writeFileSync(join(root, "test-model"), "fixture");
   writeFileSync(join(root, "whisper-cli"), '#!/bin/sh\ntest "$1" = "--no-timestamps" && test -s "$7" && { test "$5" = "da" && echo dansk && exit 0; true; } && echo "denne knap"\n', { mode: 0o755 });
   if (!existsSync(join(dist, "index.html"))) throw new Error("No built UI. Run `bun run --filter @saturn/desktop build:renderer` first.");
   mkdirSync(join(home, "config"), { recursive: true });
@@ -271,6 +272,10 @@ describe("Saturn desktop", () => {
       expect(await tab.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight)).toBe(true);
       await tab.getByRole("button", {name:"Arrow"}).click();
       expect(await tab.title()).toBe("tool:arrow");
+      await tab.keyboard.press("Escape");
+      expect(await tab.title()).toBe("interact");
+      await tab.getByRole("button",{name:"Preview"}).click();
+      expect(await tab.title()).toBe("preview");
       await tab.getByRole("button", {name:/Stop/}).click();
       expect(await tab.title()).toBe("stop");
     } finally { await tab.close(); }
@@ -278,16 +283,16 @@ describe("Saturn desktop", () => {
 
   it("retains task navigation and keeps Usage in the footer", async () => {
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
-    await page.locator(".sidebar-foot").getByRole("button", {name:"Usage", exact:true}).click();
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
     await page.getByLabel("Usage environment").waitFor();
-    await page.locator(".navlink", {hasText:"Tasks"}).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     await page.locator(".task-nav").waitFor();
     await page.keyboard.press("Escape");
     await page.locator(".project-name", {hasText:"demo"}).waitFor();
   });
 
   it("creates and switches task projects without a pre-existing repository", async () => {
-    await page.locator(".navlink", {hasText:"Tasks"}).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     const picker=page.getByRole("button",{name:/^Switch project,/});
     await picker.click();
     await page.getByRole("dialog",{name:"Switch project"}).getByRole("button",{name:"New project"}).click();
@@ -317,7 +322,7 @@ describe("Saturn desktop", () => {
       expect(await page.getByRole("button",{name:"Use Mint"}).getAttribute("aria-pressed")).toBe("true");
       await page.keyboard.press("Escape");
       await page.locator(".project-name",{hasText:"Launch checklist"}).waitFor();
-      await page.locator(".navlink", {hasText:"Tasks"}).click();
+      await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
       await page.getByRole("button",{name:"Switch project, Launch checklist"}).waitFor();
       await picker.click();
       await page.getByRole("dialog",{name:"Switch project"}).getByRole("button",{name:"demo",exact:true}).click();
@@ -349,7 +354,7 @@ describe("Saturn desktop", () => {
         refs.push(ref);
       }
       await client.call("board.update", { ref: refs[3], status: "done" });
-      await page.locator(".navlink", { hasText: "Tasks" }).click();
+      await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
       await page.getByRole("button",{name:/^Switch project,/}).click();
       await page.getByRole("dialog",{name:"Switch project"}).getByRole("button",{name:"demo",exact:true}).click();
       await page.getByRole("button", { name: "Add to Doing" }).click();
@@ -460,6 +465,9 @@ describe("Saturn desktop", () => {
     const mode = editor.getByRole("status", { name: "Vim mode" });
     const checkMode = (name: string) => mode.filter({ hasText: new RegExp("^" + name + "$") }).waitFor();
     await checkMode("NORMAL");
+    await page.keyboard.type("100");
+    await editor.locator(".vim-status kbd",{hasText:"100"}).waitFor();
+    await page.keyboard.press("Escape");
     for (const [key, label] of [
       ["i", "INSERT"],
       ["v", "VISUAL"],
@@ -478,7 +486,7 @@ describe("Saturn desktop", () => {
       await checkMode("NORMAL");
     }
     const changeVim = async (enabled: boolean) => {
-      await page.getByRole("button", { name: "Settings" }).click();
+      await page.getByRole("button", { name: "Settings", exact:true }).click();
       const nav = page.getByRole("navigation", { name: "Settings" });
       await nav.getByRole("button", { name: "Keyboard" }).click();
       await page.getByRole("switch", { name: "Vim mode" }).setChecked(enabled);
@@ -578,6 +586,32 @@ describe("Saturn desktop", () => {
     await page.getByRole("button", { name: "Editor", exact: true }).click();
   });
 
+  it("previews Markdown, expands math and quotes a Vim selection",async()=>{
+    await page.keyboard.press("Control+Alt+e");
+    writeFileSync(join(repo,"math.md"),"# Math\n\n");
+    const editor=page.getByRole("region",{name:"Session editor"});
+    await editor.getByLabel("File path").fill("math.md");
+    await editor.getByRole("button",{name:"Open",exact:true}).click();
+    const source=editor.getByRole("textbox",{name:"Text of math.md"});
+    await source.focus();
+    await page.keyboard.press("G");
+    await page.keyboard.press("i");
+    await page.keyboard.type("dmx=2");
+    await page.keyboard.press("Escape");
+    await editor.getByRole("button",{name:"Preview",exact:true}).click();
+    expect(await source.innerText()).toContain("$$\nx=2\n$$");
+    await editor.locator(".md-reading .katex").first().waitFor();
+    await editor.getByRole("button",{name:"Source",exact:true}).click();
+    await source.focus();
+    await page.keyboard.press("V");
+    await editor.locator(".code-pop").getByText("Comment").click();
+    await editor.getByPlaceholder("Comment on selection").fill("Explain the equation");
+    await editor.locator(".code-pop button",{hasText:"Cancel"}).click();
+    await editor.getByRole("button",{name:"Save",exact:true}).click();
+    await page.keyboard.press("Control+Alt+e");
+    await page.keyboard.press("Escape");
+  });
+
   it("compares CPU and available RAM over time in Environments", async () => {
     for (const dir of [home, odinHome]) {
       const db = new Database(join(dir, "state", "saturn.db"), {readwrite:true});
@@ -593,7 +627,7 @@ describe("Saturn desktop", () => {
         })();
       } finally { db.close(); }
     }
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     await page.getByRole("navigation", {name:"Settings"}).getByRole("button", {name:"Environments"}).click();
     const history = page.getByRole("region", {name:"Resource history"});
     await history.getByRole("img", {name:"CPU · e2e"}).waitFor();
@@ -607,13 +641,13 @@ describe("Saturn desktop", () => {
   });
 
   it("hosts issues from Settings and edits a labeled ticket on the board", async () => {
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Environments" }).click();
     await page.getByRole("region", {name:"Resource history"}).getByRole("img", {name:"CPU · odin"}).waitFor();
     await page.getByLabel("Host on this machine").click();
     await page.getByLabel("Organization", { exact: true }).waitFor();
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "General" }).click();
-    await page.locator(".navlink", { hasText: "Tasks" }).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     await page.locator(".task-nav").getByRole("button", { name: "Docs", exact: true }).click();
     await page.getByRole("button", { name: "New page", exact: true }).click();
     await page.getByLabel("Page title").fill("Personal handbook");
@@ -674,7 +708,7 @@ describe("Saturn desktop", () => {
   });
 
   it("saves static designs, intent and pen strokes without executing markup",async()=>{
-    await page.locator(".navlink",{hasText:"Tasks"}).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     expect(await page.getByRole("button",{name:"Design canvas"}).count()).toBe(0);
     await page.keyboard.press("Escape");
     await page.getByRole("button",{name:"Design canvas"}).click();
@@ -745,7 +779,7 @@ describe("Saturn desktop", () => {
   });
 
   it("moves, scales, saves and reloads visual components", async () => {
-    await page.locator(".navlink",{hasText:"Tasks"}).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     await page.keyboard.press("Escape");
     await page.getByRole("button",{name:"Design canvas"}).click();
     const projectId = await page.getByLabel("Design project").inputValue();
@@ -957,7 +991,7 @@ describe("Saturn desktop", () => {
 
   it("counts the chat's turns and tokens on the Usage page", async () => {
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
-    await page.locator(".sidebar-foot").getByRole("button", { name: "Usage", exact: true }).click();
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
     const environment = page.getByLabel("Usage environment");
     const remote = page.locator(".spend-table tbody tr").filter({has: page.getByRole("cell", { name: "m", exact: true })});
     await remote.waitFor();
@@ -977,17 +1011,19 @@ describe("Saturn desktop", () => {
     const model = page.getByLabel("Usage model");
     await model.selectOption({ index: 1 });
     expect(await model.inputValue()).not.toBe("");
-    await page.getByRole("radio", { name: "7 days" }).click();
+    await page.getByRole("radio", { name: "7d" }).click();
     await page.keyboard.press("Control+Shift+4");
-    expect(await page.getByRole("radio", { name: "90 days" }).getAttribute("aria-checked")).toBe("true");
+    expect(await page.getByRole("radio", { name: "90d" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("Control+Shift+1");
-    expect(await page.getByRole("radio", { name: "24 hours" }).getAttribute("aria-checked")).toBe("true");
+    expect(await page.getByRole("radio", { name: "24h" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("c");
     expect(await page.getByRole("radio", { name: "Cost" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("t");
     expect(await page.getByRole("radio", { name: "Tokens" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("l");
-    await page.getByRole("radio", { name: "7 days" }).click();
+    expect(await page.getByRole("radio", { name: "Limits" }).getAttribute("aria-checked")).toBe("true");
+    await page.getByRole("radio", { name: "Usage", exact:true }).click();
+    await page.getByRole("radio", { name: "7d" }).click();
     await page.getByRole("radio", { name: "Cost" }).click();
     await page.locator(".usage-prices summary").click();
     const prices = page.locator(".usage-prices form", { hasText: "fake-model" });
@@ -1000,7 +1036,7 @@ describe("Saturn desktop", () => {
     await environment.selectOption("");
     await page.getByRole("radio", { name: "Compute" }).click();
     await page.locator(".group-title", { hasText: "e2e" }).waitFor();
-    await page.getByRole("radio", { name: "Agents" }).click();
+    await page.getByRole("radio", { name: "Usage", exact:true }).click();
     await page.keyboard.press("Escape");
   });
 
@@ -1117,7 +1153,7 @@ describe("Saturn desktop", () => {
     await page.getByText("Discard", { exact: true }).click();
     expect(await box.inputValue()).toBe("Ret");
     await page.keyboard.press("Control+Alt+v");
-    await page.getByText("Stop dictation", { exact: true }).click();
+    await page.getByRole("button", { name: /^Stop \(\d+s\)$/ }).click();
     await eventually("dictation in draft", async () => (await box.inputValue()) === "Ret denne knap");
     await box.fill("");
   });
@@ -1305,8 +1341,9 @@ describe("Saturn desktop", () => {
   });
 
   it("shows settings in panes", async () => {
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     const nav = page.getByRole("navigation", { name: "Settings" });
+    await nav.getByRole("button", {name:"Appearance"}).click();
     await page.getByRole("radio", { name: "Dark" }).waitFor();
     await nav.getByRole("button", { name: "Providers" }).click();
     await page.locator(".provider-name", { hasText: "fake" }).waitFor();
@@ -1400,7 +1437,7 @@ describe("Saturn desktop", () => {
   });
 
   it("follows the Thread settings: send key and a queue while the agent works", async () => {
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Thread" }).click();
     const layout=page.locator(".row-editor");
     await layout.getByRole("button",{name:"Compact",exact:true}).click();
@@ -1414,7 +1451,7 @@ describe("Saturn desktop", () => {
     await page.getByRole("button",{name:"Project display"}).click();
     await page.getByRole("menuitem",{name:"Group by project"}).click();
     await page.locator(".projects .project-head").first().waitFor();
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     await page.getByRole("radio", { name: "Ctrl+Enter" }).click();
     await eventually("send_key in config.toml", async () => (await client.call("app.get", {})).send_key === "mod-enter");
     expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain('send_key = "mod-enter"');
@@ -2254,18 +2291,18 @@ describe("Saturn desktop", () => {
         for (let i = 0; i < d.length; i += 4) if (d[i]! > 200 && d[i + 3]! > 90) n++;
         return n;
       });
-    const drag = async () => {
+    const drag = async (button: "left" | "middle" = "left") => {
       await o.mouse.move(50, 150);
-      await o.mouse.down();
+      await o.mouse.down({button});
       await o.mouse.move(200, 150, { steps: 5 });
       await o.mouse.move(350, 160, { steps: 5 });
-      await o.mouse.up();
+      await o.mouse.up({button});
     };
     await drag();
     expect(await red()).toBe(0);
     await o.evaluate(() => window.__overlay!({ draw: true, tool: "pen", color: "#ff0000", width: 8 }));
     expect(await o.locator(".frame").isVisible()).toBe(true);
-    await drag();
+    await drag("middle");
     const drawn = await red();
     expect(drawn).toBeGreaterThan(500);
     await o.evaluate(() => window.__overlay!({ bare: true }));
@@ -2467,7 +2504,7 @@ describe("Saturn desktop", () => {
   });
 
   it("tracks a task on the board and sends a subtask to an agent", async () => {
-    await page.locator(".navlink", { hasText: "Tasks" }).click();
+    await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
     await page.getByRole("heading", { name: "Tasks" }).waitFor();
     await page.getByRole("button", { name: "New task" }).click();
     const form = page.getByRole("dialog", { name: "New task" });
@@ -2720,7 +2757,7 @@ describe("Saturn desktop", () => {
   });
 
   it("adds a machine in Environments and syncs settings to it", async () => {
-    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByRole("button", { name: "Settings", exact:true }).click();
     await page.getByRole("navigation", { name: "Settings" }).getByRole("button", { name: "Environments" }).click();
     const form = page.getByRole("form", { name: "Add a machine" });
     await form.getByLabel("Machine name").fill("loki");
@@ -2875,7 +2912,7 @@ describe("Saturn desktop", () => {
     expect(await page.locator(".app").getAttribute("data-sidebar")).toBe("right");
     expect(await page.locator(".app").getAttribute("data-tabs")).toBe("top");
 
-    await page.locator(".navlink", { hasText: "Hello" }).click();
+    await page.getByRole("button",{name:"Hello",exact:true}).first().click();
     await page.getByRole("heading", { name: "Plugin page" }).waitFor();
     await page.keyboard.press("Control+Shift+P");
     const search = page.getByRole("dialog", { name: "Command palette" }).getByLabel("Search");
@@ -2892,7 +2929,7 @@ describe("Saturn desktop", () => {
     await search.fill("Open Scratchpad pane");
     await search.press("Enter");
     expect(await notes.inputValue()).toBe("Keep me");
-    await page.locator(".navlink", {hasText:"Hello"}).click();
+    await page.getByRole("button",{name:"Hello",exact:true}).first().click();
     await page.keyboard.press("Escape");
     expect(await notes.inputValue()).toBe("Keep me");
 
@@ -2908,7 +2945,7 @@ describe("Saturn desktop", () => {
     expect(await notes.count()).toBe(0);
     expect(await page.locator("body").getAttribute("data-pane-disposed")).toBe("yes");
     expect(await page.locator('.slot[data-slot="statusbar"]').count()).toBe(0);
-    expect(await page.locator(".navlink", { hasText: "Hello" }).count()).toBe(0);
+    expect(await page.getByRole("button",{name:"Hello",exact:true}).first().count()).toBe(0);
     expect(readFileSync(join(home, "config", "config.toml"), "utf8")).toContain("enabled = []");
   });
 
@@ -2943,7 +2980,7 @@ describe("Saturn desktop", () => {
     await page.reload();
     await pin.locator(".dot").waitFor();
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
-    await page.locator(".sidebar-foot").getByRole("button", { name: "Usage", exact: true }).click();
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
     await pin.locator("button").first().click();
     await page.locator(".chat-user:visible", {hasText:"Target Linux"}).waitFor();
     await pin.getByLabel("Manage Release reviewer").click();
@@ -2982,7 +3019,7 @@ describe("Saturn desktop", () => {
     expect((await client.call("projects.list", {})).some((p) => p.id === thread.projectId)).toBe(false);
     expect(await page.locator(".project .srow", { hasText: "J.A.R.V.I.S" }).count()).toBe(0);
     expect(await page.locator(".navlink", {hasText:"Usage"}).count()).toBe(0);
-    await page.locator(".sidebar-foot").getByRole("button", { name: "Usage", exact: true }).click();
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
     await pin.locator("button").first().click();
     await page.locator(".chat-user:visible", { hasText: "What needs me" }).waitFor();
     if (process.env.SATURN_BOTS_SHOT) await page.screenshot({ path: process.env.SATURN_BOTS_SHOT.replace(".png", "-run.png") });
@@ -3201,7 +3238,7 @@ describe("Saturn desktop", () => {
     if (process.env.SATURN_TEST_VIEWS) {
       const shot = async (name:string) => page.screenshot({path:join(process.env.SATURN_TEST_VIEWS!,name+".png")});
       await shot("split");
-      await page.locator(".navlink", {hasText:"Tasks"}).click();
+      await page.getByRole("button",{name:"Tasks",exact:true}).first().click();
       await page.locator(".task-nav").waitFor();
       await shot("tasks");
       await page.keyboard.press("Escape");
@@ -3209,7 +3246,7 @@ describe("Saturn desktop", () => {
       await page.waitForTimeout(500);
       await shot("usage");
       await client.call("wiki.setup",{path:join(root,"wiki")});
-      await page.locator(".navlink",{hasText:"LLM Wiki"}).click();
+      await page.getByRole("button",{name:"LLM Wiki",exact:true}).first().click();
       await page.locator(".wiki-status").waitFor();
       await shot("wiki");
     }
@@ -3246,7 +3283,8 @@ describe("Saturn desktop", () => {
     git("checkout","-qb","cache");
     writeFileSync(file,"export const size = 8;\nexport const cache = new Map();\n");
     writeFileSync(join(project,"src/options.ts"),"export const enabled = true;\n");
-    git("add","src/options.ts");
+    for (let i=0;i<300;i++) writeFileSync(join(project,"z"+i+".txt"),"extra file");
+    git("add",".");
     git("-c","user.name=t","-c","user.email=t@t","commit","-qam","Add cache");
     const sha=git("rev-parse","HEAD");
     const patch=git("diff","main...HEAD");
@@ -3289,7 +3327,7 @@ describe("Saturn desktop", () => {
       await client.call("projects.add",{paths:[project]});
       writeFileSync(config,before+'\n[forge.fixture]\nkind="forgejo"\nurl="'+url+'"\ntoken_env="SATURN_E2E_FORGE"\n');
       await client.call("forge.get",{refresh:true});
-      await page.locator(".navlink",{hasText:"Code review"}).click();
+      await page.getByRole("button",{name:"Code review",exact:true}).first().click();
       const review=page.locator(".review-detail");
       const section=(name:RegExp)=>review.locator(".review-tabs").getByRole("button",{name});
       const shot=async(name:string)=>{if(process.env.SATURN_TEST_VIEWS)await page.screenshot({path:join(process.env.SATURN_TEST_VIEWS,name+".png")})};
@@ -3343,6 +3381,8 @@ describe("Saturn desktop", () => {
       await review.getByRole("button",{name:"Open in Saturn"}).click();
       const editor=page.getByRole("region",{name:"Session editor"});
       await editor.getByText("1 viewed").waitFor();
+      await editor.getByText("302 files").waitFor();
+      await editor.getByText("+export const cache = new Map();",{exact:true}).waitFor();
       await editor.locator(".review-diff").focus();
       await page.keyboard.press("G");
       await editor.locator(".vim-line[data-kind=add]").waitFor();
@@ -3445,6 +3485,11 @@ it("applies project skill switches and starts newly discovered skills disabled",
   };
   create("sample-saturn");
   const sample=(await client.call("skills.list",{})).skills.find(s=>s.name==="sample-saturn")!;
+  const doc = await client.call("skills.document",{path:sample.path});
+  const update = {path:sample.path,revision:doc.revision,text:doc.text+"Updated skill"};
+  await client.call("skills.document",update);
+  expect(readFileSync(sample.path,"utf8")).toBe(update.text);
+  await expect(client.call("skills.document",update)).rejects.toThrow("changed on disk");
   await client.call("skills.list",{paths:[sample.path],enabled:true});
   await page.getByRole("button",{name:"Settings",exact:true}).click();
   await page.getByRole("navigation",{name:"Settings"}).getByRole("button",{name:"Skills"}).click();

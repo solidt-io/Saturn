@@ -248,7 +248,7 @@ export async function findOverlay(waitMs = 3000, title = OVERLAY_TITLE): Promise
   return null;
 }
 
-export async function placeToolbar(target: string, current: () => boolean) {
+export async function placeToolbar(target: string, current: () => boolean, height = 92) {
   const address = await findOverlay(3000, TOOLBAR_TITLE);
   if (!address || !current()) return;
   const source = findTarget(target);
@@ -258,8 +258,14 @@ export async function placeToolbar(target: string, current: () => boolean) {
   const [x,y] = screen.at;
   const [w,h] = screen.size;
   const top = source.at[1] > y + 145 || source.monitor !== screen.monitor;
-  placeOverlay(address, { ...screen, size: [600, 92],
-    at: [x + Math.max(0, Math.round((w - 600) / 2)), top ? y + 42 : y + h - 112] });
+  placeOverlay(address, { ...screen, size: [600, height],
+    at: [x + Math.max(0, Math.round((w - 600) / 2)), top ? y + 42 : y + h - height - 20] });
+}
+
+export function previewFrame(done: (data: string | null) => void) {
+  if (!activeRec) return done(null);
+  execFile("grim", ["-t","jpeg","-q","68","-s","0.25","-g",activeRec.region,"-"],
+    { encoding: "buffer", timeout: 1500 }, (err, data) => done(err ? null : "data:image/jpeg;base64," + data.toString("base64")));
 }
 
 export function isRecording(): boolean {

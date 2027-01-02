@@ -20,7 +20,10 @@ const tools = [
   { id: "clear", label: "Clear", icon: "trash" },
 ].map(({ id, label, icon }) => {
   const b = document.createElement("button");
-  b.title = label;
+  const shortcut = drawTools.find(t => t.id === id)?.key ?? (id === "undo" ? "Ctrl+Z" : id === "clear" ? "C" : "Esc");
+  b.title = label + " (" + shortcut + ")";
+  b.onmouseenter = b.onfocus = () => hint(b.title);
+  b.onmouseleave = b.onblur = () => hint();
   b.setAttribute("aria-label", label);
   if (icon) b.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24">' + ICONS[icon as keyof typeof ICONS] + '</svg>';
   else b.textContent = label;
@@ -61,6 +64,14 @@ window.__saturnEvent = (name, data) => {
     if (data > -60) lastSignal = lastSample;
     level(data, lastSample - lastSignal > 2000 ? "No signal" : data + " dB");
   }
+  if (name === "preview") {
+    const img = document.querySelector("img")!;
+    img.hidden = !data;
+    if (data) img.src = String(data);
+    else img.removeAttribute("src");
+    button("preview").setAttribute("aria-pressed", String(!!data));
+    return;
+  }
   if (name !== "toolbar") return;
   const next = data as ToolbarState;
   if (next.microphone && !state?.microphone) {
@@ -68,6 +79,8 @@ window.__saturnEvent = (name, data) => {
     level(-60, "Checking…");
   }
   state = next;
+  button("preview").disabled = !state.recording;
+  button("preview").title = "Toggle live preview · " + state.target;
   lead.disabled = state.busy && !state.starting && !state.recording;
   lead.classList.toggle("live", !!state.recording);
   mic.disabled = button("close").disabled = !!state.recording || state.busy;
@@ -75,7 +88,20 @@ window.__saturnEvent = (name, data) => {
   mic.title = "Monitor and record the default microphone";
   for (const {id,b} of tools) b.setAttribute("aria-pressed", String(state.tool === id));
   for (const {color,b} of swatches) b.setAttribute("aria-pressed", String(state.color === color));
-  document.querySelector("small")!.textContent = state.chat ? "Stop sends to chat" : "Terminal";
+  hint();
   refresh();
 };
 setInterval(refresh, 250);
+
+function hint(text?:string) {
+  document.querySelector("small")!.textContent = text || (state?.tool && state.tool !== "interact" ? "Esc · Interact" : state?.chat ? "Stop sends to chat" : "Terminal");
+}
+window.addEventListener("keydown", e => {
+  const key = e.key.toUpperCase();
+  const tool = drawTools.find(t => t.key === key);
+  if (key === "ESCAPE") tell("interact");
+  else if (e.ctrlKey && key === "Z") tell("undo");
+  else if (!e.ctrlKey && key === "C") tell("clear");
+  else if (!e.ctrlKey && tool) tell("tool:" + tool.id);
+});
+button("preview").onclick = () => tell("preview");

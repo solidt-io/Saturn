@@ -19,7 +19,7 @@ import { extname, join, resolve } from "node:path";
 import {
   OVERLAY_TITLE,
   TOOLBAR_TITLE,
-  placeToolbar,
+  placeToolbar, previewFrame,
   captureCheck,
   captureDiscard,
   captureRead,
@@ -176,9 +176,40 @@ function monitorMic(enabled: boolean) {
   child.once("exit", done);
 }
 
+let previewGeneration = 0;
+let previewing = false;
+function preview(on:boolean) {
+  const win = toolbar;
+  const generation = ++previewGeneration;
+  previewing = on;
+  if (!win || win.isDestroyed()) return;
+  const bounds = win.getBounds();
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const height = on ? 332 : 92;
+  const y = Math.max(area.y, Math.min(bounds.y, area.y + area.height - height));
+  win.setBounds({ ...bounds, y, height });
+  if (controls && hasHyprland()) {
+    const target = controls.target;
+    void placeToolbar(target, () => generation === previewGeneration && toolbar === win, height)
+      .catch(() => { /* Keep the native bounds. */ });
+  }
+  if (!on) return win.webContents.send("saturn:event","preview",null);
+  function tick() {
+    if (generation !== previewGeneration || toolbar !== win || !win || win.isDestroyed()) return;
+    previewFrame(data => {
+      if (generation !== previewGeneration || toolbar !== win || win.isDestroyed()) return;
+      if (!data) return preview(false);
+      win.webContents.send("saturn:event","preview",data);
+      setTimeout(tick, 400);
+    });
+  }
+  tick();
+}
+
 function syncToolbar(state: ToolbarState | null) {
   const previous = controls;
   controls = state;
+  if (!state?.recording && previewing) preview(false);
   if (!state) {
     monitorMic(false);
     toolbar?.destroy();
@@ -286,6 +317,7 @@ function setOverlayInteractive(on: boolean): void {
       // ignore on platforms without setShape
     }
     if (overlayPlaced) focusWindow(overlayPlaced.over);
+    toolbar?.moveTop();
   } else {
     overlayWindow.setIgnoreMouseEvents(true, { forward: true });
     overlayWindow.setFocusable(false);
@@ -818,6 +850,7 @@ async function createWindow(): Promise<void> {
     if (toolbar && event.sender === toolbar.webContents) {
       try {
         const {event: command} = JSON.parse(raw);
+        if (command === "preview") return preview(!previewing && !!controls?.recording);
         if (typeof command === "string") sendEvent("capture", {event: command});
       } catch { /* malformed toolbar event */ }
       return;

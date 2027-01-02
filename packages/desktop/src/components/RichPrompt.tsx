@@ -10,6 +10,7 @@ import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid
 // The editor and the source view share a Markdown draft. Switching views alone
 // must never normalize the original prompt or trigger a send.
 export default function RichPrompt(p: {
+  document?: boolean;
   menu?: ReturnType<typeof import("./PromptMenu.tsx").promptMenu>;
   value: string; label: string; change: (value: string) => void;
   recall?: (e:KeyboardEvent)=>boolean;
@@ -18,6 +19,7 @@ export default function RichPrompt(p: {
   let host!: HTMLDivElement;
   let editor: Editor | undefined;
   const [revision, tick] = createSignal(0);
+  const [locked,setLocked] = createSignal(false);
   let serialized = p.value;
   let previous: ComposerChangeKind | null = null;
   const tools = [
@@ -26,7 +28,7 @@ export default function RichPrompt(p: {
     ["Checklist","taskList"], ["Quote","blockquote"], ["Code block","codeBlock"], ["Undo","undo"], ["Redo","redo"],
   ];
   const run = (name:string) => {
-    if (!editor) return;
+    if (!editor || locked()) return;
     const c = editor.chain().focus();
     switch(name) {
       case "bold": return c.toggleBold().run();
@@ -62,7 +64,7 @@ export default function RichPrompt(p: {
         previous=groupUndoByChangeKind(transaction,previous);
         next(transaction);
       }}), StarterKit.configure({bold:false,italic:false,strike:false,undoRedo:{newGroupDelay:COMPOSER_UNDO_GROUP_DELAY},link:{openOnClick:false,autolink:false}}), ComposerBoldExtension, ComposerItalicExtension, ComposerStrikeExtension, TaskList, TaskItem, Markdown],
-      content: p.value, contentType:"markdown", autofocus:"end",
+      content: p.value, contentType:"markdown", autofocus:false,
       editorProps:{
         attributes:{role:"textbox","aria-label":p.label,"aria-multiline":"true",class:"formatted-draft"},
         handleKeyDown: (view,e) => {
@@ -81,6 +83,12 @@ export default function RichPrompt(p: {
       onUpdate:({editor})=>{ serialized = editor.isEmpty ? "" : editor.getMarkdown(); p.change(serialized); suggestions(editor); },
       onSelectionUpdate:({transaction})=>{ if (!transaction.docChanged) p.menu?.close(); },
     });
+    if (p.document && editor.getMarkdown().trimEnd() !== p.value.trimEnd()) {
+      setLocked(true);
+      editor.setEditable(false);
+      host.before(Object.assign(document.createElement("p"),{textContent:"This file uses Markdown that would change in rich mode. Use Source to edit it."}));
+    }
+    if (!locked()) editor.commands.focus("end");
     createEffect(()=>{
       if (!editor || p.value === serialized) return;
       serialized=p.value;
@@ -96,7 +104,7 @@ export default function RichPrompt(p: {
   return <div class="rich-prompt">
     <div role="toolbar" aria-label="Formatting">
       <For each={tools}>{([label,key])=><button type="button" aria-label={label} title={label}
-        aria-pressed={active(key)} onMouseDown={e=>e.preventDefault()} onClick={()=>run(key)}>
+        aria-pressed={active(key)} onMouseDown={e=>e.preventDefault()} disabled={locked()} onClick={()=>run(key)}>
         {({bold:"𝐁",italic:"𝐼",strike:"S̶",code:"‹›",heading:"H₂",bulletList:"• ≡",orderedList:"1.",taskList:"☑",blockquote:"❞",codeBlock:"{ }",undo:"↶",redo:"↷"} as Record<string,string>)[key]}
       </button>}</For>
       <Show when={active("codeBlock")}>
@@ -110,6 +118,6 @@ export default function RichPrompt(p: {
       </Show>
     </div>
     <div ref={host} />
-    <div class="muted small">Enter for a new line · Ctrl+Enter to send</div>
+    <div class="muted small">{p.document ? "Ctrl+S to save" : "Enter for a new line · Ctrl+Enter to send"}</div>
   </div>;
 }

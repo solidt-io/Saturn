@@ -12,6 +12,7 @@ export function git(cwd: string, args: string[]): string {
   try {
     return execFileSync("git", args, {
       cwd,
+      maxBuffer: 32 * 1024 * 1024,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
