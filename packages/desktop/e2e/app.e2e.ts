@@ -144,6 +144,7 @@ beforeAll(async () => {
       window.WebSocket = class extends NativeSocket {
         constructor(address: string | URL, protocols?: string | string[]) {
           super(address, protocols);
+          if (String(address).startsWith(url + "?")) w.__localSocket = this;
           if (String(address).startsWith(machines[0].url + "?")) {
             remoteSockets.add(this);
             this.addEventListener("close",()=>remoteSockets.delete(this));
@@ -279,6 +280,77 @@ describe("Saturn desktop", () => {
       await tab.getByRole("button", {name:/Stop/}).click();
       expect(await tab.title()).toBe("stop");
     } finally { await tab.close(); }
+  });
+
+  it("projects plan limits from readings collected outside Usage", async () => {
+    await page.locator(".toast").first().waitFor({state:"hidden"});
+    await page.evaluate(() => {
+      const now = Date.now(), hour = 3600000;
+      const socket = (window as any).__localSocket as WebSocket;
+      for (const [i, used] of [15, 22, 38, 42, 63, 74, 82].entries()) {
+        const plans = [
+          { provider:"codex", label:"Codex Pro", accountKey:"demo", resetCredits:{count:2, expiresAt:now+72*hour}, windows:[
+            { label:"5h", used, resetsAt:now + 2 * hour },
+            { label:"week", used:31 + i, resetsAt:now + 48 * hour },
+          ] },
+          { provider:"claude", label:"Claude Max", accountKey:"demo2", windows:[
+            { label:"5h", used:4 + 3*i, resetsAt:now + 1.5 * hour },
+            { label:"week", used:24 + i, resetsAt:now + 36 * hour },
+          ] },
+        ].map(p => ({...p, source:"CLI", error:null, fetchedAt:now - (6-i)*hour/2}));
+        socket.dispatchEvent(new MessageEvent("message",{data:JSON.stringify({event:"usage.changed",data:{plans}})}));
+      }
+    });
+    await page.getByRole("button",{name:"Usage",exact:true}).first().click();
+    await page.getByRole("radio",{name:"Limits",exact:true}).click();
+    await page.getByLabel("Usage environment").selectOption("local");
+    await page.getByText("Codex Pro",{exact:true}).first().waitFor();
+    const panel = page.locator(".quota-monitor");
+    await panel.getByText("At risk", {exact:true}).waitFor();
+    expect(await panel.locator("tbody tr").count()).toBe(4);
+    expect(await panel.locator("header b").innerText()).toContain("Codex Pro · 5h");
+    expect(await panel.locator(".q-advice").innerText()).toContain("9.00 pp/h");
+    if (process.env.SATURN_LIMIT_SHOT) {
+      await page.locator(".toast").first().waitFor({state:"hidden"});
+      await page.locator(".usage-page").screenshot({path:process.env.SATURN_LIMIT_SHOT});
+    }
+    const redeem = page.getByRole("button",{name:"Redeem reset"});
+    await page.evaluate(() => {
+      const w = window as any;
+      w.resetRequests = [];
+      const socket = w.__localSocket;
+      const send = socket.send.bind(socket);
+      socket.send = (raw:string) => {
+        const request = JSON.parse(raw);
+        if (request.method !== "usage.redeem") return send(raw);
+        w.resetRequests.push(request.params);
+        queueMicrotask(() => socket.dispatchEvent(new MessageEvent("message", {data: JSON.stringify({
+          id: request.id, result: {outcome:"nothingToReset",refreshed:true},
+        })})));
+      };
+      w.restoreSend = () => {socket.send = send;};
+    });
+    try {
+      await redeem.click();
+      const confirmation = page.getByRole("alertdialog",{name:"Use a reset credit?"});
+      await confirmation.getByText(/Codex Pro/).waitFor();
+      if (process.env.SATURN_RESET_SHOT) await page.screenshot({path:process.env.SATURN_RESET_SHOT});
+      await confirmation.getByText("Cancel").click();
+      expect(await page.evaluate(() => (window as any).resetRequests.length)).toBe(0);
+      await redeem.click();
+      await confirmation.getByText("Use credit").click();
+      await page.getByText(/No credit was used/).waitFor();
+      expect(await page.evaluate(() => (window as any).resetRequests)).toEqual([{provider:"codex",accountKey:"demo",count:2}]);
+    } finally {
+      await page.evaluate(() => (window as any).restoreSend());
+    }
+    await panel.getByRole("button",{name:"Claude Max 5h"}).click();
+    expect(await panel.locator("header .q-badge").innerText()).toBe("On track");
+    await panel.getByRole("img").hover();
+    await panel.locator(".q-tip").waitFor();
+    await page.getByRole("button",{name:"Clear filters"}).click();
+    await page.getByRole("radio",{name:"Overview",exact:true}).click();
+    await page.keyboard.press("Escape");
   });
 
   it("retains task navigation and keeps Usage in the footer", async () => {
@@ -1025,7 +1097,11 @@ describe("Saturn desktop", () => {
     expect(await page.getByRole("radio", { name: "Tokens" }).getAttribute("aria-checked")).toBe("true");
     await page.keyboard.press("l");
     expect(await page.getByRole("radio", { name: "Limits" }).getAttribute("aria-checked")).toBe("true");
-    await page.getByRole("radio", { name: "Usage", exact:true }).click();
+    expect(await provider.inputValue()).toBe("fake");
+    await page.getByRole("button", {name:"Clear filters"}).click();
+    expect(await provider.inputValue()).toBe("");
+    expect(await environment.inputValue()).toBe("");
+    await page.getByRole("radio", { name: "Overview", exact:true }).click();
     await page.getByRole("radio", { name: "7d" }).click();
     await page.getByRole("radio", { name: "Cost" }).click();
     await page.locator(".usage-prices summary").click();
@@ -1037,9 +1113,9 @@ describe("Saturn desktop", () => {
     await row.getByText("$0.020").waitFor();
     await provider.selectOption("");
     await environment.selectOption("");
-    await page.getByRole("radio", { name: "Compute" }).click();
+    await page.getByRole("radio", { name: "Machines" }).click();
     await page.locator(".group-title", { hasText: "e2e" }).waitFor();
-    await page.getByRole("radio", { name: "Usage", exact:true }).click();
+    await page.getByRole("radio", { name: "Overview", exact:true }).click();
     await page.keyboard.press("Escape");
   });
 

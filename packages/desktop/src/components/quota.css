@@ -1,0 +1,40 @@
+.quota-monitor { --q-data: var(--green); --q-trend: #eba94c; display:grid; gap:14px; grid-template-columns:minmax(0,1fr); font-variant-numeric:tabular-nums; }
+.q-panel { background:var(--elev); border:1px solid var(--sep); border-radius:9px; padding:16px; }
+.q-panel header,.q-panel footer {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.q-panel small {margin-left:auto;font-size:12px;color:var(--sec)}
+.q-badge {font-size:12px;color:var(--sec);background:var(--sep);border-radius:5px;padding:3px 7px}
+.quota-monitor .danger {color:var(--red)}
+.q-stats {display:grid;grid-template-columns:repeat(4,1fr);margin:18px 0 0;gap:14px;color:var(--sec);font-size:12px}
+.q-stats strong {display:block;font-size:clamp(16px,2.4cqw,26px);font-weight:550;letter-spacing:-.03em;color:var(--text);margin-top:5px}
+.q-plot {position:relative}
+.q-plot svg {width:100%;display:block;cursor:crosshair}
+.q-plot text {font:12px var(--mono);fill:var(--sec)}
+.q-tip {pointer-events:none;position:absolute;top:15%;background:var(--win);border:1px solid var(--sep);padding:10px;border-radius:6px}
+.q-panel footer {font-size:12px;color:var(--sec)}
+.q-panel footer span:before {display:inline-block;content:"";width:20px;margin-right:6px;vertical-align:middle;border-top:2px solid var(--q-data)}
+.q-panel footer span+span:before {border-top:2px dashed var(--q-trend)}
+.q-table {padding:0;overflow:auto}
+.q-table table {width:100%;border-collapse:collapse;text-align:left;white-space:nowrap;font-size:13px}
+.q-table th {font-size:12px;color:var(--sec);font-weight:500}
+.q-table :is(td,th) {padding:11px 14px}
+.q-table td {border-top:1px solid var(--sep)}
+.q-table tbody tr {cursor:pointer}
+.q-table tbody tr:hover {background:var(--sep)}
+.q-table .selected {background:color-mix(in srgb,var(--q-data) 8%,transparent);box-shadow:inset 3px 0 var(--q-data)}
+.q-table button {background:none;border:none;padding:0;color:inherit;font-weight:600}
+.q-bar {display:inline-block;vertical-align:middle;width:6cqw;background:var(--sep);height:5px;margin-right:9px;border-radius:3px;overflow:hidden}
+.q-bar i {display:block;height:100%}
+@container(max-width:620px){.q-stats {grid-template-columns:repeat(2,1fr)}.q-panel small{margin-left:0}.q-plot{overflow-x:auto}.q-plot svg{min-width:560px}}
+.q-advice {display:flex;flex-wrap:wrap;gap:4px 12px;border-left:3px solid var(--q-trend);background:color-mix(in srgb,var(--q-trend) 7%,transparent);padding:9px 12px;margin:6px 0 12px;font-size:13px}
+.usage-plot {display:grid;grid-template-columns:max-content minmax(0,1fr);gap:10px}
+.usage-scale {display:flex;flex-direction:column;justify-content:space-between;text-align:right;font:11px var(--mono);color:var(--sec);padding:2px 0 12px}
+.usage-plot .u-bars {position:relative;height:200px;gap:2px;padding:8px 0 0}
+.usage-plot .u-bars:before {content:"";position:absolute;inset:8px 0 18px;pointer-events:none;background:linear-gradient(to bottom,var(--sep) 1px,transparent 1px) 0 0 / 100% 25%;border-bottom:1px solid var(--sep)}
+.usage-plot .u-bar-col {min-width:0;position:relative}
+.usage-plot .u-bar-col:first-child {align-items:start}
+.usage-plot .u-bar-label {color:var(--sec)}
+.usage-plot .u-bar-col:hover .u-bar-track {background:var(--sep)}
+@container(max-width:620px){.usage-plot .u-bars{gap:0}.usage-plot .u-bar-label{font-size:9px}}
+.banked-reset {display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:13px;padding:12px 16px}
+.banked-reset > span:first-of-type {color:var(--green)}
+.banked-reset button {margin-left:auto}

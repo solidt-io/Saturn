@@ -52,6 +52,8 @@ const SPANS: [RegExp, number][] = [
 ];
 
 export function windowPeriodMs(label: string): number | null {
+  const exact = label.match(/\b(\d+)\s*(h|d|hours?|days?)\b/i);
+  if (exact && Number(exact[1]) > 0) return Number(exact[1]) * (/^d/i.test(exact[2]!) ? 24 : 1) * HOUR;
   for (const [re, ms] of SPANS) {
     if (re.test(label)) return ms;
   }
@@ -77,8 +79,9 @@ function readStore(): Record<string, LimitSample[]> {
 
 export function recordLimitSample(key: string, sample: LimitSample): void {
   const store = readStore();
-  const list = (store[key] ?? []).filter((s) => sample.at - s.at <= MAX_HISTORY_AGE_MS);
+  const list = (Array.isArray(store[key]) ? store[key] : []).filter((s) => sample.at - s.at <= MAX_HISTORY_AGE_MS);
   const last = list.at(-1);
+  if (last && sample.at <= last.at) return;
   if (last && sample.at - last.at < 5 * 60_000 && Math.abs(last.remaining - sample.remaining) < 0.5 && last.resetsAt === sample.resetsAt) {
     return;
   }
@@ -91,7 +94,7 @@ export function recordLimitSample(key: string, sample: LimitSample): void {
 
 export function readLimitSamples(key: string): LimitSample[] {
   const store = readStore();
-  return store[key] ?? [];
+  return Array.isArray(store[key]) ? store[key] : [];
 }
 
 function spentBetween(usage: readonly UsageSpan[], from: number, to: number): number {

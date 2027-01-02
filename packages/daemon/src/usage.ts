@@ -8,8 +8,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname, loadavg, platform as osPlatform, tmpdir, uptime as osUptime } from "node:os";
 import { join } from "node:path";
-import type { Gpu, MachineStats, PlanUsage, Sample, Usage, UsageWindow } from "@saturn/protocol";
-import { readConfig, tableString } from "./config.ts";
+import type { ResetOutcome, Gpu, MachineStats, PlanUsage, Sample, Usage, UsageWindow } from "@saturn/protocol";
+import { agentSpec, readConfig, tableString } from "./config.ts";
 import type { CatalogService } from "./catalog.ts";
 import { databasePath, openSaturnDatabase, type SaturnPaths } from "./home.ts";
 
@@ -399,7 +399,7 @@ export function claudeLiveWindows(info: unknown): UsageWindow[] {
 }
 
 type Probe = {
-  account: { value: string | null };
+  account: { value: string | null; credits?: PlanUsage["resetCredits"] };
   source: string;
   windows: () => Promise<UsageWindow[]>;
 };
@@ -483,7 +483,58 @@ async function readLines(
   });
 }
 
-async function cliLimits(homeDir: string | null, cli: "claude" | "codex", account: { value: string | null }): Promise<UsageWindow[]> {
+export function resetCredits(result: unknown): PlanUsage["resetCredits"] {
+  const summary = rec(rec(result).rateLimitResetCredits);
+  const count = summary.availableCount;
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) return;
+  const dates = arr(summary.credits).map(rec)
+    .filter(c => c.status === "available" && typeof c.expiresAt === "number")
+    .map(c => Number(c.expiresAt) * 1000);
+  return { count, expiresAt: dates.length ? Math.min(...dates) : null };
+}
+
+// Verify the profile and balance in the same app-server process that will consume the credit.
+export async function redeemCodex(homeDir: string | null, expected: string, count: number, idempotencyKey: string): Promise<ResetOutcome> {
+  const child = spawn("codex", ["app-server"], {
+    cwd: tmpdir(), env: { ...process.env, ...(homeDir ? codexEnv(homeDir) : {}) },
+    stdio: ["pipe", "pipe", "ignore"],
+  });
+  let step = 0;
+  let outcome: ResetOutcome | undefined;
+  const send = (method: string, params: object) => child.stdin.write(JSON.stringify({method,id:++step,params})+"\n");
+  child.stdin.on("error", () => child.kill());
+  try {
+    send("initialize", {clientInfo:{name:"saturn",version:"0.1.0"}});
+    await readLines(child, line => {
+      const msg = rec(JSON.parse(line));
+      if (msg.id !== step) return "continue";
+      if (msg.error) throw new Error("Codex could not confirm the reset. Refresh limits before retrying.");
+      const result = rec(msg.result);
+      if (step === 1) {
+        child.stdin.write('{"method":"initialized"}\n');
+        send("account/read",{refreshToken:false});
+      } else if (step === 2) {
+        const email = strOf(rec(result.account).email);
+        if (!email || localIdentity(homeDir,"codex",email) !== expected) throw new Error("Codex account changed. Refresh limits.");
+        send("account/rateLimits/read",{});
+      } else if (step === 3) {
+        if (resetCredits(result)?.count !== count) throw new Error("Reset balance changed. Refresh limits.");
+        send("account/rateLimitResetCredit/consume",{idempotencyKey});
+      } else {
+        const value = result.outcome;
+        if (value === "reset" || value === "nothingToReset" || value === "noCredit" || value === "alreadyRedeemed") outcome = value;
+        return "stop";
+      }
+      return "continue";
+    }, 20_000);
+    if (!outcome) throw new Error("Reset not confirmed. Refresh limits before retrying.");
+    return outcome;
+  } finally {
+    child.kill("SIGKILL");
+  }
+}
+
+async function cliLimits(homeDir: string | null, cli: "claude" | "codex", account: Probe["account"]): Promise<UsageWindow[]> {
   const temp = mkdtempSync(join(tmpdir(), "saturn-usage-"));
   const args =
     cli === "claude"
@@ -558,8 +609,9 @@ async function cliLimits(homeDir: string | null, cli: "claude" | "codex", accoun
           if (key) account.value = key;
           windows = claudeWindows(rec(rec(message.response).response).rate_limits);
         } else if (cli === "codex" && message.id === 2) {
+          account.credits = resetCredits(message.result);
           windows = codexAppWindows(message.result);
-          if (!identityReceived && windows.length) {
+          if (!identityReceived && (windows.length || account.credits?.count)) {
             collected.pending = windows;
             identityWait = setTimeout(() => child.kill("SIGKILL"), 2_000);
             return "continue";
@@ -568,7 +620,7 @@ async function cliLimits(homeDir: string | null, cli: "claude" | "codex", accoun
         if (!windows) return "continue";
         stdin.end();
         collected.result = windows;
-        return windows.length ? "stop" : "stop";
+        return "stop";
       },
       10_000,
     );
@@ -579,6 +631,7 @@ async function cliLimits(homeDir: string | null, cli: "claude" | "codex", accoun
   }
   if (collected.result?.length) return collected.result;
   if (collected.pending?.length) return collected.pending;
+  if (account.credits?.count) return [];
   throw new Error(`${cli} did not report plan limits. Check your login in the CLI.`);
 }
 
@@ -757,7 +810,7 @@ async function plan(id: string, label: string, probe: Promise<Probe | null>): Pr
       found.windows(),
       new Promise<UsageWindow[]>((_, reject) => setTimeout(() => reject(new Error("usage request timed out")), 10_000)),
     ]);
-    return { ...base(found.source, windows, null), accountKey: found.account.value ?? undefined };
+    return { ...base(found.source, windows, null), accountKey: found.account.value ?? undefined, resetCredits: found.account.credits };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return base(found.source, [], message === "usage request timed out" ? message : message);
@@ -770,7 +823,9 @@ function agentHomes(config: string): [string, string][] {
   let match: RegExpExecArray | null;
   while ((match = re.exec(config))) {
     const homeDir = /^\s*home\s*=\s*"([^"]*)"/m.exec(match[2] ?? "")?.[1];
-    if (homeDir) homes.push([match[1]!, homeDir]);
+    if (!homeDir) continue;
+    const profile = agentSpec(config, match[1]!);
+    if (profile.chat === "codex" && profile.home) homes.push([match[1]!, profile.home]);
   }
   return homes;
 }
@@ -1110,11 +1165,43 @@ export class UsageService {
     }
   }
 
+  private readonly redeeming = new Set<string>();
+
+  private async redeem(params: Record<string, unknown>) {
+    const plan = this.cached?.usage.plans.find(p => p.provider === params.provider);
+    const key = plan?.accountKey;
+    const count = plan?.resetCredits?.count;
+    if (!key || params.accountKey !== key || !count || count !== params.count || plan.error) {
+      throw new Error("Refresh limits to confirm your Codex account and reset balance.");
+    }
+    const profile = agentSpec(readConfig(this.paths),plan.provider);
+    if (profile.chat !== "codex" || (!profile.home && plan.provider !== "codex")) throw new Error("Codex profile unavailable.");
+    if (this.redeeming.has(key)) throw new Error("A reset is already in progress.");
+    this.redeeming.add(key);
+    const pending = "usage-reset:" + key;
+    try {
+      // Preserve the key across timeouts and daemon restarts. Never retry a spend automatically.
+      const id = this.catalog.kv(pending) ?? crypto.randomUUID();
+      this.catalog.setKv(pending,id);
+      const outcome = await redeemCodex(profile.home ?? null,key,count,id);
+      this.catalog.delKv(pending);
+      await this.poll?.catch(() => {});
+      this.cached = null;
+      const fresh = await this.get(true,false).catch(() => null);
+      const next = fresh?.plans.find(p => p.provider === plan.provider && p.accountKey === key);
+      const refreshed = !!next && !next.error && (outcome !== "reset" || (next.resetCredits?.count ?? Infinity) < count);
+      return {outcome,refreshed};
+    } finally {
+      this.redeeming.delete(key);
+    }
+  }
+
   supports(method: string): boolean {
-    return method === "usage.get" || method === "usage.history" || method === "usage.spend";
+    return method === "usage.redeem" || method === "usage.get" || method === "usage.history" || method === "usage.spend";
   }
 
   async handle(method: string, params: Record<string, unknown>): Promise<unknown> {
+    if (method === "usage.redeem") return this.redeem(params);
     if (method === "usage.get") return this.get(params.refresh === true, params.cachedOnly === true);
     if (method === "usage.history") return this.history(Number(params.since ?? 0), Number(params.points ?? 240));
     if (method === "usage.spend") return this.spend(Number(params.since ?? 0), params.bySession === true);

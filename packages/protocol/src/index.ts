@@ -339,7 +339,9 @@ export interface UsageWindow {
   resetsAt: number | null;
 }
 
+export type ResetOutcome = "reset" | "nothingToReset" | "noCredit" | "alreadyRedeemed";
 export interface PlanUsage {
+  resetCredits?: { count: number; expiresAt: number | null };
   accountKey?: string;
   provider: string;
   label: string;
@@ -1387,6 +1389,10 @@ export interface Methods {
   "tests.run": { params: { sessionId: string; name: string }; result: TestRun };
   "tests.list": { params: { sessionId: string }; result: TestRun[] };
   "commands.run": { params: { sessionId: string; name: string }; result: Session };
+  "usage.redeem": {
+    params: { provider: string; accountKey: string; count: number };
+    result: { outcome: ResetOutcome; refreshed: boolean };
+  };
   "usage.get": { params: { refresh?: boolean }; result: Usage };
   /** check looks up the channel now; channel switches to another one first. */
   "android.latest": { params: Record<string, never>; result: {versionCode:number;sha256:string;size:number} | null };
