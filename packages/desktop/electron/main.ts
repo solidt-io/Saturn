@@ -6,6 +6,7 @@ import {
   dialog,
   globalShortcut,
   ipcMain,
+  Menu,
   shell,
   WebContentsView,
 } from "electron";
@@ -34,12 +35,11 @@ const MIME: Record<string, string> = {
   ".json": "application/json",
 };
 
-function saturnHome(): string {
-  return process.env.SATURN_HOME || join(homedir(), ".saturn");
-}
-
 function stateDir(): string {
-  return join(saturnHome(), "state");
+  if (process.env.SATURN_HOME) return join(process.env.SATURN_HOME, "state");
+  const xdg = process.env.XDG_STATE_HOME;
+  const base = xdg?.startsWith("/") ? xdg : join(homedir(), ".local/state");
+  return join(base, "saturn");
 }
 
 function readToken(): string {
@@ -78,10 +78,10 @@ async function ensureDaemon(): Promise<{ url: string; token: string; error?: str
   const bunBin = process.env.SATURN_BUN || "bun";
   mkdirSync(stateDir(), { recursive: true });
 
-  const child = spawn(bunBin, [entry], {
+  const child = spawn(bunBin, [entry, "--port", "4777"], {
     detached: true,
     stdio: "ignore",
-    env: { ...process.env, SATURN_HOME: saturnHome() },
+    env: process.env,
   });
   child.unref();
 
@@ -294,16 +294,19 @@ async function handleIpc(method: string, params: Record<string, unknown>): Promi
 }
 
 async function createWindow(): Promise<void> {
+  Menu.setApplicationMenu(null);
   mainWindow = new BrowserWindow({
     width: 1400,
     height: 900,
     title: "Saturn",
+    autoHideMenuBar: true,
     webPreferences: {
       preload: join(__dirname, "../electron/preload.cjs"),
       contextIsolation: false,
       nodeIntegration: false,
     },
   });
+  mainWindow.setMenuBarVisibility(false);
 
   ipcMain.on("saturn:ipc", async (event, raw: string) => {
     let req: IpcRequest;

@@ -31,7 +31,7 @@ const MARKERS =
   /^(CLAUDECODE|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|SESSION_ATTENDED|CHILD_.*|MESSAGING_.*|EXECPATH)|CLAUDE_PID|CLAUDE_AGENT_SDK_VERSION|CODEX_THREAD_ID|CODEX_SANDBOX.*)$/;
 
 const EXTENSION = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), "../../../crates/saturn-chat/src/pi-extension.js"),
+  join(dirname(fileURLToPath(import.meta.url)), "pi-extension.js"),
   "utf8",
 );
 

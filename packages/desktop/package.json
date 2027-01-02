@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build:renderer": "bunx --bun vite build",
-    "build:electron": "bun build electron/main.ts --target=node --external=electron --outfile=dist-electron/main.cjs",
+    "build:electron": "bun build electron/main.ts --target=node --format=cjs --external=electron --outfile=dist-electron/main.cjs",
     "build:spaces": "bunx --bun vite build --config spaces.vite.config.ts",
     "build": "bun run build:renderer && bun run build:electron",
     "start": "bun run build && electron dist-electron/main.cjs",
