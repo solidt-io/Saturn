@@ -88,6 +88,17 @@ if (!args.includes("--input-format")) {
         }
         reply("Reached the end of history.");
       }
+      else if (text === "Stream a long answer") {
+        let i = 0;
+        const timer = setInterval(() => {
+          const event = { type: "assistant", uuid: "stream-" + i, message: { id: "stream-" + i, role: "assistant", content: [{ type: "text", text: "Streamed row #" + i + "." }] } };
+          out(event);
+          log(event);
+          if (++i < 120) return;
+          clearInterval(timer);
+          reply("Reached the end of the stream.");
+        }, 50);
+      }
       else if (text === "Review the release notes") {
         const events = [
           { type:"assistant", uuid:"progress", message:{ id:"progress", role:"assistant", content:[{type:"text",text:"Checking the changelog."}] } },

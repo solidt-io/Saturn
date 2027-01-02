@@ -1682,6 +1682,45 @@ describe("Saturn desktop", () => {
     await page.locator(".projects .session",{hasText:"first message"}).first().click();
   });
 
+  it("follows a working agent until you scroll up, and again from the end", async () => {
+    const project = (await client.call("projects.list", {})).find((p) => p.repos[0]?.path === repo)!;
+    const s = await client.call("compose.start", { projectId: project.id, agent: "fake", model: "m", prompt: "before the stream", view: "chat" });
+    try {
+      await page.locator(`button[data-thread-id="${s.id}"]`).click();
+      const chat = page.locator(".chat:visible");
+      await chat.getByText("echo: before the stream", { exact: true }).waitFor();
+      await chat.locator(".chat-input textarea").fill("Stream a long answer");
+      await chat.locator(".chat-input textarea").press("Enter");
+      const list = chat.locator(".chat-list");
+      const gap = () => list.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+      const top = () => list.evaluate((el) => el.scrollTop);
+      const row = (n: number) => chat.getByText(`Streamed row #${n}.`, { exact: true });
+      await row(40).waitFor();
+      expect(await top()).toBeGreaterThan(0);
+      await eventually("follow past the sent prompt", async () => (await gap()) < 5);
+
+      await list.click({ position: { x: 5, y: 50 } });
+      await list.hover();
+      await page.mouse.wheel(0, 200);
+      await row(60).waitFor();
+      await eventually("follow after a click and a scroll down", async () => (await gap()) < 5);
+
+      await page.mouse.wheel(0, -400);
+      await eventually("leave the end", async () => (await gap()) > 200);
+      await Bun.sleep(300);
+      const left = await top();
+      await row(85).waitFor({ state: "attached" });
+      expect(Math.abs((await top()) - left)).toBeLessThan(2);
+
+      await page.mouse.wheel(0, 20_000);
+      await chat.getByText("Reached the end of the stream.", { exact: true }).waitFor();
+      await eventually("follow again from the end", async () => (await gap()) < 5);
+    } finally {
+      await client.call("sessions.archive", { id: s.id, archived: true });
+    }
+    await page.locator(".projects .session", { hasText: "first message" }).first().click();
+  });
+
   it("plans in read-only mode and reviews just the edits during implementation", async () => {
     const project=(await client.call("projects.list",{})).find(p=>p.repos[0]?.path===repo)!;
     const file=join(repo,"turn-example.txt");

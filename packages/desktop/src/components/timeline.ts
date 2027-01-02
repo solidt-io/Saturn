@@ -2,11 +2,12 @@ import { createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { resolveTimelineIsAtEnd, TIMELINE_MINIMAP_TARGET_OFFSET } from "../t3/minimap.ts";
 import { createPageScrollController, getTimelinePageScrollKey } from "../t3/pageScrollController.ts";
 import {
-  CHAT_TIMELINE_ANCHOR_OFFSET, observeTimelineRun, readTimelinePosition, rememberTimelinePosition,
+  observeTimelineRun, readTimelinePosition, rememberTimelinePosition,
   type TimelineRunObservation, type TimelineScrollMode,
 } from "../t3/timelineScrollAnchoring.ts";
 
-// Adapt T3's per-thread anchoring to the DOM rows rendered by Solid.
+// Keeps T3's per-thread position for the DOM rows rendered by Solid. The list follows its end until the reader
+// scrolls up, and again once they are back down or send a message.
 export function useTimeline(id: string, list: () => HTMLElement, visible: () => boolean,
   ready: () => boolean, lastUser: () => string | null) {
   const [away, setAway] = createSignal(false);
@@ -25,12 +26,14 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
   };
   let mode: TimelineScrollMode = "following-end";
   let observation: TimelineRunObservation | null = null;
-  let anchor: string | null = null;
+  let last = 0;
+  let held = false;
   let frame = 0;
   let restored = false;
   const bottom = () => {
     mode = "following-end";
     list().scrollTop = list().scrollHeight;
+    last = list().scrollTop;
     setAway(false);
   };
   const top = (row: HTMLElement) => row.getBoundingClientRect().top - list().getBoundingClientRect().top;
@@ -47,11 +50,7 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
         el.scrollTop = target ? el.scrollTop + top(target) - saved.offsetWithinRow : saved.scrollOffset;
       }
     }
-    if (mode === "following-end") bottom();
-    if (mode === "anchoring-new-turn" && anchor) {
-      const target = row(anchor);
-      if (target) el.scrollTop += top(target) - CHAT_TIMELINE_ANCHOR_OFFSET;
-    }
+    if (mode === "following-end" && !held) bottom();
     setOverflow(el.scrollHeight > el.clientHeight + 1);
     setAway(!nearEnd(el));
   };
@@ -66,10 +65,7 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
       threadKey: id, hydrated: ready(), runId: messageId, messageId, queued: false,
     });
     observation = next.observation;
-    if (next.anchorMessageId) {
-      anchor = next.anchorMessageId;
-      mode = "anchoring-new-turn";
-    }
+    if (next.anchorMessageId) mode = "following-end";
     schedule();
   });
   const pages = createPageScrollController({
@@ -81,7 +77,11 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
     const scroll = () => {
       if (!visible() || !restored || !el.clientHeight) return;
       const atEnd = nearEnd(el);
-      if (mode !== "anchoring-new-turn") mode = atEnd ? "following-end" : "free-scrolling";
+      // Output can arrive between a scroll and its event, so only moving up means the reader left the end.
+      const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (el.scrollTop < last - 1 && gap > 1) mode = "free-scrolling";
+      else if (atEnd) mode = "following-end";
+      last = el.scrollTop;
       setAway(!atEnd);
       const rows = el.querySelectorAll<HTMLElement>("[data-message]");
       let lo = 0, hi = rows.length;
@@ -102,7 +102,14 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
       rememberTimelinePosition(id, { rowId: row?.dataset.message ?? "", offsetWithinRow: row ? top(row) : 0,
         scrollOffset: el.scrollTop, atEnd }, mode === "following-end");
     };
-    const manual = () => { mode = "free-scrolling"; pages.dispose(); };
+    const manual = () => pages.dispose();
+    // Text being selected stays still. A press on the scrollbar targets the list itself and may never report its release.
+    const press = (e: PointerEvent) => { manual(); held = e.target !== el; };
+    const release = () => {
+      if (!held) return;
+      held = false;
+      schedule();
+    };
     const keyup = (e: KeyboardEvent) => pages.handleKeyUp(e.key);
     const resize = new ResizeObserver(schedule);
     resize.observe(el);
@@ -110,7 +117,10 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
     el.addEventListener("scroll", scroll);
     el.addEventListener("wheel", manual, { passive: true });
     el.addEventListener("touchstart", manual, { passive: true });
-    el.addEventListener("pointerdown", manual);
+    el.addEventListener("pointerdown", press);
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    window.addEventListener("blur", release);
     window.addEventListener("keyup", keyup);
     window.addEventListener("blur", pages.releaseActiveKey);
     onCleanup(() => {
@@ -120,7 +130,10 @@ export function useTimeline(id: string, list: () => HTMLElement, visible: () => 
       el.removeEventListener("scroll", scroll);
       el.removeEventListener("wheel", manual);
       el.removeEventListener("touchstart", manual);
-      el.removeEventListener("pointerdown", manual);
+      el.removeEventListener("pointerdown", press);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      window.removeEventListener("blur", release);
       window.removeEventListener("keyup", keyup);
       window.removeEventListener("blur", pages.releaseActiveKey);
     });
