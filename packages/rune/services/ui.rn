@@ -1,4 +1,0 @@
-pub fn layout() {
-    ui::provide("view.services", ui::native());
-    ui::spacer()
-}

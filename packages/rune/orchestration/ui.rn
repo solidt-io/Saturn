@@ -1,4 +1,0 @@
-pub fn layout() {
-    ui::provide("view.workers", ui::native());
-    ui::spacer()
-}

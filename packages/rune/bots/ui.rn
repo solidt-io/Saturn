@@ -1,4 +1,0 @@
-pub fn layout() {
-    ui::provide("view.bots", ui::native());
-    ui::spacer()
-}

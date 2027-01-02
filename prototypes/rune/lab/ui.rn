@@ -1,8 +1,0 @@
-pub fn layout(right) {
-    let nav = ui::sidebar(258);
-    let chat = ui::chat();
-    let row = if right { [chat, nav] } else { [nav, chat] };
-    let swap = ui::button("Swap panels", "swap");
-    let accent = if right { 0x84D7C2 } else { 0xFFA979 };
-    (row, accent, swap)
-}

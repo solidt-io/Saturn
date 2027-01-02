@@ -1,4 +1,0 @@
-pub fn layout() {
-    ui::provide("view.review", ui::native());
-    ui::spacer()
-}

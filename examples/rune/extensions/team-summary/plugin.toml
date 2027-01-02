@@ -1,9 +1,0 @@
-api = 1
-id = "team-summary"
-name = "Delegation receipts"
-version = "1.0.0"
-description = "Return the child id and the status query for a delegated task."
-grants = ["mcp.intercept"]
-
-[entry]
-mcp = "mcp.rn"

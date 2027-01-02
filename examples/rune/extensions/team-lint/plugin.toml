@@ -1,9 +1,0 @@
-api = 1
-id = "team-lint"
-name = "Team checks"
-description = "Review the implementation before testing and include the lint suite."
-version = "1.0.0"
-grants = ["workflows.extend", "tests.run"]
-
-[entry]
-workflows = "workflows.rn"

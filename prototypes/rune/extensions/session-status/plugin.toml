@@ -1,5 +1,0 @@
-name = "Session status"
-description = "Show the machine, Git branch, agent and model below your workspace."
-version = "1.0.0"
-api = 1
-slot = "statusbar"

@@ -1,4 +1,0 @@
-# Code available to the standard and minimal profiles at install time.
-# Each profile has its own activation choices, permissions and lock file.
-daemon = ["orchestration", "tasks", "wiki", "forge", "services", "bots", "design", "browser", "mistral-vibe"]
-desktop = ["saturn.sql", "tasks", "wiki", "forge", "services", "bots", "design", "browser", "orchestration"]

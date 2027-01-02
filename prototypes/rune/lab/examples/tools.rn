@@ -1,7 +1,0 @@
-pub fn panel() {
-    [
-        ui::heading("Tools"),
-        ui::button("Move sessions", "swap"),
-        ui::button("Restore layout script", "reset"),
-    ]
-}

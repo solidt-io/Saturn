@@ -1,6 +1,0 @@
-// Requires a named "lint" suite in the project configuration.
-pub fn setup() {
-    let flow = workflows::extend("saturn.implement");
-    flow.move_before("review", "test");
-    flow.insert_before("test", "team.lint", "checks.lint");
-}

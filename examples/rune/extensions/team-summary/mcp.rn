@@ -1,8 +1,0 @@
-pub fn setup() {
-    mcp::after("receipt", receipt);
-}
-
-fn receipt(ctx) {
-    let task = ctx.result.id;
-    mcp::reply(#{ task: task, lookup: #{ tool: "status", arguments: #{ task: task } } })
-}

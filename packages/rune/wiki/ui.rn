@@ -1,5 +1,0 @@
-pub fn layout() {
-    ui::provide("view.wiki", ui::native());
-    ui::provide("view.skills", ui::native());
-    ui::spacer()
-}

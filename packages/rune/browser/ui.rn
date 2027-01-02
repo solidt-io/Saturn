@@ -1,4 +1,0 @@
-pub fn layout() {
-    ui::provide("browser", ui::native());
-    ui::spacer()
-}
